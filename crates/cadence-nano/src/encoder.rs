@@ -2,11 +2,14 @@
 //! `Encoder`). Batch size 1. Activations stay in the weights' dtype (bf16), as in Python: every scalar
 //! is cast to that dtype first, because an f32 scalar would promote the whole graph to f32.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
 use mlx_rs::fast::{self, ScaledDotProductAttentionMask};
 use mlx_rs::ops::{self, QuantizedMatmulOptions};
+use mlx_rs::error::Exception;
+use mlx_rs::transforms::compile::compile;
 use mlx_rs::{Array, Dtype};
 
 use crate::Checkpoint;
@@ -96,8 +99,15 @@ pub fn scalar(v: f32, like: &Array) -> Result<Array> {
     Ok(Array::from_f32(v).as_dtype(like.dtype())?)
 }
 
+thread_local! {
+    // Compiled once and kept, like Python's @mx.compile: mlx_rs::nn::silu traces and compiles on every call.
+    static SILU: RefCell<Box<dyn FnMut(&Array) -> Result<Array, Exception>>> =
+        RefCell::new(Box::new(compile(|x: &Array| x.multiply(ops::sigmoid(x)?), true)));
+}
+
+/// nn.silu: compiled and shapeless, as in Python, so it runs as one fused kernel.
 pub fn silu(x: &Array) -> Result<Array> {
-    Ok(x.multiply(ops::sigmoid(x)?)?)
+    Ok(SILU.with(|f| f.borrow_mut()(x))?)
 }
 
 /// 1.0 for the first `n` of `total` positions, 0.0 after, shaped [1, total] in `dtype`.
