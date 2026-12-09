@@ -28,7 +28,25 @@ fn main() -> anyhow::Result<()> {
             let mode = std::env::var("MODE").unwrap_or_default();
             let pre = if mode == "prefeat" { Some(nano.frontend.mel(audio)?) } else { None };
             if let Some((m, _)) = &pre { m.eval()?; }
-            std::thread::sleep(Duration::from_secs_f64(gap));
+            // The gap stands for the user speaking. MODE=partial transcribes the audio so far every PARTIAL_S
+            // seconds (live text); MODE=keepalive runs a tiny GPU op every 100 ms; otherwise the GPU idles.
+            let start = Instant::now();
+            let every: f64 = std::env::var("PARTIAL_S").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+            let mut partials = 0;
+            while start.elapsed().as_secs_f64() < gap {
+                let el = start.elapsed().as_secs_f64();
+                if mode == "partial" && el >= every * (partials + 1) as f64 {
+                    let n = ((audio.len() as f64 * el / gap) as usize).max(1600);
+                    nano.transcribe(&audio[..n], Some("en"), "clean")?;
+                    partials += 1;
+                } else if mode == "keepalive" {
+                    let w = mlx_rs::ops::ones::<f32>(&[256, 256])?.as_dtype(nano.dtype)?;
+                    w.matmul(&w)?.eval()?;
+                    std::thread::sleep(Duration::from_millis(100));
+                } else {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
             if mode == "warm" {
                 // ~20 ms of GPU work just before the request, as if started at push-to-talk press
                 let w = mlx_rs::ops::ones::<f32>(&[1024, 1024])?.as_dtype(nano.dtype)?;
