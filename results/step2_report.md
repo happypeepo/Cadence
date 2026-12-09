@@ -1,23 +1,23 @@
-# Step 2 results: Cadence against VoiceInk
+# Step 2 results: Cadence scorecard
 
-Lower is better unless stated. Offline rows compare Cadence (nano-q4, Rust host) with the best model each app can run, on the same clips, interleaved: Parakeet v3 or Whisper large-v3-turbo (mlx-audio ports).
+Lower is better unless stated. Offline rows compare Cadence (nano-q4, Rust host) with the better of Parakeet v3 and Whisper large-v3-turbo (mlx-audio ports) on the same clips, interleaved. No other app is compared end to end.
 
-| Metric | Cadence | VoiceInk | vs VoiceInk | Notes |
+| Metric | Cadence | Best other open model | vs Best other open model | Notes |
 |---|---|---|---|---|
 | Languages of Nano's 14 the model covers (higher is better) | 14 | 14 | tie | capability, not measured accuracy |
-| Error rate %: FLEURS, mean over Nano's 14 languages | 6.41 [5.67, 7.16] | 7.67 [6.91, 8.43] (whisper-turbo) | win | VoiceInk n=700; 95% CI |
-| Error rate %: FLEURS, mean over the app model's own languages | see cells | 10.18 [9.21, 11.15] (parakeet-v3, 9 langs); Cadence 6.67 on the same | win | VoiceInk n=450; 95% CI |
-| Error rate %: dictation clips, synthetic (TTS) | 22.63 [16.92, 29.03] | 28.77 [22.17, 35.77] (parakeet-v3) | win | VoiceInk n=70; 95% CI |
+| Error rate %: FLEURS, mean over Nano's 14 languages | 6.41 [5.67, 7.16] | 7.67 [6.91, 8.43] (whisper-turbo) | win | Best other open model n=700; 95% CI |
+| Error rate %: FLEURS, mean over the reference model's own languages | see cells | 10.18 [9.21, 11.15] (parakeet-v3, 9 langs); Cadence 6.67 on the same | win | Best other open model n=450; 95% CI |
+| Error rate %: dictation clips, synthetic (TTS) | 22.63 [16.92, 29.03] | 28.77 [22.17, 35.77] (parakeet-v3) | win | Best other open model n=70; 95% CI |
 | Error rate %: dictation clips, real speakers | not measured | not measured | not measured | no clips yet |
-| Engine compute p50 ms, FLEURS (offline, model only) | - | 261 (parakeet-v3); Cadence 249 on the same 450 | tie | MLX ports, not the apps' own runtimes; tie within 10% |
-| End of speech to inserted text, ms p50 / p95 | 571 / 761 (stand-in) | not measured | not measured | Cadence n=40 |
-| Inserted-text WER % | 17.16 [10.14, 27.63] (stand-in) | not measured | not measured | Cadence n=40 |
-| RAM MB, phys_footprint app + helpers, median / peak | 843 / 1264 (stand-in) | not measured | not measured | Cadence n=40 |
-| Disk MB, bundle + models | n/a (stand-in) | not measured | not measured | Cadence n=40 |
+| Engine compute p50 ms, FLEURS (offline, model only) | - | 261 (parakeet-v3); Cadence 249 on the same 450 | tie | MLX ports; tie within 10% |
+| End of speech to inserted text, ms p50 / p95 | 571 / 761 (stand-in) | n/a (no app) | n/a | Cadence n=40 |
+| Inserted-text WER % | 17.16 [10.14, 27.63] (stand-in) | n/a (no app) | n/a | Cadence n=40 |
+| RAM MB, phys_footprint app + helpers, median / peak | 843 / 1264 (stand-in) | n/a (no app) | n/a | Cadence n=40 |
+| Disk MB, bundle + models | n/a (stand-in) | n/a (no app) | not measured | Cadence n=40 |
 | Wake word false accepts / h, miss rate | not built yet | n/a (Cadence only) | n/a | not counted |
 | Voice command accuracy | not built yet | n/a (Cadence only) | n/a | not counted |
 
-Measured comparisons, vs VoiceInk: tie 2, win 3. Rows not measured or n/a don't count.
+Measured comparisons, vs Best other open model: tie 2, win 3. Rows not measured or n/a don't count.
 
 - Offline run 2026-12-10 03:26: engines cadence, parakeet-v3, whisper-turbo; sets fleurs,synth; languages all; 1689 s. Other processes seen (pgrep cargo|rustc|node|tauri|swift): start ['node'], during ['cargo', 'node', 'rustc'], end ['node'].
 - Offline run 2026-12-10 03:51: engines cadence, parakeet-v3, whisper-turbo, apple-speech; sets fleurs,synth; languages en; 173 s. Other processes seen (pgrep cargo|rustc|node|tauri|swift): start ['node'], during ['node'], end ['node'].

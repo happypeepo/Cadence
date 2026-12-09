@@ -2,8 +2,7 @@
 
 uv run python -m bench.offline [--n 50] [--sets fleurs,synth,real] [--engines cadence,parakeet,whisper]
 
-Baselines are the models VoiceInk offers, run through mlx-audio (VoiceInk itself runs Whisper through whisper.cpp
-and Parakeet through CoreML): numbers are the model's, not the app's.
+Reference models: Parakeet v3 and Whisper large-v3-turbo through mlx-audio, as an accuracy yardstick (no app is compared).
 Every clip goes to every engine before the next clip, in rotating order, one request at a time, so all engines
 see the same thermal state and any background load alike. Writes results/step2/offline/rows.jsonl and meta.json.
 """

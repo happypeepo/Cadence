@@ -1,6 +1,6 @@
 """Step 2 end-to-end harness: real apps, real insertion, measured from outside.
 
-uv run python -m bench.e2e.run --apps fake[,voiceink,cadence] [--sets synth,fleurs] [--n 10] [--fleurs-langs en]
+uv run python -m bench.e2e.run --apps fake[,cadence] [--sets synth,fleurs] [--n 10] [--fleurs-langs en]
 uv run python -m bench.e2e.run --selftest     # checks key posting and AX reading against TextEdit only
 
 For each clip and each app (rotating order, so apps alternate clip by clip): clear a TextEdit document and focus
@@ -169,14 +169,6 @@ class FakeApp(App):
         self.proc.stdin.flush()
 
 
-class VoiceInk(App):
-    # VoiceInk's hotkey is user-set; right Option held is one of its presets (not checked: not installed).
-    name, bundle, process = "voiceink", "/Applications/VoiceInk.app", "VoiceInk"
-    hotkey = "rightalt"
-    models = ["~/Library/Application Support/com.prakashjoshipax.VoiceInk/WhisperModels",
-              "~/Library/Application Support/FluidAudio"]
-
-
 class CadenceApp(App):
     # The Tauri app in desktop/ (step 3). Hotkey and bundle path to be confirmed once it has a release build.
     name, bundle, process = "cadence", str(ROOT / "target" / "release" / "bundle" / "macos" / "Cadence.app"), "cadence"
@@ -184,7 +176,7 @@ class CadenceApp(App):
     models = [str(ROOT / "models" / "nano-q4")]
 
 
-APPS = {a.name: a for a in (FakeApp, VoiceInk, CadenceApp)}
+APPS = {a.name: a for a in (FakeApp, CadenceApp)}
 
 
 # --- one clip ----------------------------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-"""Builds results/step2_report.md: Cadence against VoiceInk, win/loss/tie per metric.
+"""Builds results/step2_report.md: Cadence's scorecard, with the best other open model as an offline reference.
 
 uv run python -m bench.step2_report
 
@@ -16,9 +16,9 @@ from bench.common import CER_LANGS, LANGS, RESULTS, errors, read_jsonl
 
 OFF, E2E = RESULTS / "step2" / "offline", RESULTS / "step2" / "e2e"
 CAD = "cadence"
-# The models each baseline app can run, as offline engines in bench.offline; compared on whichever is better.
-APPS = {"voiceink": ["parakeet-v3", "whisper-turbo"]}
-TITLES = {"voiceink": "VoiceInk"}
+# No baseline apps (decided 2026-12-10); the reference column is the better of two open models on each row.
+APPS = {"reference": ["parakeet-v3", "whisper-turbo"]}
+TITLES = {"reference": "Best other open model"}
 COVERS = {"cadence": set(LANGS), "parakeet-v3": set("en fr de it es pt el nl pl".split()), "whisper-turbo": set(LANGS)}  # of Nano's 14
 B = 2000
 rng = np.random.default_rng(0)
@@ -108,7 +108,7 @@ def offline_rows(rows):
     measured = lambda e: {r["lang"] for r in rows if r["engine"] == e and r["set"] == "fleurs"}
     for label, s, langs_for in [
             ("Error rate %: FLEURS, mean over Nano's 14 languages", "fleurs", lambda e: LANGS),
-            ("Error rate %: FLEURS, mean over the app model's own languages", "fleurs", lambda e: [l for l in LANGS if l in measured(e)]),
+            ("Error rate %: FLEURS, mean over the reference model's own languages", "fleurs", lambda e: [l for l in LANGS if l in measured(e)]),
             ("Error rate %: dictation clips, synthetic (TTS)", "synth", lambda e: ["en"]),
             ("Error rate %: dictation clips, real speakers", "real", lambda e: ["en"])]:
         cells, verdicts, notes = [], [], []
@@ -154,7 +154,7 @@ def offline_rows(rows):
         cells.append(f"{mb:.0f} ({e}); Cadence {mc:.0f} on the same {n}")
         verdicts.append(tie10(mc, mb))
     out.append(("Engine compute p50 ms, FLEURS (offline, model only)", cad, *cells, *verdicts,
-                "MLX ports, not the apps' own runtimes; tie within 10%"))
+                "MLX ports; tie within 10%"))
 
     detail = ["| lang | " + " | ".join([CAD] + sorted(lat.keys() - {CAD})) + " |", "|---|" + "---|" * len(lat)]
     engines = [CAD] + sorted(lat.keys() - {CAD})
@@ -214,7 +214,7 @@ def e2e_rows():
         apps["cadence"] = apps["fake"]
 
     def cell(app, f):
-        return f(*apps[app]) if app in apps else "not measured"
+        return f(*apps[app]) if app in apps else "n/a (no app)" if app == "reference" else "not measured"
 
     def lat(meta, rows):
         x = [r["eos_to_final_ms"] for r in rows if r["eos_to_final_ms"] is not None]
@@ -239,7 +239,7 @@ def e2e_rows():
             v = ["not measured"] * len(APPS)
         else:
             cells = [cell(a, f) + (" (stand-in)" if a == "cadence" and stand_in else "") for a in names]
-            v = ["not measured" if "cadence" not in apps or b not in apps else
+            v = ["n/a" if b == "reference" else "not measured" if "cadence" not in apps or b not in apps else
                  e2e_verdict(label, apps["cadence"], apps[b]) + (" (stand-in)" if stand_in else "") for b in APPS]
         n = {a: len(apps[a][1]) for a in names if a in apps}
         out.append((label, *cells, *v, ", ".join(f"{TITLES.get(a, 'Cadence')} n={k}" for a, k in n.items())))
@@ -258,7 +258,7 @@ def e2e_rows():
 
 
 def main():
-    lines = ["# Step 2 results: Cadence against VoiceInk", ""]
+    lines = ["# Step 2 results: Cadence scorecard", ""]
     table, detail, meta = [], [], {}
     if (OFF / "rows.jsonl").exists():
         meta = json.loads((OFF / "meta.json").read_text())
@@ -269,8 +269,8 @@ def main():
     table += [("Wake word false accepts / h, miss rate", "not built yet", *na, "not counted"),
               ("Voice command accuracy", "not built yet", *na, "not counted")]
     heads = [TITLES[a] for a in APPS]
-    lines += ["Lower is better unless stated. Offline rows compare Cadence (nano-q4, Rust host) with the best model each app "
-              "can run, on the same clips, interleaved: Parakeet v3 or Whisper large-v3-turbo (mlx-audio ports).", "",
+    lines += ["Lower is better unless stated. Offline rows compare Cadence (nano-q4, Rust host) with the better of Parakeet v3 and "
+              "Whisper large-v3-turbo (mlx-audio ports) on the same clips, interleaved. No other app is compared end to end.", "",
               "| Metric | Cadence | " + " | ".join(heads) + " | " + " | ".join(f"vs {h}" for h in heads) + " | Notes |",
               "|---|---|" + "---|" * (2 * len(heads)) + "---|"]
     lines += ["| " + " | ".join(r) + " |" for r in table]
