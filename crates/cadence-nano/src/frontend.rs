@@ -1,9 +1,10 @@
 //! Log-mel frontend, ported from mlx-audio's `CohereAudioFrontend` (cohere_asr/audio.py) with Nano's
 //! settings: 16 kHz, n_fft 512, 400-sample Hann window, hop 160, 128 slaney mels, pre-emphasis 0.97,
 //! dither 1e-5, per-feature normalization.
-//! Dither noise and the FFT run in MLX so the noise is bit-identical to Python's; the rest is plain Rust.
+//! Everything runs as MLX ops, lazily, in the same order as Python.
 
 use anyhow::Result;
+use mlx_rs::ops::{self, indexing::IndexOp};
 use mlx_rs::{fft::rfft, random, Array};
 
 pub const SAMPLE_RATE: usize = 16_000;
@@ -18,8 +19,8 @@ const NORM_EPS: f32 = 1e-5;
 const N_FREQS: usize = N_FFT / 2 + 1;
 
 pub struct Frontend {
-    window: Vec<f32>,   // N_FFT, the Hann window centered with zeros
-    filters_t: Array,  // N_FREQS x N_MELS: the filterbank, transposed for power @ fb.T
+    window: Array,  // N_FFT, the Hann window centered with zeros
+    filters: Array, // N_MELS x N_FREQS
 }
 
 impl Default for Frontend {
@@ -36,61 +37,62 @@ impl Frontend {
         for n in 0..WIN {
             window[left + n] = (0.5 * (1.0 - (2.0 * std::f64::consts::PI * n as f64 / (WIN - 1) as f64).cos())) as f32;
         }
-        let fb = slaney_filters();
-        let filters_t = Array::from_slice(&fb, &[N_MELS as i32, N_FREQS as i32]).t();
-        Self { window, filters_t }
+        let filters = Array::from_slice(&slaney_filters(), &[N_MELS as i32, N_FREQS as i32]);
+        Self { window: Array::from_slice(&window, &[N_FFT as i32]), filters }
     }
 
-    /// Features (frames x N_MELS, row-major) and the valid frame count, for one mono 16 kHz waveform.
-    /// Frames past the valid count are 0, as in Python.
-    pub fn features(&self, waveform: &[f32]) -> Result<(Vec<f32>, usize, usize)> {
+    /// Features [frames, N_MELS] (f32, lazy: nothing is evaluated) and the valid frame count, for one
+    /// mono 16 kHz waveform. Frames past the valid count are 0. Every step is an MLX op in Python's order,
+    /// so the whole frontend runs on the GPU inside the encoder's first eval. An earlier version did
+    /// pre-emphasis, framing, log and normalization on the CPU; its GPU-CPU round trips made a request
+    /// after the GPU had idled ~50% slower than Python's (docs/plan.md).
+    pub fn mel(&self, waveform: &[f32]) -> Result<(Array, usize)> {
         let n = waveform.len();
         anyhow::ensure!(n > 0, "empty waveform");
+        let f = |v: f32| Array::from_f32(v);
         // Same key as Python: mx.random.key(len(waveform)).
         let key = random::key(n as u64)?;
         let noise = random::normal::<f32>(&[n as i32][..], None, None, &key)?;
-        noise.eval()?;
-        let x: Vec<f32> = waveform.iter().zip(noise.as_slice::<f32>()).map(|(w, z)| w + DITHER * z).collect();
-
-        // Pre-emphasis, then center padding with zeros (pad_mode="constant").
-        let pad = N_FFT / 2;
-        let mut padded = vec![0f32; n + 2 * pad];
-        padded[pad] = x[0];
-        for i in 1..n {
-            padded[pad + i] = x[i] - PREEMPH * x[i - 1];
-        }
-        let frames = 1 + (padded.len() - N_FFT) / HOP;
-        let mut windowed = vec![0f32; frames * N_FFT];
-        for f in 0..frames {
-            let src = &padded[f * HOP..f * HOP + N_FFT];
-            for (k, (s, w)) in src.iter().zip(&self.window).enumerate() {
-                windowed[f * N_FFT + k] = s * w;
-            }
-        }
-        let spec = rfft(Array::from_slice(&windowed, &[frames as i32, N_FFT as i32]), None, None)?;
-        // Mel projection on the GPU, as Python does (a CPU loop here cost 13 ms on a 10 s clip).
-        let mel = spec.abs()?.square()?.matmul(&self.filters_t)?; // frames x N_MELS
-        mel.eval()?;
-        let mut mel: Vec<f32> = mel.as_slice::<f32>().iter().map(|e| (e + LOG_GUARD).ln()).collect();
+        let x = Array::from_slice(waveform, &[n as i32]).add(f(DITHER).multiply(&noise)?)?;
+        let x = if n > 1 {
+            let rest = x.index(1..).subtract(f(PREEMPH).multiply(x.index(..n as i32 - 1))?)?;
+            ops::concatenate(&[x.index(..1), rest], 0)?
+        } else {
+            x
+        };
+        let pad = (N_FFT / 2) as i32;
+        let x = ops::pad(&x, &[(pad, pad)][..], None, None)?; // pad_mode="constant"
+        let frames = 1 + n / HOP; // padded length n + N_FFT, frames of N_FFT every HOP
+        let framed = x.as_strided(&[frames as i32, N_FFT as i32][..], &[HOP as i64, 1][..], None)?;
+        let spec = rfft(framed.multiply(&self.window)?, None, None)?;
+        let mel = self.filters.matmul(spec.abs()?.square()?.t())?; // N_MELS x frames, as Python's fb @ power.T
+        let mut mel = mel.add(f(LOG_GUARD))?.log()?;
 
         // Per-feature normalization over the valid frames (unbiased std), then zero the rest.
         let valid = (n / HOP).min(frames);
         if valid > 0 {
-            for m in 0..N_MELS {
-                let mean = (0..valid).map(|f| mel[f * N_MELS + m]).sum::<f32>() / valid as f32;
-                let var = if valid > 1 {
-                    (0..valid).map(|f| (mel[f * N_MELS + m] - mean).powi(2)).sum::<f32>() / (valid - 1) as f32
-                } else {
-                    0.0
-                };
-                let std = var.sqrt();
-                for f in 0..valid {
-                    mel[f * N_MELS + m] = (mel[f * N_MELS + m] - mean) / (std + NORM_EPS);
-                }
-            }
+            let v = mel.index((.., ..valid as i32));
+            let mean = v.mean_axis(1, true)?;
+            let std = if valid > 1 {
+                v.subtract(&mean)?.power(f(2.0))?.sum_axis(1, true)?.divide(f((valid - 1) as f32))?.sqrt()?
+            } else {
+                ops::zeros_like(&mean)?.sqrt()?
+            };
+            mel = mel.subtract(&mean)?.divide(std.add(f(NORM_EPS))?)?;
         }
-        mel[valid * N_MELS..].fill(0.0);
-        Ok((mel, frames, valid))
+        if valid < frames {
+            let keep = ops::arange::<_, i32>(None, frames as i32, None)?.lt(f(valid as f32).as_dtype(mlx_rs::Dtype::Int32)?)?;
+            mel = ops::select(&keep.reshape(&[1, frames as i32])?, &mel, f(0.0))?;
+        }
+        Ok((mel.t(), valid))
+    }
+
+    /// `mel`, evaluated: (features row-major frames x N_MELS, frames, valid frames).
+    pub fn features(&self, waveform: &[f32]) -> Result<(Vec<f32>, usize, usize)> {
+        let (mel, valid) = self.mel(waveform)?;
+        let mel = mel.contiguous()?; // the transpose is a view; as_slice needs row-major
+        mel.eval()?;
+        Ok((mel.as_slice::<f32>().to_vec(), mel.shape()[0] as usize, valid))
     }
 }
 

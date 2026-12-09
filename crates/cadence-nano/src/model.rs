@@ -10,7 +10,7 @@ use tokenizers::Tokenizer;
 
 use crate::decoder::Decoder;
 use crate::encoder::Encoder;
-use crate::frontend::{Frontend, N_MELS, SAMPLE_RATE};
+use crate::frontend::{Frontend, SAMPLE_RATE};
 use crate::Checkpoint;
 
 pub const LANGUAGES: [&str; 14] = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"];
@@ -23,13 +23,13 @@ pub struct Transcript {
 }
 
 pub struct Nano {
-    frontend: Frontend,
-    encoder: Encoder,
-    decoder: Decoder,
+    pub frontend: Frontend,
+    pub encoder: Encoder,
+    pub decoder: Decoder,
     tokenizer: Tokenizer,
     start_token: i32,
     eos_token: i32,
-    dtype: Dtype,
+    pub dtype: Dtype,
 }
 
 impl Nano {
@@ -94,8 +94,8 @@ impl Nano {
 
     /// Greedy decode of one chunk (< 35 s); returns the generated token ids without EOS.
     pub fn transcribe_chunk(&self, audio: &[f32], prompt: &[i32], budget: usize) -> Result<Vec<u32>> {
-        let (features, frames, valid) = self.frontend.features(audio)?;
-        let features = Array::from_slice(&features, &[1, frames as i32, N_MELS as i32]).as_dtype(self.dtype)?;
+        let (features, valid) = self.frontend.mel(audio)?;
+        let features = features.expand_dims(0)?.as_dtype(self.dtype)?;
         let (encoded, valid) = self.encoder.forward(&features, valid)?;
         self.decode(&self.decoder.memory(&encoded)?, valid, prompt, budget)
     }
