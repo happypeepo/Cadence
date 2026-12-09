@@ -5,6 +5,7 @@
 //! stream open fixes both but keeps macOS's mic indicator on; decide that with the VAD work (step 3.3).
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -71,7 +72,37 @@ where
     Ok(stream)
 }
 
+/// Same rule as the phone receiver's segmenter (cadence/phone/segment.py): quiet is below this fraction of
+/// the loud (p90) 20 ms frame level so far.
+const QUIET: f32 = 0.15;
+/// How much trailing audio must be quiet before the recording can stop.
+const QUIET_TAIL: f32 = 0.1;
+
+/// True when the last QUIET_TAIL seconds are quiet relative to the loudest part of the recording.
+pub fn ends_quiet(samples: &[f32], rate: u32) -> bool {
+    let frame = rate as usize / 50;
+    let rms: Vec<f32> = samples.chunks_exact(frame).map(|f| (f.iter().map(|x| x * x).sum::<f32>() / frame as f32).sqrt()).collect();
+    let tail = (QUIET_TAIL * 50.0) as usize;
+    if rms.len() < tail {
+        return true;
+    }
+    let mut sorted = rms.clone();
+    sorted.sort_by(f32::total_cmp);
+    let loud = sorted[sorted.len() * 9 / 10];
+    rms[rms.len() - tail..].iter().all(|&r| r <= QUIET * loud)
+}
+
 impl Recording {
+    /// Keeps recording after the hotkey is released until the audio goes quiet (the user is usually still
+    /// finishing the last word), at most `max`. Returns how long it waited.
+    pub fn wait_for_quiet(&self, max: Duration) -> Duration {
+        let start = Instant::now();
+        while start.elapsed() < max && !ends_quiet(&self.samples.lock().unwrap(), self.rate) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        start.elapsed()
+    }
+
     /// Stops the microphone and returns mono 16 kHz audio.
     pub fn finish(self) -> Result<Vec<f32>> {
         let rate = self.rate;
@@ -95,6 +126,21 @@ pub fn resample(audio: Vec<f32>, rate: u32) -> Result<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ends_quiet_only_after_a_quiet_tail() {
+        let rate = 16_000;
+        let tone = |secs: f32, amp: f32| (0..(secs * rate as f32) as usize).map(move |i| amp * (i as f32 * 0.1).sin());
+        let speech: Vec<f32> = tone(1.0, 0.3).collect();
+        assert!(!ends_quiet(&speech, rate)); // released mid-word
+        let mut s = speech.clone();
+        s.extend(tone(0.05, 0.001));
+        assert!(!ends_quiet(&s, rate)); // 50 ms of quiet is a gap inside a word, not the end
+        s.extend(tone(0.06, 0.001));
+        assert!(ends_quiet(&s, rate));
+        assert!(ends_quiet(&tone(1.0, 0.0).collect::<Vec<_>>(), rate)); // silence: stop at once
+        assert!(ends_quiet(&[], rate));
+    }
 
     #[test]
     fn resamples_48k_tone_to_16k_keeping_length_and_pitch() {

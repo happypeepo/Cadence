@@ -49,8 +49,10 @@ struct Last {
     audio_s: f64,
     /// Engine time for the whole utterance.
     engine_ms: f64,
-    /// Hotkey stop to text available: resampling, transcription and the socket round trip.
+    /// Hotkey stop to text available: the quiet tail, resampling, transcription and the socket round trip.
     stop_to_text_ms: f64,
+    /// Recording kept going after the stop while the user finished the last word.
+    tail_ms: f64,
 }
 
 struct Core {
@@ -163,6 +165,7 @@ fn on_hotkey(app: &AppHandle, pressed: bool) {
 /// Runs off the hotkey thread: resample, transcribe, publish.
 fn finish(app: AppHandle, rec: capture::Recording, language: Option<String>) {
     let stopped = Instant::now();
+    let tail = rec.wait_for_quiet(Duration::from_millis(400));
     let result = rec.finish().and_then(|audio| {
         let audio_s = audio.len() as f64 / capture::SR as f64;
         let state = app.state::<Host>();
@@ -174,6 +177,7 @@ fn finish(app: AppHandle, rec: capture::Recording, language: Option<String>) {
             audio_s,
             engine_ms: t["latency_s"].as_f64().unwrap_or(0.0) * 1000.0,
             stop_to_text_ms: stopped.elapsed().as_secs_f64() * 1000.0,
+            tail_ms: tail.as_secs_f64() * 1000.0,
         })
     });
     let core = app.state::<Shared>();
