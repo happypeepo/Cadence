@@ -122,3 +122,33 @@ def test_utterance_metric_reports_frame_gaps():
     assert m["frames"] == 3 and m["down_to_up_s"] == 0.2
     assert m["max_gap_ms"] == 50.0 and m["last_frame_to_up_ms"] == 30.0 and m["up_to_sent_ms"] == 150.0
     assert utterance_metric("u2", 0.0, [0.0], 0.1, 0.1)["frames"] == 0  # no audio
+
+
+def test_segments_are_transcribed_while_talking(state):
+    """A pause after 6 s of speech is transcribed before release; the final text joins it with the tail."""
+    _, _, token, fp = state
+    t = np.arange(int(7 * 16000)) / 16000
+    loud = (np.sin(2 * np.pi * 220 * t) * 9000).astype("<i2")
+    audio = np.concatenate([loud, np.zeros(16000, "<i2"), loud[: 3 * 16000]])
+    calls = []
+
+    def fake(a, language):
+        calls.append(len(a))
+        return {"text": f"seg{len(calls)}", "language": language, "engine": "fake", "latency_s": 0.0}
+
+    async def client(url, ctx, receiver):
+        ws = await connect(url, ctx, fp)
+        await ws.send(json.dumps({"type": "hello", "v": 1, "token": token, "device": "test"}))
+        await ws.recv()
+        await ws.send(json.dumps({"type": "ptt_down", "id": "u1", "language": "en"}))
+        pcm = audio.tobytes()
+        for i in range(0, len(pcm), 640):
+            await ws.send(pcm[i:i + 640])
+        partial = json.loads(await ws.recv())  # arrives before release
+        await ws.send(json.dumps({"type": "ptt_up", "id": "u1"}))
+        return partial, json.loads(await ws.recv())
+
+    partial, final = run(state, client, Receiver(token, "test-mac", fake))
+    assert partial == {"type": "partial", "id": "u1", "text": "seg1"}
+    assert final["type"] == "transcript" and final["text"] == "seg1 seg2" and final["segments"] == 2
+    assert sum(calls) == len(audio) and 7 * 16000 <= calls[0] <= 8 * 16000  # cut inside the pause, nothing lost

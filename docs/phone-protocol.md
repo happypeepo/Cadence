@@ -29,7 +29,8 @@ Text frames carry JSON objects, each with a `type`. Binary frames carry audio.
 | phone → Mac | `{"type":"ptt_down","id":"<utterance id>","language":"en"\|null}` | Start of an utterance; audio follows. `null` lets the engine pick the language. |
 | phone → Mac | binary | PCM, signed 16-bit little-endian, mono, 16 kHz. Any frame size; the app sends 20 ms frames (640 bytes). Ignored outside an utterance. |
 | phone → Mac | `{"type":"ptt_up","id":"…"}` | End of the utterance. The Mac transcribes it. |
-| Mac → phone | `{"type":"transcript","id":"…","text":"…","language":"en"\|null,"engine":"…","latency_s":0.21,"audio_s":3.2}` | Result. `latency_s` is the Mac's ASR time. |
+| Mac → phone | `{"type":"partial","id":"…","text":"…"}` | Sent while the user is still talking: the text of the segments finished so far. The Mac cuts the audio at pauses (at least 6 s apart) and transcribes each segment during speech. Each partial replaces the previous one. Older apps can ignore it. |
+| Mac → phone | `{"type":"transcript","id":"…","text":"…","language":"en"\|null,"engine":"…","latency_s":0.21,"audio_s":3.2,"segments":2}` | Final result, all segments joined. `latency_s` is the Mac's ASR time for the last segment, the part left to do after release. |
 | phone → Mac | `{"type":"command","name":"new_line"\|"delete_that"\|"undo"\|"send"}` | Remote button. |
 | Mac → phone | `{"type":"ack","of":"command","name":"…"}` | Command received. |
 | Mac → phone | `{"type":"error","id":"…"?,"message":"…"}` | A failure that doesn't end the connection. |

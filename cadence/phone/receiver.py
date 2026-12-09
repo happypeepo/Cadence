@@ -22,6 +22,8 @@ from urllib.parse import urlencode
 
 import numpy as np
 
+from cadence.phone.segment import Segmenter
+
 PROTOCOL_V = 1
 SR = 16000
 MAX_UTTERANCE_S = 60
@@ -82,11 +84,71 @@ def engine_transcriber(engine_id: str, manifest: str):
 
 # -- server --
 
+class _Utterance:
+    """One push-to-talk utterance: its audio, the cuts found so far, and the segment transcriptions."""
+
+    def __init__(self, uid, language):
+        self.uid, self.language = uid, language
+        self.pcm = bytearray()
+        self.fed = 0                  # samples already given to the segmenter
+        self.segmenter = Segmenter()
+        self.bounds = [0]             # segment starts; the last one starts the tail transcribed at release
+        self.texts: list[str | None] = []
+        self.tasks: list[asyncio.Task] = []
+        self.arrivals = [time.monotonic()]
+
+    def joined(self, texts) -> str:
+        # shortcut: auto-detected CJK speech (language None) gets spaces between segments; pass the language to avoid it
+        return ("" if self.language in ("ja", "zh") else " ").join(t for t in texts if t)
+
+
 class Receiver:
-    def __init__(self, token: str, name: str, transcribe=stub_transcriber, engine="stub", languages=()):
+    def __init__(self, token: str, name: str, transcribe=stub_transcriber, engine="stub", languages=(), segment=True):
         self.token, self.name, self.transcribe = token, name, transcribe
         self.engine, self.languages = engine, list(languages)
+        self.segment = segment  # transcribe at pauses while the user talks (cadence/phone/segment.py)
         self.commands: list[str] = []  # received remote commands (no Mac actions yet)
+        self._engine = asyncio.Lock()  # one transcription at a time; FIFO, so segments finish in order
+
+    async def _transcribe(self, audio, language) -> dict:
+        async with self._engine:
+            return await asyncio.to_thread(self.transcribe, audio, language)
+
+    async def _segment(self, ws, u: _Utterance, i: int, audio):
+        u.texts[i] = (await self._transcribe(audio, u.language))["text"]
+        done = u.texts[: u.texts.index(None)] if None in u.texts else u.texts
+        await ws.send(json.dumps({"type": "partial", "id": u.uid, "text": u.joined(done)}))
+
+    def _feed(self, ws, u: _Utterance, msg: bytes):
+        u.pcm += msg
+        u.arrivals.append(time.monotonic())
+        if not self.segment:
+            return
+        end = len(u.pcm) // 2
+        new = np.frombuffer(bytes(u.pcm[u.fed * 2: end * 2]), dtype="<i2").astype(np.float32) / 32768.0
+        u.fed = end
+        for cut in u.segmenter.push(new):
+            audio = np.frombuffer(bytes(u.pcm[u.bounds[-1] * 2: cut * 2]), dtype="<i2").astype(np.float32) / 32768.0
+            u.bounds.append(cut)
+            u.texts.append(None)
+            u.tasks.append(asyncio.create_task(self._segment(ws, u, len(u.texts) - 1, audio)))
+
+    async def _finish(self, ws, u: _Utterance):
+        up_at = time.monotonic()
+        audio = np.frombuffer(bytes(u.pcm[: len(u.pcm) // 2 * 2]), dtype="<i2").astype(np.float32) / 32768.0
+        try:
+            await asyncio.gather(*u.tasks)
+            r = await self._transcribe(audio[u.bounds[-1]:], u.language)
+            text = u.joined([*u.texts, r["text"]])
+            # latency_s is the last segment's ASR time: what was left to do after release
+            await ws.send(json.dumps({"type": "transcript", "id": u.uid, **r, "text": text,
+                                      "audio_s": len(audio) / SR, "segments": len(u.bounds)}))
+        except Exception as e:
+            for t in u.tasks:
+                t.cancel()
+            await ws.send(json.dumps({"type": "error", "id": u.uid, "message": f"{type(e).__name__}: {e}"}))
+        metric = utterance_metric(u.uid, len(audio) / SR, u.arrivals, up_at, time.monotonic())
+        print("phone_metric " + json.dumps({**metric, "segments": len(u.bounds)}), flush=True)
 
     async def handle(self, ws):
         try:
@@ -102,13 +164,11 @@ class Receiver:
             return
         await ws.send(json.dumps({"type": "welcome", "name": self.name, "engine": self.engine, "languages": self.languages}))
 
-        uid, lang, chunks, nbytes, arrivals = None, None, [], 0, []
+        u: _Utterance | None = None
         async for msg in ws:
             if isinstance(msg, bytes):
-                if uid is not None and nbytes < MAX_UTTERANCE_S * SR * 2:
-                    chunks.append(msg)
-                    nbytes += len(msg)
-                    arrivals.append(time.monotonic())
+                if u is not None and len(u.pcm) < MAX_UTTERANCE_S * SR * 2:
+                    self._feed(ws, u, msg)
                 continue
             try:
                 m = json.loads(msg)
@@ -117,18 +177,10 @@ class Receiver:
                 continue
             t = m.get("type")
             if t == "ptt_down":
-                uid, lang, chunks, nbytes, arrivals = m.get("id"), m.get("language"), [], 0, [time.monotonic()]
-            elif t == "ptt_up" and uid is not None and m.get("id") == uid:
-                up_at = time.monotonic()
-                pcm = b"".join(chunks)
-                audio = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
-                done_id, uid = uid, None
-                try:
-                    r = await asyncio.to_thread(self.transcribe, audio, lang)
-                    await ws.send(json.dumps({"type": "transcript", "id": done_id, "audio_s": len(audio) / SR, **r}))
-                except Exception as e:
-                    await ws.send(json.dumps({"type": "error", "id": done_id, "message": f"{type(e).__name__}: {e}"}))
-                print("phone_metric " + json.dumps(utterance_metric(done_id, len(audio) / SR, arrivals, up_at, time.monotonic())), flush=True)
+                u = _Utterance(m.get("id"), m.get("language"))
+            elif t == "ptt_up" and u is not None and m.get("id") == u.uid:
+                done, u = u, None
+                await self._finish(ws, done)
             elif t == "command":
                 self.commands.append(m.get("name"))
                 await ws.send(json.dumps({"type": "ack", "of": "command", "name": m.get("name")}))
@@ -173,6 +225,7 @@ def main():
     ap.add_argument("--engine", help="engine id from models.toml; omit for the stub")
     ap.add_argument("--manifest", default="models.toml")
     ap.add_argument("--state-dir", type=Path, default=STATE_DIR)
+    ap.add_argument("--whole", action="store_true", help="transcribe only at release, not at pauses while talking")
     a = ap.parse_args()
 
     cert, key, token, fp = ensure_state(a.state_dir)
@@ -180,7 +233,7 @@ def main():
     mgr = None
     if a.engine:
         transcribe, mgr = engine_transcriber(a.engine, a.manifest)
-        receiver = Receiver(token, name, transcribe, a.engine)
+        receiver = Receiver(token, name, transcribe, a.engine, segment=not a.whole)
     else:
         receiver = Receiver(token, name)
 

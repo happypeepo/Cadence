@@ -139,6 +139,7 @@ class _ScanPageState extends State<ScanPage> {
 class Utterance {
   final String id;
   String? text;
+  bool partial = false; // text so far, sent while still talking; the final transcript replaces it
   String? error;
   double? latency;
   final held = Stopwatch()..start(); // button down to release
@@ -210,6 +211,14 @@ class _RemoteScreenState extends State<RemoteScreen> {
 
   void _onMessage(MacMessage m) {
     switch (m['type']) {
+      case 'partial':
+        final u = _utterances.where((u) => u.id == m['id']).firstOrNull;
+        if (u != null && u.releaseToTextMs == null) {
+          setState(() {
+            u.text = m['text'];
+            u.partial = true;
+          });
+        }
       case 'transcript':
       case 'error':
         final u = _utterances.where((u) => u.id == m['id']).firstOrNull;
@@ -225,6 +234,7 @@ class _RemoteScreenState extends State<RemoteScreen> {
         })}');
         setState(() {
           u.text = m['text'];
+          u.partial = false;
           u.error = m['type'] == 'error' ? m['message'] : null;
           u.latency = (m['latency_s'] as num?)?.toDouble();
         });
@@ -314,8 +324,8 @@ class _RemoteScreenState extends State<RemoteScreen> {
                     itemBuilder: (_, i) {
                       final u = _utterances[i];
                       return ListTile(
-                        title: Text(u.error ?? u.text ?? '…',
-                            style: TextStyle(color: u.error != null ? scheme.error : null)),
+                        title: Text(u.error ?? (u.partial ? '${u.text} …' : u.text) ?? '…',
+                            style: TextStyle(color: u.error != null ? scheme.error : u.partial ? scheme.outline : null)),
                         subtitle: u.releaseToTextMs == null
                             ? null
                             : Text('${u.releaseToTextMs} ms after release'

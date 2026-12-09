@@ -218,7 +218,7 @@ The phone acts as a mic or remote. It's another source on the audio bus, so noth
 | min 4 s, 400 ms pause | en +1.41, de +0.45, vi +0.87, ar −0.25 | 97–143 → 25–48 ms |
 | min 6 s, 500 ms pause | en +0.47, de +0.67, vi +0.87, ar +0.26 | 98–141 → 25–50 ms |
 
-Not yet decided: whether that accuracy cost is acceptable, and which settings. Not measured: the effect after GPU idle (segments keep the GPU busy during speech, which should also help there), and the phone path.
+**Decided (2026-12-10): 6 s / 500 ms.** The receiver transcribes each segment during speech, sends the text so far to the phone as `partial` messages (shown in grey), and at release transcribes only the tail (`--whole` turns this off). Measured through the receiver (`bench/phone_link.py --ports 8765,8766`): 20 FLEURS en clips streamed in real time, alternating between a segmenting receiver and a `--whole` one, both on the Rust host: release-to-text p50 132 vs 191 ms, p90 238 vs 252 ms; 1.8 segments per clip; error 7.76 vs 7.53. The p90 barely moves because clips under ~7 s never reach a cut and still pay the full post-idle cost. Not measured: the Wi-Fi hop on the phone (still PIN-locked).
 
 ## Rust runtime for Nano q4 (replaces the Python engine host on Macs)
 
