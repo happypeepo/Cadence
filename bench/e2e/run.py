@@ -1,6 +1,6 @@
 """Step 2 end-to-end harness: real apps, real insertion, measured from outside.
 
-uv run python -m bench.e2e.run --apps fake[,handy,voiceink,cadence] [--sets synth,fleurs] [--n 10] [--fleurs-langs en]
+uv run python -m bench.e2e.run --apps fake[,handy,voiceink,megaphone,cadence] [--sets synth,fleurs] [--n 10] [--fleurs-langs en]
 uv run python -m bench.e2e.run --selftest     # checks key posting and AX reading against TextEdit only
 
 For each clip and each app (rotating order, so apps alternate clip by clip): clear a TextEdit document and focus
@@ -170,7 +170,7 @@ class FakeApp(App):
 
 
 class Handy(App):
-    # Handy's defaults, from its settings (not yet checked on this machine: Handy is not installed).
+    # Handy 0.10.3 defaults, from src-tauri/src/settings.rs: option+space, "hold or toggle" (holding = push to talk).
     name, bundle, process = "handy", "/Applications/Handy.app", "handy"
     hotkey = "alt+space"
     models = ["~/Library/Application Support/com.pais.handy/models"]
@@ -184,6 +184,13 @@ class VoiceInk(App):
               "~/Library/Application Support/FluidAudio"]
 
 
+class Megaphone(App):
+    # Megaphone 1.4.1 default: hold Fn (README). Apple's speech assets are shared OS files, not counted as disk.
+    name, bundle, process = "megaphone", "/Applications/Megaphone.app", "Megaphone"
+    hotkey = "fn"
+    models = []
+
+
 class CadenceApp(App):
     # The Tauri app in desktop/ (step 3). Hotkey and bundle path to be confirmed once it has a release build.
     name, bundle, process = "cadence", str(ROOT / "target" / "release" / "bundle" / "macos" / "Cadence.app"), "cadence"
@@ -191,7 +198,7 @@ class CadenceApp(App):
     models = [str(ROOT / "models" / "nano-q4")]
 
 
-APPS = {a.name: a for a in (FakeApp, Handy, VoiceInk, CadenceApp)}
+APPS = {a.name: a for a in (FakeApp, Handy, VoiceInk, Megaphone, CadenceApp)}
 
 
 # --- one clip ----------------------------------------------------------------------------------------------

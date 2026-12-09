@@ -1,4 +1,4 @@
-"""Builds results/step2_report.md: Cadence against Handy and VoiceInk, win/loss/tie per metric.
+"""Builds results/step2_report.md: Cadence against Handy, VoiceInk and Megaphone, win/loss/tie per metric.
 
 uv run python -m bench.step2_report
 
@@ -15,7 +15,13 @@ import numpy as np
 from bench.common import CER_LANGS, LANGS, RESULTS, errors, read_jsonl
 
 OFF, E2E = RESULTS / "step2" / "offline", RESULTS / "step2" / "e2e"
-CAD, BASE = "cadence", ["parakeet-v3", "whisper-turbo"]
+CAD = "cadence"
+# The models each app can run, as offline engines in bench.offline. Handy and VoiceInk both offer Parakeet v3 and
+# Whisper turbo, so each is compared on whichever is better; Megaphone only has Apple's SpeechAnalyzer.
+APPS = {"handy": ["parakeet-v3", "whisper-turbo"], "voiceink": ["parakeet-v3", "whisper-turbo"], "megaphone": ["apple-speech"]}
+TITLES = {"handy": "Handy", "voiceink": "VoiceInk", "megaphone": "Megaphone"}
+COVERS = {"cadence": set(LANGS), "parakeet-v3": set("en fr de it es pt el nl pl".split()), "whisper-turbo": set(LANGS),
+          "apple-speech": set("en fr de it es pt zh ja ko".split())}  # of Nano's 14
 B = 2000
 rng = np.random.default_rng(0)
 
@@ -82,65 +88,97 @@ def tie10(a, b):
     return "tie" if abs(a - b) <= 0.1 * max(a, b) else ("win" if a < b else "loss")
 
 
-def offline_rows(rows, meta):
-    """Scorecard rows from the offline run: each against the better baseline model (both apps offer both)."""
-    out, detail = [], []
-    sets = [("FLEURS, mean over Nano's 14 languages", "fleurs", LANGS),
-            ("FLEURS, the 9 languages Parakeet v3 covers", "fleurs", [l for l in LANGS if l not in {"zh", "ja", "ko", "vi", "ar"}]),
-            ("Dictation clips, synthetic (TTS)", "synth", ["en"]),
-            ("Dictation clips, real speakers", "real", ["en"])]
-    for label, s, langs in sets:
-        sub = [r for r in rows if r["set"] == s]
-        if not sub:
-            out.append((f"Error rate %: {label}", "not measured", "-", "-", "-", "-", "no clips yet" if s == "real" else ""))
+def best_vs(rows, engines, set_, langs):
+    """Cadence against the best of `engines` that ran every language in `langs` on `set_`.
+    Returns (engine, (cad point, cad CI, base point, base CI, verdict), n clips) or None."""
+    sub = [r for r in rows if r["set"] == set_]
+    cands = []
+    for b in engines:
+        if not langs or not set(langs) <= {r["lang"] for r in sub if r["engine"] == b}:
             continue
-        cands = []
-        for b in BASE:
-            have = {r["lang"] for r in sub if r["engine"] == b}
-            if not set(langs) <= have:
+        ga, gb = paired(sub, CAD, b, langs)
+        cands.append((b, compare(ga, gb), sum(len(e) for e, _ in ga)))
+    return min(cands, key=lambda c: c[1][2]) if cands else None
+
+
+def offline_rows(rows):
+    out = []
+    # Language coverage of Nano's 14: more is better, an exact count.
+    cov = {a: max(len(COVERS[e]) for e in es) for a, es in APPS.items()}
+    out.append(("Languages of Nano's 14 the model covers (higher is better)", "14", *(str(cov[a]) for a in APPS),
+                *("tie" if cov[a] == 14 else "win" for a in APPS), "capability, not measured accuracy"))
+    measured = lambda e: {r["lang"] for r in rows if r["engine"] == e and r["set"] == "fleurs"}
+    for label, s, langs_for in [
+            ("Error rate %: FLEURS, mean over Nano's 14 languages", "fleurs", lambda e: LANGS),
+            ("Error rate %: FLEURS, mean over the app model's own languages", "fleurs", lambda e: [l for l in LANGS if l in measured(e)]),
+            ("Error rate %: dictation clips, synthetic (TTS)", "synth", lambda e: ["en"]),
+            ("Error rate %: dictation clips, real speakers", "real", lambda e: ["en"])]:
+        cells, verdicts, notes = [], [], []
+        cad = "not measured"
+        for a, es in APPS.items():
+            # Row 2 only matters for partial-coverage models; full-coverage ones are already in row 1.
+            es2 = [e for e in es if s != "fleurs" or "own" not in label or len(measured(e)) < 14]
+            best = None
+            for e in es2:
+                r = best_vs(rows, [e], s, langs_for(e))
+                if r and (best is None or r[1][2] < best[1][2]):
+                    best = r
+            if best is None:
+                full = "own" not in label and s == "fleurs" and not any(COVERS[e] >= set(LANGS) for e in es)
+                cells.append(f"n/a ({cov[a]} of 14)" if full else "not measured" if s != "fleurs" or "own" not in label else "n/a")
+                verdicts.append("n/a" if full or "own" in label else "not measured")
                 continue
-            ga, gb = paired(sub, CAD, b, langs)
-            cands.append((b, compare(ga, gb), sum(len(e) for e, _ in ga)))
-        if not cands:
-            continue
-        b, (pa, ca, pb, cb, v), n = min(cands, key=lambda c: c[1][2])
-        others = "; ".join(f"{bb}: {fmt_ci(x[2], x[3])} ({x[4]})" for bb, x, _ in cands if bb != b)
-        out.append((f"Error rate %: {label}", fmt_ci(pa, ca), f"{fmt_ci(pb, cb)} ({b})", f"same ({b})", v, v,
-                    f"n={n} clips; 95% CI; vs {others}" if others else f"n={n} clips; 95% CI"))
+            b, (pa, ca, pb, cb, v), n = best
+            k = len(langs_for(b)) if s == "fleurs" else 1
+            cad = fmt_ci(pa, ca) if "own" not in label else "see cells"
+            cells.append(f"{fmt_ci(pb, cb)} ({b}{f', {k} langs' if 'own' in label else ''})" +
+                         (f"; Cadence {pa:.2f} on the same" if "own" in label else ""))
+            verdicts.append(v)
+            notes.append(f"{TITLES[a]} n={n}")
+        out.append((label, cad, *cells, *verdicts, "; ".join(notes) + ("; 95% CI" if notes else "") if notes else
+                    ("no clips yet" if s == "real" else "")))
     # Engine compute time on the same clips (no capture, no insertion): informational next to end-to-end latency.
+    cells, verdicts, cad = [], [], "-"
     lat = {}
-    for e in [CAD] + BASE:
+    for e in {CAD} | {x for es in APPS.values() for x in es}:
         lat[e] = {(r["lang"], r["key"]): 1000 * r["latency_s"] for r in rows if r["engine"] == e and r["set"] == "fleurs"}
-    shared = set.intersection(*(set(v) for v in lat.values() if v)) if any(lat.values()) else set()
-    med = {e: np.median([v[k] for k in shared]) for e, v in lat.items() if v}
-    best = min((e for e in BASE if e in med), key=med.get, default=None)
-    if best and CAD in med:
-        v = tie10(med[CAD], med[best])
-        out.append(("Engine compute p50 ms, FLEURS (offline, model only)", f"{med[CAD]:.0f}", f"{med[best]:.0f} ({best}, mlx-audio)",
-                    f"same ({best})", v, v, f"n={len(shared)} clips all engines ran; MLX ports, not the apps' runtimes "
-                    "(Handy: ONNX/whisper.cpp); tie within 10%"))
-    # Per-language detail
-    detail += ["| lang | " + " | ".join([CAD] + BASE) + " |", "|---|" + "---|" * (1 + len(BASE))]
+    for a, es in APPS.items():
+        best = None
+        for e in es:
+            shared = lat[CAD].keys() & lat[e].keys()
+            if shared:
+                mc, mb = np.median([lat[CAD][k] for k in shared]), np.median([lat[e][k] for k in shared])
+                if best is None or mb < best[2]:
+                    best = (e, mc, mb, len(shared))
+        if best is None:
+            cells.append("not measured"); verdicts.append("not measured"); continue
+        e, mc, mb, n = best
+        cells.append(f"{mb:.0f} ({e}); Cadence {mc:.0f} on the same {n}")
+        verdicts.append(tie10(mc, mb))
+    out.append(("Engine compute p50 ms, FLEURS (offline, model only)", cad, *cells, *verdicts,
+                "MLX/Apple runtimes, not the apps' own; tie within 10%"))
+
+    detail = ["| lang | " + " | ".join([CAD] + sorted(lat.keys() - {CAD})) + " |", "|---|" + "---|" * len(lat)]
+    engines = [CAD] + sorted(lat.keys() - {CAD})
     for lang in LANGS:
-        cells = []
-        for e in [CAD] + BASE:
+        c = []
+        for e in engines:
             sub = [r for r in rows if r["engine"] == e and r["set"] == "fleurs" and r["lang"] == lang]
             if not sub:
-                cells.append("n/a")
+                c.append("n/a" if lang not in COVERS[e] else "not run")
                 continue
-            p, s = boot([(np.array([r["errors"] for r in sub]), np.array([r["words"] for r in sub]))])
-            cells.append(fmt_ci(p, tuple(np.percentile(s, [2.5, 97.5]))))
-        detail.append(f"| {lang}{' (CER)' if lang in CER_LANGS else ''} | " + " | ".join(cells) + " |")
+            p, smp = boot([(np.array([r["errors"] for r in sub]), np.array([r["words"] for r in sub]))])
+            c.append(f"{fmt_ci(p, tuple(np.percentile(smp, [2.5, 97.5])))} (n={len(sub)})")
+        detail.append(f"| {lang}{' (CER)' if lang in CER_LANGS else ''} | " + " | ".join(c) + " |")
     detail += ["", "Synthetic dictation clips by noise condition (WER %, written-form reference):", "",
-               "| noise | n | " + " | ".join([CAD] + BASE) + " |", "|---|---|" + "---|" * (1 + len(BASE))]
+               "| noise | n | " + " | ".join(engines) + " |", "|---|---|" + "---|" * len(engines)]
     for noise in sorted({r.get("noise") for r in rows if r["set"] == "synth"}):
         sub = [r for r in rows if r["set"] == "synth" and r.get("noise") == noise]
-        cells = [f"{rate(np.array([r['errors'] for r in sub if r['engine'] == e]), np.array([r['words'] for r in sub if r['engine'] == e])):.2f}"
-                 for e in [CAD] + BASE]
-        detail.append(f"| {noise} | {len(sub) // 3} | " + " | ".join(cells) + " |")
-    detail += ["", f"Engine compute ms on the {len(shared)} FLEURS clips all engines ran (p50 / p95): " + ", ".join(
-        f"{e} {np.median([lat[e][k] for k in shared]):.0f} / {np.percentile([lat[e][k] for k in shared], 95):.0f}"
-        for e in med)]
+        c = []
+        for e in engines:
+            x = [r for r in sub if r["engine"] == e]
+            c.append(f"{rate(np.array([r['errors'] for r in x]), np.array([r['words'] for r in x])):.2f}" if x else "not run")
+        detail.append(f"| {noise} | {len([r for r in sub if r['engine'] == CAD])} | " + " | ".join(c) + " |")
     return out, detail
 
 
@@ -170,7 +208,7 @@ def e2e_rows():
         meta = json.loads(m.read_text())
         apps[meta["app"]] = (meta, scored(read_jsonl(E2E / f"{meta['app']}.jsonl")))
     out, notes = [], []
-    names = ["cadence", "handy", "voiceink"]
+    names = ["cadence", *APPS]
 
     def cell(app, f):
         return f(*apps[app]) if app in apps else "not measured"
@@ -195,7 +233,7 @@ def e2e_rows():
                      ("RAM MB, phys_footprint app + helpers, median / peak", ram), ("Disk MB, bundle + models", disk)]:
         cells = [cell(a, f) for a in names]
         v = ["not measured" if "cadence" not in apps or b not in apps else e2e_verdict(label, apps["cadence"], apps[b])
-             for b in ("handy", "voiceink")]
+             for b in APPS]
         out.append((label, *cells, *v, ""))
     for app, (meta, rows) in apps.items():
         if app in names:
@@ -210,35 +248,39 @@ def e2e_rows():
 
 
 def main():
-    lines = ["# Step 2 results: Cadence against Handy and VoiceInk", ""]
-    table = []
-    detail, notes, meta = [], [], {}
+    lines = ["# Step 2 results: Cadence against Handy, VoiceInk and Megaphone", ""]
+    table, detail, meta = [], [], {}
     if (OFF / "rows.jsonl").exists():
         meta = json.loads((OFF / "meta.json").read_text())
-        rows = scored(read_jsonl(OFF / "rows.jsonl"))
-        r, detail = offline_rows(rows, meta)
-        table += r
+        table, detail = offline_rows(scored(read_jsonl(OFF / "rows.jsonl")))
     r, notes = e2e_rows()
     table += r
-    table += [("Wake word false accepts / h, miss rate", "not built yet", "n/a (Cadence only)", "n/a (Cadence only)", "n/a", "n/a", "not counted"),
-              ("Voice command accuracy", "not built yet", "n/a (Cadence only)", "n/a (Cadence only)", "n/a", "n/a", "not counted")]
-    lines += ["Lower is better everywhere. Offline rows compare Cadence (nano-q4, Rust host) with the better of the two models "
-              "both apps can run (Parakeet v3, Whisper large-v3-turbo), both run through mlx-audio on the same clips, interleaved.", "",
-              "| Metric | Cadence | Handy | VoiceInk | vs Handy | vs VoiceInk | Notes |", "|---|---|---|---|---|---|---|"]
+    na = ("n/a (Cadence only)",) * len(APPS) + ("n/a",) * len(APPS)
+    table += [("Wake word false accepts / h, miss rate", "not built yet", *na, "not counted"),
+              ("Voice command accuracy", "not built yet", *na, "not counted")]
+    heads = [TITLES[a] for a in APPS]
+    lines += ["Lower is better unless stated. Offline rows compare Cadence (nano-q4, Rust host) with the best model each app "
+              "can run, on the same clips, interleaved: Parakeet v3 or Whisper large-v3-turbo for Handy and VoiceInk "
+              "(mlx-audio ports), Apple SpeechAnalyzer for Megaphone (without its Foundation Models cleanup).", "",
+              "| Metric | Cadence | " + " | ".join(heads) + " | " + " | ".join(f"vs {h}" for h in heads) + " | Notes |",
+              "|---|---|" + "---|" * (2 * len(heads)) + "---|"]
     lines += ["| " + " | ".join(r) + " |" for r in table]
     tally = []
-    for col, app in ((4, "Handy"), (5, "VoiceInk")):
+    for i, h in enumerate(heads):
         c = {}
         for r in table:
-            if r[col] in ("win", "loss", "tie"):
-                c[r[col]] = c.get(r[col], 0) + 1
-        tally.append(f"vs {app}: " + (", ".join(f"{k} {v}" for k, v in sorted(c.items())) or "nothing measured"))
-    lines += ["", "Measured comparisons, " + "; ".join(tally) + ". Rows not measured don't count.", ""]
-    if meta:
-        ol = meta["other_load"]
-        lines += [f"Offline run {meta['date']}, {meta['wall_s']} s wall, transcript mode `{meta['transcript_mode']}`. "
-                  f"Other processes seen (pgrep cargo|rustc|node|tauri|swift): start {ol['start'] or 'none'}, during {ol['during'] or 'none'}, "
-                  f"end {ol['end'] or 'none'}.", "", "## Offline detail: FLEURS error % by language [95% CI]", ""] + detail
+            v = r[2 + len(heads) + i]
+            if v in ("win", "loss", "tie"):
+                c[v] = c.get(v, 0) + 1
+        tally.append(f"vs {h}: " + (", ".join(f"{k} {v}" for k, v in sorted(c.items())) or "nothing measured"))
+    lines += ["", "Measured comparisons, " + "; ".join(tally) + ". Rows not measured or n/a don't count.", ""]
+    for run in meta.get("runs", []):
+        ol = run["other_load"]
+        lines.append(f"- Offline run {run['date']}: engines {', '.join(run['engines'])}; sets {run['sets']}; languages {run['langs']}; "
+                     f"{run['wall_s']} s. Other processes seen (pgrep cargo|rustc|node|tauri|swift): start {ol['start'] or 'none'}, "
+                     f"during {ol.get('during') or 'none'}, end {ol['end'] or 'none'}.")
+    if detail:
+        lines += ["", f"Transcript mode `{meta['transcript_mode']}`.", "", "## Offline detail: FLEURS error % by language [95% CI]", ""] + detail
     lines += ["", "## End-to-end", ""] + (notes or ["No end-to-end runs yet."])
     out = RESULTS / "step2_report.md"
     out.write_text("\n".join(lines) + "\n")
