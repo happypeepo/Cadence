@@ -259,7 +259,7 @@ Milestone 6, measured with `bench/rust_parity.py` after the latency fix below: F
 - **Not changed, measured too small:** per-token weight lookups and string formatting cost at most 18 µs of ~1.08 ms (microbenchmark, upper bound); the full-width output projection runs only on the 6-token prompt step and stays for rounding parity with Python.
 - **Earlier numbers** (before the fix: p95 382 vs 298 ms, ratio median 1.03, p90 1.21) came from a run that other load could have skewed: the slowest clips took 3× what the same clips take now on both hosts.
 - **p90 of 1.019** is slightly above 1.0. A ratio of two noisy timings has a p90 above 1 even with equal speeds, so this may be noise; not measured (no Python-vs-Python run).
-- **Milestone 7** (Rust as the default) is no longer blocked by latency.
+- **Milestone 7 is blocked again: Rust is slower after the GPU idles** (measured 2026-12-10). Back to back, on 12 en clips interleaved, both hosts take 96 ms at p50 (ratio 0.992). With 8 s idle before each request, as in dictation, Rust takes 271 ms at p50 (max 414) and Python 210 ms (max 256), ratio 1.16, on 8 en clips interleaved. Through the phone receiver (10 s of real-time streaming before each request) Rust took 260 ms at p50. So both hosts pay a wake-up cost, and Rust pays more; not diagnosed. Candidates: GPU clock and MLX buffer-cache state after idle, process QoS of the Rust binary, and the compiled `silu` being thread-local if requests ever run on a new thread. `bench/rust_parity.py` runs back to back, so it can't see this; the default switch needs an idle-gap benchmark first.
 
 **Limits.**
 - This covers Macs only. Windows and Linux still need their own backend (ONNX, see "ASR backends"), and nobody has checked whether Nano is published as ONNX.
