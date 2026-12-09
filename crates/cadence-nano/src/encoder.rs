@@ -2,6 +2,8 @@
 //! `Encoder`). Batch size 1. Activations stay in the weights' dtype (bf16), as in Python: every scalar
 //! is cast to that dtype first, because an f32 scalar would promote the whole graph to f32.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result};
 use mlx_rs::fast::{self, ScaledDotProductAttentionMask};
 use mlx_rs::ops::{self, QuantizedMatmulOptions};
@@ -35,23 +37,27 @@ impl EncoderConfig {
 }
 
 /// Weight lookup plus the layer primitives (Linear, Conv, RMSNorm) the way mlx.nn applies them.
-pub struct Layers<'a> {
-    ck: &'a Checkpoint,
-    quant: QuantizedMatmulOptions,
+/// Owns its weights: cloning MLX arrays only bumps a reference count.
+pub struct Layers {
+    weights: HashMap<String, Array>,
+    pub quant: QuantizedMatmulOptions,
 }
 
-impl<'a> Layers<'a> {
-    pub fn new(ck: &'a Checkpoint) -> Self {
+impl Layers {
+    pub fn new(ck: &Checkpoint) -> Self {
         let (bits, group) = ck.quantization().unwrap_or((4, 64));
-        Self { ck, quant: QuantizedMatmulOptions { group_size: Some(group), bits: Some(bits), transpose: true, ..Default::default() } }
+        Self {
+            weights: ck.weights.clone(),
+            quant: QuantizedMatmulOptions { group_size: Some(group), bits: Some(bits), transpose: true, ..Default::default() },
+        }
     }
 
-    pub fn get(&self, name: &str) -> Result<&'a Array> {
-        self.ck.weights.get(name).with_context(|| format!("missing weight {name}"))
+    pub fn get(&self, name: &str) -> Result<&Array> {
+        self.weights.get(name).with_context(|| format!("missing weight {name}"))
     }
 
     fn add_bias(&self, y: Array, prefix: &str) -> Result<Array> {
-        Ok(match self.ck.weights.get(&format!("{prefix}.bias")) {
+        Ok(match self.weights.get(&format!("{prefix}.bias")) {
             Some(b) => y.add(b)?,
             None => y,
         })
@@ -100,13 +106,13 @@ fn prefix_mask(n: usize, total: i32, dtype: Dtype) -> Result<Array> {
     Ok(Array::from_slice(&v, &[1, total]).as_dtype(dtype)?)
 }
 
-pub struct Encoder<'a> {
-    l: Layers<'a>,
+pub struct Encoder {
+    l: Layers,
     c: EncoderConfig,
 }
 
-impl<'a> Encoder<'a> {
-    pub fn new(ck: &'a Checkpoint) -> Result<Self> {
+impl Encoder {
+    pub fn new(ck: &Checkpoint) -> Result<Self> {
         Ok(Self { l: Layers::new(ck), c: EncoderConfig::from_checkpoint(ck)? })
     }
 

@@ -9,3 +9,4 @@ license = "Apache-2.0"
 mlx-rs = "0.34"
 serde_json = "1"
 anyhow = "1"
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }

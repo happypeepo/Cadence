@@ -1,8 +1,10 @@
 //! Rust MLX runtime for Cohere Transcribe 2.0 Nano (4-bit), ported from mlx-audio's `cohere_asr_v2`.
 //! Milestones and parity rules: docs/plan.md, "Rust runtime for Nano q4".
 
+pub mod decoder;
 pub mod encoder;
 pub mod frontend;
+pub mod model;
 
 use std::collections::HashMap;
 use std::path::Path;
