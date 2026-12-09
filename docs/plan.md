@@ -206,6 +206,41 @@ The phone acts as a mic or remote. It's another source on the audio bus, so noth
    Until the Mac pipeline exists, the app is built against the protocol spec plus a small Python test receiver. The real receiver moves into the Rust core.
 4. **Metrics.** Added latency from phone capture to the bus (target under 100 ms on the same Wi-Fi, not measured), dropout recovery, and battery drain per hour of standby.
 
+## Rust runtime for Nano q4 (replaces the Python engine host on Macs)
+
+Decided 2026-12-09:
+- Nano q4 is the only engine.
+- Build a Rust runtime for it, so the Mac app needs no Python.
+- Qwen3-ASR and Phonon are removed; their step 1 results stay in `docs/step1_analysis.md`.
+
+**Approach.** Port the mlx-audio Nano implementation to Rust on top of MLX, so the quantized Metal kernels we benchmarked stay the same. Pieces:
+- **MLX bindings:** `mlx-rs` (unofficial, MIT/Apache).
+- **Weights:** safetensors for the MLX q4 checkpoint.
+- **Tokenizer:** the HF `tokenizers` crate. Python's tokenizer is the same Rust code underneath.
+- **Size of the port:** about 2,000 lines of Python: `cohere_asr_v2.py`, plus the Conformer and frontend code it reuses from `cohere_asr/`.
+- **Operations it uses:** quantized Linear, Conv1d and Conv2d, LayerNorm, RMSNorm, BatchNorm and GroupNorm, RoPE, scaled-dot-product attention, and greedy decoding with a KV cache.
+
+**Packaging.** A crate `crates/cadence-nano` with:
+- a library: load, transcribe and unload, mirroring the `ASREngine` contract;
+- a binary, `cadence-engine-host`, that speaks the existing host socket protocol (`cadence/host/protocol.py`).
+
+`EngineManager` can then hot-swap between the Python and Rust hosts, which is how the two get compared.
+
+**Milestones.** Each one passes only when its output matches the Python implementation on fixed clips:
+1. **Reference fixtures.** A Python script dumps, for a few FLEURS clips across languages, the waveform, the frontend features, the encoder output, the generated token ids and the text from mlx-audio's Nano q4.
+2. **Weights.** Load `models/nano-q4` (config plus quantized safetensors) and check that every tensor's name, shape and dtype matches what Python loads.
+3. **Frontend.** Rust log-mel features against the fixtures, within a small max-abs tolerance.
+4. **Encoder.** Conformer output against the fixtures, within a bf16-scale tolerance.
+5. **Decoder and tokenizer.** Greedy decode with a KV cache. Pass when the token ids are identical to the fixtures.
+6. **Engine host binary.** Speaks the socket protocol and passes the existing host tests that apply. Run the FLEURS benchmark through it:
+   - Accept when at least 95% of clips are identical to Python Nano q4 and WER is within noise.
+   - Report p50 and p95 latency and RSS against the Python host. Expected: RSS drops by roughly the 87 MB that Python and its imports add (an estimate). Latency should match, since the kernels are the same.
+7. **Default switch.** The Rust host becomes the default on Macs, and the Python host stays as the reference for parity tests.
+
+**Limits.**
+- This covers Macs only. Windows and Linux still need their own backend (ONNX, see "ASR backends"), and nobody has checked whether Nano is published as ONNX.
+- `mlx-rs` builds MLX from source, so it needs CMake and Xcode's Metal toolchain. Its MLX version must stay compatible with the checkpoint format; the Python side uses MLX 0.32.5.
+
 ## Repo layout
 
 ```
@@ -214,6 +249,7 @@ cadence/
   host/       engine host process and socket protocol       (step 3.1)
   pipeline/   VAD, endpointer, wake word, commands          (step 3)
 desktop/      Rust core + Tauri UI (macOS, Windows, Linux)   (step 3)
+crates/       Rust crates: cadence-nano (Nano q4 runtime + engine host)
 phone/        Flutter app (iOS + Android)                    (step 4)
 bench/        harness (calls cadence.asr)
 models.toml   installed engine manifest
