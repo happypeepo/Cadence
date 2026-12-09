@@ -59,7 +59,7 @@ The reference is transformers `main`, run in fp32 on CPU with greedy decoding an
 | nano-q8 | 90–100% | 0.00–0.97 points |
 | nano-q4 | 66–92% | 0.41–3.32 points (el and vi are highest) |
 
-- **Error rates match the reference:** a mean of 6.16% for MLX bf16 against 6.18% for PyTorch, and they agree to within 0.2 points in every language.
+- **Error rates match the reference:** a mean of 6.16% for MLX bf16 against 6.18% for PyTorch, and they agree to within 0.5 points in every language (the largest gap is Vietnamese: 7.94 for MLX against 7.44 for the reference).
 - **So the MLX port is faithful.** The leftover differences fit bf16 against fp32 arithmetic flipping a greedy decision now and then. That's not proven, but it's consistent with the data.
 - **Upstream:** this comparison is the parity test that mlx-audio lacks, and it's worth contributing.
 
