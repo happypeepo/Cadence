@@ -219,6 +219,13 @@ bench/        harness (calls cadence.asr)
 models.toml   installed engine manifest
 ```
 
+## Decisions for the desktop prototype (2026-12-09)
+
+- **Tauri frontend:** Svelte with TypeScript.
+- **Global hotkey:** both modes. Hold to talk and release to send, or tap to start and tap again to stop, matching the phone app's button.
+- **Mac engine during the prototype:** the Rust core spawns `uv run python -m cadence.host.server` from the repo's uv environment. This is dev-only; packaging Python waits until step 2 measures its size.
+- **Cross-platform checks until a remote and CI exist:** `cargo check` for the Windows and Linux targets, run on the Mac, with OS-specific code behind `cfg` gates. This catches compile errors, not runtime behaviour.
+
 ## Open questions (my defaults in brackets)
 
 1. Dictation test data: real recordings, synthetic, or both? [both, reported separately]
