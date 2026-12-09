@@ -7,3 +7,5 @@ results/*/
 !results/step1_report.md
 logs/
 data/
+fixtures/
+target/
