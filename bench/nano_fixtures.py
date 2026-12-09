@@ -5,7 +5,7 @@ uv run python -m bench.nano_fixtures [--out fixtures/nano-q4]
 Mirrors mlx-audio's cohere_asr_v2 generate() step by step for single-chunk clips (< 35 s) and saves each
 stage, so the Rust port can be checked stage by stage:
   weights.json                 name -> [shape, dtype] of every parameter as mlx-audio loads it
-  <clip>.safetensors           waveform (normalized), features, lengths, encoded, valid, memory (float32), tokens
+  <clip>.safetensors           waveform (normalized), features_f32 (frontend output), features (bf16, encoder input), lengths, encoded, valid, memory (float32), tokens
   clips.json                   per clip: language, prompt token ids, text, reference transcript
 """
 
@@ -26,6 +26,7 @@ def stages(model, audio, language):
     assert len(waveform) < 35 * model.sample_rate, "fixtures cover single-chunk clips only"
     prompt = model.prompt_tokens(language, TRANSCRIPT_MODE)
     features, lengths = model._frontend([waveform])
+    features_f32 = features
     features = features.astype(model.model["encoder"].subsampler.layers[0].weight.dtype)
     encoded, valid, _ = model.encode(features, lengths)
     memory = model.model["decoder"].proj(encoded)
@@ -38,7 +39,7 @@ def stages(model, audio, language):
         tokens.append(token)
         ids = mx.array([[token]])
     text = model._tokenizer.decode(tokens, skip_special_tokens=True).strip()
-    arrays = {"waveform": waveform, "features": features, "lengths": lengths, "encoded": encoded,
+    arrays = {"waveform": waveform, "features_f32": features_f32, "features": features, "lengths": lengths, "encoded": encoded,
               "valid": valid, "memory": memory, "tokens": mx.array(tokens, dtype=mx.int32)}
     # float32 so any reader can compare without bf16 support; the values are the bf16 ones, widened.
     arrays = {k: (v.astype(mx.float32) if v.dtype in (mx.bfloat16, mx.float16) else v) for k, v in arrays.items()}
