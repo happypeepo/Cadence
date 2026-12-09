@@ -1,3 +1,4 @@
+import pytest
 import math
 
 from bench.common import error_rate, errors, normalize
@@ -33,3 +34,17 @@ def test_empty_reference_counts_insertions_without_dividing_by_zero():
     assert errors("", "", "fr") == (0, 0)
     assert errors("", "spurious", "fr") == (1, 0)
     assert math.isnan(error_rate([{"ref": "", "hyp": ""}], "fr"))
+
+
+def test_clip_cache_round_trip_and_prefix(tmp_path, monkeypatch):
+    import numpy as np
+    import bench.common as common
+    clips = [{"id": i, "audio": np.full(10 + i, i, dtype=np.float32), "ref": f"réf {i}"} for i in range(3)]
+    monkeypatch.setattr(common, "CLIP_CACHE", tmp_path)
+    monkeypatch.setattr(common, "_stream_fleurs", lambda lang, n: clips[:n])
+    common.load_fleurs("fr", 3)  # fills the cache
+    monkeypatch.setattr(common, "_stream_fleurs", lambda lang, n: pytest.fail("cache miss"))
+    got = common.load_fleurs("fr", 2)
+    assert [c["id"] for c in got] == [0, 1]
+    assert [c["ref"] for c in got] == ["réf 0", "réf 1"]
+    assert all(np.array_equal(g["audio"], c["audio"]) for g, c in zip(got, clips))

@@ -69,13 +69,13 @@ def main():
 
     # Runtime
     lines += ["## Runtime (M4 Air, 24 GB)", "",
-              "Latency is wall time per clip after one warm-up call. `~10s` = clips of 7–13 s. Peak Metal covers load and the whole run.", "",
-              "| variant | disk MB | load s | peak Metal MB | RSS +MB | p50 s | p95 s | p50 ~10s | p95 ~10s | n ~10s | RTFx |",
-              "|---|---|---|---|---|---|---|---|---|---|---|"]
+              "Disk = weights the runtime loads; download = Hub repo size (Phonon-2.5 downloads a compressed archive). RSS + = peak resident growth from model load through the run; it does not fully count Metal buffers, so peak Metal is the main footprint number. Latency is wall time per clip after one warm-up call. `~10s` = clips of 7–13 s. Peak Metal covers load and the whole run.", "",
+              "| variant | disk MB | download MB | load s | peak Metal MB | RSS +MB | p50 s | p95 s | p50 ~10s | p95 ~10s | n ~10s | RTFx |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for v in names:
         m = variants[v][0]
         lines.append(" | ".join([
-            f"| {v}", fmt(m["disk_bytes"], ".0f", 1 / MB if m["disk_bytes"] else 1), fmt(m["load_s"]),
+            f"| {v}", fmt(m["disk_bytes"], ".0f", 1 / MB), fmt(m.get("download_bytes"), ".0f", 1 / MB), fmt(m["load_s"]),
             fmt(m["peak_metal_bytes"], ".0f", 1 / MB), fmt(m["rss_increase_bytes"], ".0f", 1 / MB),
             fmt(m["p50_s"], ".3f"), fmt(m["p95_s"], ".3f"), fmt(m["p50_10s_s"], ".3f"), fmt(m["p95_10s_s"], ".3f"),
             str(m["n_10s"]), fmt(m["rtfx"], ".1f"),

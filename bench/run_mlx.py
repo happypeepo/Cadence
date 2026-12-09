@@ -5,7 +5,9 @@ uv run python -m bench.run_mlx --family cohere|phonon|qwen --model <hub id or di
 
 import argparse
 import json
+import os
 import resource
+import sys
 import time
 from pathlib import Path
 
@@ -26,14 +28,30 @@ def dir_size(path):
     return sum(p.resolve().stat().st_size for p in Path(path).rglob("*") if p.is_file())
 
 
-def disk_size(model):
+def hub_snapshot(model):
+    """(snapshot dir, size on disk) of a cached Hub repo, or (None, None)."""
+    from huggingface_hub import scan_cache_dir
+    for repo in scan_cache_dir().repos:
+        if repo.repo_id == model and repo.repo_type == "model":
+            rev = max(repo.revisions, key=lambda r: r.last_modified)
+            return rev.snapshot_path, rev.size_on_disk
+    return None, None
+
+
+def disk_sizes(model):
+    """(bytes the runtime loads, bytes downloaded from the Hub)."""
     if Path(model).exists():
-        return dir_size(model)
-    from huggingface_hub import snapshot_download
-    try:
-        return dir_size(snapshot_download(model, local_files_only=True))
-    except Exception:
-        return None
+        return dir_size(model), None
+    snap, download = hub_snapshot(model)
+    if snap is None:
+        return None, None
+    # Phonon-2.5 ships a .tar.zst archive and loads an unpacked copy from the mlx_audio cache.
+    sha = json.loads((snap / "config.json").read_text()).get("artifact", {}).get("sha256")
+    if sha:
+        cache = Path(os.environ.get("MLX_AUDIO_CACHE_DIR", Path.home() / ".cache" / "mlx_audio"))
+        unpacked = [p for p in cache.glob(f"*/{sha}") if p.is_dir()]
+        return (dir_size(unpacked[0]) if unpacked else None), download
+    return download, download
 
 
 def peak_rss():
@@ -62,6 +80,8 @@ def main():
 
     from mlx_audio.stt import load
 
+    # Load every clip before the baseline so data loading stays out of the memory numbers.
+    clips_by_lang = {lang: load_fleurs(lang, args.n) for lang in langs}
     rss0 = peak_rss()
     mx.reset_peak_memory()
     t0 = time.perf_counter()
@@ -73,7 +93,7 @@ def main():
     lat, durs, per_lang = [], [], {}
     warmed = False
     for lang in langs:
-        clips = load_fleurs(lang, args.n)
+        clips = clips_by_lang[lang]
         if not warmed:  # first call compiles kernels; keep it out of the latency numbers
             transcribe(model, args.family, clips[0]["audio"], lang)
             warmed = True
@@ -91,14 +111,16 @@ def main():
         print(f"{args.variant} {lang}: err={per_lang[lang]:.4f} n={len(rows)}", flush=True)
 
     lat, durs = np.array(lat), np.array(durs)
+    disk_bytes, download_bytes = disk_sizes(args.model)
     near10 = lat[(durs >= 7) & (durs <= 13)]
     meta = {
         "family": args.family, "model": args.model, "variant": args.variant, "n": args.n, "langs": langs,
         "load_s": load_s,
-        "disk_bytes": disk_size(args.model),
+        "disk_bytes": disk_bytes, "download_bytes": download_bytes,
         "load_peak_metal_bytes": load_peak,
         "peak_metal_bytes": mx.get_peak_memory(),
-        "rss_increase_bytes": peak_rss() - rss0,
+        # ru_maxrss is a process peak: meaningless if FLEURS streaming already ran here (prefetch with bench.common).
+        "rss_increase_bytes": None if "datasets" in sys.modules else peak_rss() - rss0,
         "p50_s": float(np.percentile(lat, 50)), "p95_s": float(np.percentile(lat, 95)),
         "p50_10s_s": float(np.percentile(near10, 50)) if len(near10) else None,
         "p95_10s_s": float(np.percentile(near10, 95)) if len(near10) else None,

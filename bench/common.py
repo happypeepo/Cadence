@@ -25,8 +25,31 @@ TRANSCRIPT_MODE = "verbatim"
 SR = 16000
 
 
+CLIP_CACHE = ROOT / "data" / "fleurs"
+
+
 def load_fleurs(lang, n):
-    """First n clips of the FLEURS test split as dicts with id, audio (float32 16k), ref."""
+    """First n clips of the FLEURS test split as dicts with id, audio (float32 16k), ref.
+
+    Cached as .npz so benchmark processes never import `datasets`: streaming
+    one language holds ~3 GB of parquet in RSS, which swamps the model's footprint.
+    """
+    path = CLIP_CACHE / f"{lang}.npz"
+    if path.exists():
+        z = np.load(path)
+        if len(z["ids"]) >= n:
+            bounds = z["offsets"]
+            return [{"id": int(z["ids"][i]), "audio": z["audio"][bounds[i]:bounds[i + 1]], "ref": str(z["refs"][i])}
+                    for i in range(n)]
+    clips = _stream_fleurs(lang, n)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(path, audio=np.concatenate([c["audio"] for c in clips]),
+             offsets=np.cumsum([0] + [len(c["audio"]) for c in clips]),
+             ids=np.array([c["id"] for c in clips]), refs=np.array([c["ref"] for c in clips]))
+    return clips
+
+
+def _stream_fleurs(lang, n):
     import soundfile as sf
     from datasets import Audio, load_dataset
 
@@ -92,3 +115,14 @@ def write_jsonl(path, rows):
 def read_jsonl(path):
     with open(path) as f:
         return [json.loads(line) for line in f if line.strip()]
+
+
+if __name__ == "__main__":
+    # Prefetch clips: uv run python -m bench.common --n 50
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--n", type=int, default=50)
+    ap.add_argument("--langs", nargs="*", default=LANGS)
+    a = ap.parse_args()
+    for lang in a.langs:
+        print(lang, len(load_fleurs(lang, a.n)), flush=True)

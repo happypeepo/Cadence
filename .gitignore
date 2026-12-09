@@ -5,3 +5,5 @@ __pycache__/
 models/
 results/*/
 !results/step1_report.md
+logs/
+data/
