@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result};
 use mlx_rs::fast::{self, ScaledDotProductAttentionMask};
-use mlx_rs::ops::{self, indexing::IndexOp, DequantizeOptions};
+use mlx_rs::ops::{self, indexing::{IndexOp, TryIndexMutOp}, DequantizeOptions};
 use mlx_rs::Array;
 
 use crate::encoder::{silu, Layers};
@@ -24,6 +24,35 @@ pub struct Cache {
     self_kv: Vec<Option<(Array, Array)>>,
     cross_kv: Vec<Option<(Array, Array)>>,
     offset: i32,
+}
+
+impl Cache {
+    /// mlx-audio's KVCache: buffers grow in 256-position blocks and new keys/values are written in place.
+    /// (Concatenating every step instead made decoding quadratic: p90 latency 30% over Python on FLEURS.)
+    fn append(&mut self, i: usize, k: Array, v: Array) -> Result<(Array, Array)> {
+        const STEP: i32 = 256;
+        let (prev, n) = (self.offset, k.shape()[2]);
+        let grow = match &self.self_kv[i] {
+            None => true,
+            Some((bk, _)) => prev + n > bk.shape()[2],
+        };
+        if grow {
+            let blocks = (STEP + n - 1) / STEP * STEP;
+            let new = |a: &Array| ops::zeros_dtype(&[a.shape()[0], a.shape()[1], blocks, a.shape()[3]], a.dtype());
+            let (nk, nv) = (new(&k)?, new(&v)?);
+            self.self_kv[i] = Some(match self.self_kv[i].take() {
+                None => (nk, nv),
+                Some((bk, bv)) => (
+                    ops::concatenate(&[&bk.index((.., .., ..prev, ..)), &nk], 2)?,
+                    ops::concatenate(&[&bv.index((.., .., ..prev, ..)), &nv], 2)?,
+                ),
+            });
+        }
+        let (bk, bv) = self.self_kv[i].as_mut().unwrap();
+        bk.try_index_mut((.., .., prev..prev + n, ..), &k)?;
+        bv.try_index_mut((.., .., prev..prev + n, ..), &v)?;
+        Ok((bk.index((.., .., ..prev + n, ..)), bv.index((.., .., ..prev + n, ..))))
+    }
 }
 
 impl Decoder {
@@ -97,13 +126,9 @@ impl Decoder {
     fn self_attention(&self, p: &str, x: &Array, causal: bool, cache: &mut Cache, i: usize) -> Result<Array> {
         let rope = |y: Array| fast::rope(y, self.head_dim, false, self.rope_theta, 1.0, cache.offset, None);
         let q = rope(self.heads(&format!("{p}.q_proj"), x, self.heads, Some(&format!("{p}.q_norm")))?)?;
-        let mut k = rope(self.heads(&format!("{p}.k_proj"), x, self.kv_heads, Some(&format!("{p}.k_norm")))?)?;
-        let mut v = self.heads(&format!("{p}.v_proj"), x, self.kv_heads, None)?;
-        if let Some((pk, pv)) = &cache.self_kv[i] {
-            k = ops::concatenate(&[pk, &k], 2)?;
-            v = ops::concatenate(&[pv, &v], 2)?;
-        }
-        cache.self_kv[i] = Some((k.clone(), v.clone()));
+        let k = rope(self.heads(&format!("{p}.k_proj"), x, self.kv_heads, Some(&format!("{p}.k_norm")))?)?;
+        let v = self.heads(&format!("{p}.v_proj"), x, self.kv_heads, None)?;
+        let (k, v) = cache.append(i, k, v)?;
         let mask = causal.then_some(ScaledDotProductAttentionMask::Causal);
         let y = fast::scaled_dot_product_attention(q, k, v, (self.head_dim as f32).powf(-0.5), mask, None)?;
         self.output(p, y)
@@ -124,5 +149,28 @@ impl Decoder {
     fn mlp(&self, p: &str, x: &Array) -> Result<Array> {
         let h = silu(&self.l.linear(&format!("{p}.gate_proj"), x)?)?.multiply(self.l.linear(&format!("{p}.up_proj"), x)?)?;
         self.l.linear(&format!("{p}.down_proj"), &h)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_grows_past_a_block_and_matches_concatenation() {
+        let mut c = Cache { self_kv: vec![None], cross_kv: vec![None], offset: 0 };
+        let (mut all, mut got) = (vec![], None);
+        for step in 0..300 {
+            let n = if step == 0 { 6 } else { 1 }; // a prompt, then one token at a time
+            let k = ops::full::<f32>(&[1, 2, n, 4], Array::from_f32(c.offset as f32)).unwrap();
+            all.push(k.clone());
+            got = Some(c.append(0, k.clone(), k).unwrap().0);
+            c.offset += n;
+        }
+        let want = ops::concatenate(&all.iter().collect::<Vec<_>>(), 2).unwrap();
+        let got = got.unwrap();
+        assert_eq!(got.shape(), &[1, 2, 305, 4]);
+        assert_eq!(c.self_kv[0].as_ref().unwrap().0.shape()[2], 512); // grew once, by one block
+        assert!(got.eq_values(&want).unwrap());
     }
 }

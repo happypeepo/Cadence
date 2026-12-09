@@ -237,6 +237,23 @@ Decided 2026-12-09:
    - Report p50 and p95 latency and RSS against the Python host. Expected: RSS drops by roughly the 87 MB that Python and its imports add (an estimate). Latency should match, since the kernels are the same.
 7. **Default switch.** The Rust host becomes the default on Macs, and the Python host stays as the reference for parity tests.
 
+**Status (2026-12-09).** Milestones 1–6 are done; each has a test in `crates/cadence-nano/tests/`.
+Milestone 6, measured with `bench/rust_parity.py`: FLEURS, 50 clips × 14 languages, both hosts loaded, clips alternated between them.
+
+| | Rust host | Python host |
+|---|---|---|
+| Identical transcripts | 96.0% (lowest: en 92%) | — |
+| Mean error rate | 6.43 | 6.39 |
+| Largest per-language gap | 0.35 pts | — |
+| p50 / p95 latency (engine-side) | 136 / 382 ms | 132 / 298 ms |
+| Per-clip latency, Rust ÷ Python | median 1.03, p90 1.21 | — |
+| Host RSS after warm-up | 358 MB | 465 MB |
+
+- **Transcripts that differ** do so by a word or a comma: bf16 near-ties, as in the decoder test.
+- **RSS** after warm-up was the same in two runs. RSS after the run varied from run to run for both hosts (MLX buffer cache, macOS memory compression), so it isn't reported.
+- **Latency:** Rust is slower at the tail, worst on long outputs (vi, ar, ko). Matching Python's block KV cache brought p90 from 1.30 down to 1.21. The rest isn't diagnosed. Candidates: per-op overhead in the decode step, and Python fusing `silu` with `mx.compile`.
+- **Milestone 7 waits** until a profile of the decode step closes the latency gap.
+
 **Limits.**
 - This covers Macs only. Windows and Linux still need their own backend (ONNX, see "ASR backends"), and nobody has checked whether Nano is published as ONNX.
 - `mlx-rs` builds MLX from source, so it needs CMake and Xcode's Metal toolchain. Its MLX version must stay compatible with the checkpoint format; the Python side uses MLX 0.32.5.
