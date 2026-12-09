@@ -5,11 +5,11 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
-from cadence.asr.adapters import CohereEngine, PhononEngine, QwenEngine
+from cadence.asr.adapters import CohereEngine
 from cadence.asr.base import ASREngine
 from cadence.asr.router import RouterEngine
 
-FAMILIES = {"cohere": CohereEngine, "phonon": PhononEngine, "qwen": QwenEngine}
+FAMILIES = {"cohere": CohereEngine}
 # shortcut: no sha256 verification of model files; add it (a `sha256` manifest field) before shipping weights.
 
 

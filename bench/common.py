@@ -18,8 +18,6 @@ FLEURS = {
 }
 LANGS = list(FLEURS)
 CER_LANGS = {"zh", "ja", "ko"}
-# Phonon-2.5 covers 25 European languages; these are the 9 we share.
-PHONON25_LANGS = ["en", "fr", "de", "it", "es", "pt", "el", "nl", "pl"]
 # Same mode in reference and MLX so parity compares like with like.
 TRANSCRIPT_MODE = "verbatim"
 SR = 16000

@@ -71,7 +71,7 @@ def main():
 
     # Runtime
     lines += ["## Runtime (M4 Air, 24 GB)", "",
-              "Disk = weights the runtime loads; download = Hub repo size (Phonon-2.5 downloads a compressed archive). Model RSS = resident memory added by loading the model and transcribing one clip, measured in a fresh process (`bench.memory`); on Apple Silicon it includes the model's Metal buffers. Peak Metal covers the whole run, including the longest clips. Latency is wall time per clip after one warm-up call. `~10s` = clips of 7–13 s.", "",
+              "Disk = weights the runtime loads; download = Hub repo size. Model RSS = resident memory added by loading the model and transcribing one clip, measured in a fresh process (`bench.memory`); on Apple Silicon it includes the model's Metal buffers. Peak Metal covers the whole run, including the longest clips. Latency is wall time per clip after one warm-up call. `~10s` = clips of 7–13 s.", "",
               "| variant | disk MB | download MB | load s | model RSS MB | peak Metal MB | p50 s | p95 s | p50 ~10s | p95 ~10s | n ~10s | RTFx |",
               "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for v in names:

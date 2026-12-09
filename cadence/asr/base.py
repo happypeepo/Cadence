@@ -22,7 +22,7 @@ class Capabilities:
 @dataclass(frozen=True)
 class EngineInfo:
     id: str                            # manifest key, e.g. "cohere-nano-q4"
-    family: str                        # "cohere" | "phonon" | "qwen" | "router" | ...
+    family: str                        # "cohere" | "router" | ...
     model: str                         # Hub id or local path
     capabilities: Capabilities
     license: str = ""

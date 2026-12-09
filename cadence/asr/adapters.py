@@ -9,7 +9,6 @@ import numpy as np
 from cadence.asr.base import Capabilities, EngineInfo, Hints, Transcript, UnsupportedLanguage
 
 LANGS_14 = frozenset("en fr de it es pt el nl pl zh ja ko vi ar".split())
-PHONON25_LANGS = frozenset("en fr de it es pt el nl pl".split())
 
 
 class _MLXEngine:
@@ -67,27 +66,3 @@ class CohereEngine(_MLXEngine):
     def _run(self, audio, language, hints):
         out = self._model.generate(audio, language=language or "auto", transcript_mode=hints.transcript_mode)
         return out.text, ("transcript_mode",)
-
-
-class PhononEngine(_MLXEngine):
-    family = "phonon"
-
-    @staticmethod
-    def default_languages(model: str) -> frozenset[str]:
-        return frozenset({"en"}) if ("English" in model or model.endswith("Phonon-2")) else PHONON25_LANGS
-
-    def _run(self, audio, language, hints):
-        import mlx.core as mx
-
-        # No language argument: the model identifies the language itself.
-        return self._model.generate(mx.array(audio)).text, ()
-
-
-class QwenEngine(_MLXEngine):
-    family = "qwen"
-    hotwords = True
-
-    def _run(self, audio, language, hints):
-        kwargs = {"hotwords": list(hints.hotwords)} if hints.hotwords else {}
-        out = self._model.generate(audio, language=language, **kwargs)
-        return out.text, ("hotwords",) if hints.hotwords else ()

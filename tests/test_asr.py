@@ -1,9 +1,8 @@
 import numpy as np
 import pytest
 
-from cadence.asr import (CohereEngine, Hints, PhononEngine, QwenEngine, RouterEngine, UnsupportedLanguage,
-                         build_engine, list_engines, load_manifest)
-from cadence.asr import adapters
+from cadence.asr import (CohereEngine, Hints, RouterEngine, UnsupportedLanguage, build_engine, list_engines,
+                         load_manifest)
 from cadence.asr.registry import is_local
 
 AUDIO = np.ones(1600, dtype=np.float32)
@@ -47,47 +46,18 @@ def test_cohere_call_and_hints(fake):
     assert fake.calls[1][1] == {"language": "auto", "transcript_mode": "clean"}
 
 
-def test_qwen_hotwords_only_when_given(fake):
-    e = loaded(QwenEngine("q", "m"))
-    t = e.transcribe(AUDIO, language=None)
-    assert fake.calls[0][1] == {"language": None} and t.hints_used == ()
-    t = e.transcribe(AUDIO, language="en", hints=Hints(hotwords=("Cadence", "MLX")))
-    assert fake.calls[1][1] == {"language": "en", "hotwords": ["Cadence", "MLX"]}
-    assert t.hints_used == ("hotwords",) and e.info.capabilities.hotwords
-
-
-def test_phonon_takes_no_language_and_uses_mx_array(fake, monkeypatch):
-    import sys
-    import types
-
-    mx = types.ModuleType("mlx.core")
-    mx.array = lambda a: ("mx", a)
-    monkeypatch.setitem(sys.modules, "mlx", types.ModuleType("mlx"))
-    monkeypatch.setitem(sys.modules, "mlx.core", mx)
-    e = loaded(PhononEngine("p", "FermionResearch/Phonon-2.5"))
-    t = e.transcribe(AUDIO, language="de")
-    assert fake.calls[0][0][0] == "mx" and fake.calls[0][1] == {}
-    assert t.hints_used == () and t.language == "de"
-    assert e.transcribe(AUDIO, language=None).language is None  # recognizes the language itself
-
-
-def test_phonon_language_sets_and_override():
-    assert PhononEngine("a", "mlx-community/Phonon-2").info.capabilities.languages == {"en"}
-    assert PhononEngine("a", "FermionResearch/Phonon-2.5-English").info.capabilities.languages == {"en"}
-    assert PhononEngine("a", "FermionResearch/Phonon-2.5").info.capabilities.languages == adapters.PHONON25_LANGS
-    assert PhononEngine("a", "x/y", languages=["en", "fr"]).info.capabilities.languages == {"en", "fr"}
+def test_cohere_languages():
     assert len(CohereEngine("a", "m").info.capabilities.languages) == 14
+    assert CohereEngine("a", "m", languages=["en", "fr"]).info.capabilities.languages == {"en", "fr"}
 
 
-@pytest.mark.parametrize("cls", [CohereEngine, PhononEngine, QwenEngine])
-def test_empty_audio_never_calls_model(cls, fake):
-    t = loaded(cls("e", "mlx-community/Phonon-2")).transcribe(np.zeros(0, dtype=np.float32), language="en")
+def test_empty_audio_never_calls_model(fake):
+    t = loaded(CohereEngine("e", "m")).transcribe(np.zeros(0, dtype=np.float32), language="en")
     assert t.text == "" and t.engine_id == "e" and fake.calls == []
 
 
-@pytest.mark.parametrize("cls", [CohereEngine, PhononEngine, QwenEngine])
-def test_unsupported_language(cls, fake):
-    e = loaded(cls("e", "mlx-community/Phonon-2"))  # phonon: {en}
+def test_unsupported_language(fake):
+    e = loaded(CohereEngine("e", "m"))
     with pytest.raises(UnsupportedLanguage):
         e.transcribe(AUDIO, language="xx")
     assert fake.calls == []
@@ -177,8 +147,9 @@ model = "models/m"
 license = "Apache-2.0"
 languages = ["en", "fr"]
 [b]
-family = "phonon"
-model = "FermionResearch/Phonon-2.5-English"
+family = "cohere"
+model = "org/english-model"
+languages = ["en"]
 [r]
 family = "router"
 routes = { en = "b" }
@@ -196,7 +167,7 @@ fallback = "a"
 @pytest.mark.parametrize("body, msg", [
     ('[a]\nfamily = "whisper"\nmodel = "x/y"', "unknown family"),
     ('[a]\nmodel = "x/y"', "unknown family"),
-    ('[a]\nfamily = "qwen"', "missing `model`"),
+    ('[a]\nfamily = "cohere"', "missing `model`"),
     ('[a]\nfamily = "router"\nfallback = "a"', "needs `routes`"),
     ('[a]\nfamily = "router"\nroutes = {en = "zzz"}\nfallback = "a"', "itself|unknown engine"),
     ('[a]\nfamily = "router"\nroutes = {en = "a"}\nfallback = "a"', "references itself"),
@@ -208,8 +179,8 @@ def test_registry_validation_errors(tmp_path, body, msg):
 
 def test_registry_unknown_ref_missing_path_unknown_id_and_cycle(tmp_path):
     with pytest.raises(ValueError, match="unknown engine 'zzz'"):
-        load_manifest(write(tmp_path, '[a]\nfamily = "qwen"\nmodel = "x/y"\n[r]\nfamily = "router"\nroutes = {}\nfallback = "zzz"'))
-    p = write(tmp_path, '[a]\nfamily = "qwen"\nmodel = "models/nope"')
+        load_manifest(write(tmp_path, '[a]\nfamily = "cohere"\nmodel = "x/y"\n[r]\nfamily = "router"\nroutes = {}\nfallback = "zzz"'))
+    p = write(tmp_path, '[a]\nfamily = "cohere"\nmodel = "models/nope"')
     with pytest.raises(ValueError, match="does not exist"):
         build_engine("a", p)
     with pytest.raises(ValueError, match="unknown engine 'nope'"):
@@ -224,7 +195,7 @@ def test_repo_manifest_parses_and_builds_without_loading():
 
     p = Path(__file__).resolve().parent.parent / "models.toml"
     manifest = load_manifest(p)
-    assert {"nano-q4", "phonon2-en", "qwen3asr-hub8", "router-phonon-nano"} <= set(manifest)
+    assert list(manifest) == ["nano-q4"]  # decided after step 1: Nano q4 is the only app engine
     for id, e in manifest.items():
         if e["family"] == "router":
             continue
@@ -238,7 +209,7 @@ def test_repo_manifest_parses_and_builds_without_loading():
 def test_router_shares_one_instance_per_referenced_engine(tmp_path):
     p = write(tmp_path, '''
 [a]
-family = "qwen"
+family = "cohere"
 model = "org/a"
 [r]
 family = "router"

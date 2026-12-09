@@ -1,24 +1,17 @@
 """Transcribe FLEURS with an MLX model and record accuracy and runtime.
 
-uv run python -m bench.run_mlx --family cohere|phonon|qwen --model <hub id or dir> --variant <name> --n 50
+uv run python -m bench.run_mlx --family cohere --model <hub id or dir> --variant <name> --n 50
 """
 
 import argparse
 import json
-import os
 import time
 from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
 
-from bench.common import LANGS, PHONON25_LANGS, RESULTS, SR, TRANSCRIPT_MODE, error_rate, load_fleurs, write_jsonl
-
-
-def default_langs(family, model):
-    if family == "phonon":
-        return ["en"] if ("English" in model or model.endswith("Phonon-2")) else PHONON25_LANGS
-    return LANGS
+from bench.common import LANGS, RESULTS, SR, TRANSCRIPT_MODE, error_rate, load_fleurs, write_jsonl
 
 
 def dir_size(path):
@@ -43,34 +36,24 @@ def disk_sizes(model):
     snap, download = hub_snapshot(model)
     if snap is None:
         return None, None
-    # Phonon-2.5 ships a .tar.zst archive and loads an unpacked copy from the mlx_audio cache.
-    sha = json.loads((snap / "config.json").read_text()).get("artifact", {}).get("sha256")
-    if sha:
-        cache = Path(os.environ.get("MLX_AUDIO_CACHE_DIR", Path.home() / ".cache" / "mlx_audio"))
-        unpacked = [p for p in cache.glob(f"*/{sha}") if p.is_dir()]
-        return (dir_size(unpacked[0]) if unpacked else None), download
     return download, download
 
 
 def transcribe(model, family, audio, lang):
-    if family == "cohere":
-        out = model.generate(audio, language=lang, transcript_mode=TRANSCRIPT_MODE)
-    elif family == "qwen":
-        out = model.generate(audio, language=lang)
-    else:  # phonon: no language argument; returns an AlignedResult
-        out = model.generate(mx.array(audio))
+    assert family == "cohere", family  # Phonon and Qwen3-ASR were removed after step 1 (see git history)
+    out = model.generate(audio, language=lang, transcript_mode=TRANSCRIPT_MODE)
     return out.text.strip(), getattr(out, "generation_tokens", None)
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--family", required=True, choices=["cohere", "phonon", "qwen"])
+    ap.add_argument("--family", required=True, choices=["cohere"])
     ap.add_argument("--model", required=True)
     ap.add_argument("--variant", required=True)
     ap.add_argument("--n", type=int, default=50)
     ap.add_argument("--langs", nargs="*")
     args = ap.parse_args()
-    langs = args.langs or default_langs(args.family, args.model)
+    langs = args.langs or LANGS
 
     from mlx_audio.stt import load
 
