@@ -16,6 +16,7 @@ import secrets
 import socket
 import ssl
 import subprocess
+import time
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -101,12 +102,13 @@ class Receiver:
             return
         await ws.send(json.dumps({"type": "welcome", "name": self.name, "engine": self.engine, "languages": self.languages}))
 
-        uid, lang, chunks, nbytes = None, None, [], 0
+        uid, lang, chunks, nbytes, arrivals = None, None, [], 0, []
         async for msg in ws:
             if isinstance(msg, bytes):
                 if uid is not None and nbytes < MAX_UTTERANCE_S * SR * 2:
                     chunks.append(msg)
                     nbytes += len(msg)
+                    arrivals.append(time.monotonic())
                 continue
             try:
                 m = json.loads(msg)
@@ -115,8 +117,9 @@ class Receiver:
                 continue
             t = m.get("type")
             if t == "ptt_down":
-                uid, lang, chunks, nbytes = m.get("id"), m.get("language"), [], 0
+                uid, lang, chunks, nbytes, arrivals = m.get("id"), m.get("language"), [], 0, [time.monotonic()]
             elif t == "ptt_up" and uid is not None and m.get("id") == uid:
+                up_at = time.monotonic()
                 pcm = b"".join(chunks)
                 audio = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
                 done_id, uid = uid, None
@@ -125,11 +128,24 @@ class Receiver:
                     await ws.send(json.dumps({"type": "transcript", "id": done_id, "audio_s": len(audio) / SR, **r}))
                 except Exception as e:
                     await ws.send(json.dumps({"type": "error", "id": done_id, "message": f"{type(e).__name__}: {e}"}))
+                print("phone_metric " + json.dumps(utterance_metric(done_id, len(audio) / SR, arrivals, up_at, time.monotonic())), flush=True)
             elif t == "command":
                 self.commands.append(m.get("name"))
                 await ws.send(json.dumps({"type": "ack", "of": "command", "name": m.get("name")}))
             else:
                 await ws.send(json.dumps({"type": "error", "message": f"unexpected {t!r}"}))
+
+
+def utterance_metric(uid: str, audio_s: float, arrivals: list[float], up_at: float, sent_at: float) -> dict:
+    """Timing of one utterance as the Mac saw it. arrivals[0] is ptt_down, the rest are audio frames."""
+    gaps = np.diff(arrivals[1:]) * 1000 if len(arrivals) > 2 else np.zeros(1)
+    return {
+        "id": uid, "audio_s": round(audio_s, 3), "frames": len(arrivals) - 1,
+        "down_to_up_s": round(up_at - arrivals[0], 3),  # Mac-side view of how long the button was held
+        "max_gap_ms": round(float(gaps.max()), 1), "p95_gap_ms": round(float(np.percentile(gaps, 95)), 1),
+        "last_frame_to_up_ms": round((up_at - arrivals[-1]) * 1000, 1),
+        "up_to_sent_ms": round((sent_at - up_at) * 1000, 1),  # transcription plus framing on the Mac
+    }
 
 
 def tls_context(cert: Path, key: Path) -> ssl.SSLContext:

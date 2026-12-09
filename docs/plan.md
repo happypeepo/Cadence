@@ -208,6 +208,8 @@ The phone acts as a mic or remote. It's another source on the audio bus, so noth
 
 **Status (2026-12-10):** first device test passed. Android phone (Realme RMX3031), debug build, Python test receiver with nano-q4 on the same Wi-Fi: QR pairing worked and a push-to-talk utterance came back as text. Checked by eye only; no latency, dropout or battery numbers yet. Not done: iOS, Bonjour discovery, background audio, the Mac's display name (still the fallback `Unknown_<mac address>`).
 
+**Link latency, Mac side only (2026-12-10, measured):** `bench/phone_link.py` streams 12 FLEURS en clips (4–11 s) through the receiver at real time in 20 ms frames, over TLS on the LAN IP; the traffic never leaves the Mac, so Wi-Fi is not included. Release-to-text minus transcription time: p50 2.0 ms, max 34.5 ms. Frames arrived 20.1–20.9 ms apart at p95 (max gap 29 ms), with none lost. The two slowest overheads (26 and 34 ms) were the first two utterances, which also had slow transcription (1.3 s and 3.6 s); the run overlapped a Rust/Python benchmark on the GPU, so treat transcription times from it as contaminated (p50 204 ms against 132 ms in the uncontended parity run). Still to measure: the same on the phone over Wi-Fi. The app now shows release-to-text per utterance and logs a `cadence_metric` line; the receiver logs `phone_metric` lines. Blocked: the phone is PIN-locked and has to be unlocked by its owner.
+
 ## Rust runtime for Nano q4 (replaces the Python engine host on Macs)
 
 Decided 2026-12-09:

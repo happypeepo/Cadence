@@ -113,3 +113,12 @@ def test_transcriber_failure_is_an_error_message_not_a_disconnect(state):
     err, still_open = run(state, client, Receiver(token, "m", boom))
     assert err["type"] == "error" and err["id"] == "u2" and "engine down" in err["message"]
     assert still_open == "ack"
+
+
+def test_utterance_metric_reports_frame_gaps():
+    from cadence.phone.receiver import utterance_metric
+
+    m = utterance_metric("u1", 0.06, [0.0, 0.10, 0.12, 0.17], 0.20, 0.35)
+    assert m["frames"] == 3 and m["down_to_up_s"] == 0.2
+    assert m["max_gap_ms"] == 50.0 and m["last_frame_to_up_ms"] == 30.0 and m["up_to_sent_ms"] == 150.0
+    assert utterance_metric("u2", 0.0, [0.0], 0.1, 0.1)["frames"] == 0  # no audio

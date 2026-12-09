@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -140,6 +141,9 @@ class Utterance {
   String? text;
   String? error;
   double? latency;
+  final held = Stopwatch()..start(); // button down to release
+  final sinceRelease = Stopwatch(); // release to transcript: what the user waits for
+  int? releaseToTextMs;
   Utterance(this.id);
 }
 
@@ -213,6 +217,12 @@ class _RemoteScreenState extends State<RemoteScreen> {
           if (m['type'] == 'error') _snack(m['message']);
           return;
         }
+        u.sinceRelease.stop();
+        u.releaseToTextMs = u.sinceRelease.elapsedMilliseconds;
+        debugPrint('cadence_metric ${jsonEncode({
+          'id': u.id, 'type': m['type'], 'held_ms': u.held.elapsedMilliseconds,
+          'release_to_text_ms': u.releaseToTextMs, 'audio_s': m['audio_s'], 'mac_latency_s': m['latency_s'],
+        })}');
         setState(() {
           u.text = m['text'];
           u.error = m['type'] == 'error' ? m['message'] : null;
@@ -244,6 +254,9 @@ class _RemoteScreenState extends State<RemoteScreen> {
   }
 
   Future<void> _stop() async {
+    final u = _utterances.firstOrNull;
+    u?.held.stop();
+    u?.sinceRelease.start();
     await _recorder.stop(); // flushes and closes the audio stream
     await _link?.stopTalking();
     if (mounted) setState(() {});
@@ -303,7 +316,10 @@ class _RemoteScreenState extends State<RemoteScreen> {
                       return ListTile(
                         title: Text(u.error ?? u.text ?? '…',
                             style: TextStyle(color: u.error != null ? scheme.error : null)),
-                        subtitle: u.latency == null ? null : Text('${(u.latency! * 1000).round()} ms on the Mac'),
+                        subtitle: u.releaseToTextMs == null
+                            ? null
+                            : Text('${u.releaseToTextMs} ms after release'
+                                '${u.latency == null ? '' : ' · ${(u.latency! * 1000).round()} ms on the Mac'}'),
                       );
                     },
                   ),
