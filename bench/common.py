@@ -1,0 +1,94 @@
+"""Shared FLEURS loading and scoring for the step 1 benchmark."""
+
+import io
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+RESULTS = ROOT / "results"
+
+# The 14 Cohere Transcribe 2.0 Nano languages -> FLEURS configs.
+FLEURS = {
+    "en": "en_us", "fr": "fr_fr", "de": "de_de", "it": "it_it", "es": "es_419",
+    "pt": "pt_br", "el": "el_gr", "nl": "nl_nl", "pl": "pl_pl", "zh": "cmn_hans_cn",
+    "ja": "ja_jp", "ko": "ko_kr", "vi": "vi_vn", "ar": "ar_eg",
+}
+LANGS = list(FLEURS)
+CER_LANGS = {"zh", "ja", "ko"}
+# Phonon-2.5 covers 25 European languages; these are the 9 we share.
+PHONON25_LANGS = ["en", "fr", "de", "it", "es", "pt", "el", "nl", "pl"]
+# Same mode in reference and MLX so parity compares like with like.
+TRANSCRIPT_MODE = "verbatim"
+SR = 16000
+
+
+def load_fleurs(lang, n):
+    """First n clips of the FLEURS test split as dicts with id, audio (float32 16k), ref."""
+    import soundfile as sf
+    from datasets import Audio, load_dataset
+
+    # decode=False: datasets>=4 wants torchcodec to decode; soundfile is enough here.
+    ds = load_dataset("google/fleurs", FLEURS[lang], split="test", streaming=True)
+    ds = ds.cast_column("audio", Audio(decode=False))
+    out = []
+    for row in ds:
+        audio, sr = sf.read(io.BytesIO(row["audio"]["bytes"]), dtype="float32")
+        if audio.ndim > 1:
+            audio = audio.mean(axis=1)
+        if sr != SR:
+            import librosa
+            audio = librosa.resample(audio, orig_sr=sr, target_sr=SR)
+        out.append({"id": row["id"], "audio": np.ascontiguousarray(audio), "ref": row["raw_transcription"]})
+        if len(out) >= n:
+            break
+    return out
+
+
+_norm = {}
+
+
+def normalize(text, lang):
+    if lang not in _norm:
+        from whisper_normalizer.basic import BasicTextNormalizer
+        from whisper_normalizer.english import EnglishTextNormalizer
+        _norm[lang] = EnglishTextNormalizer() if lang == "en" else BasicTextNormalizer()
+    text = _norm[lang](text or "")
+    text = re.sub(r"\s+", " ", text).strip()
+    if lang in CER_LANGS:
+        text = text.replace(" ", "")
+    return text
+
+
+def errors(ref, hyp, lang):
+    """(edit errors, reference length) in words, or characters for zh/ja/ko."""
+    import jiwer
+    r, h = normalize(ref, lang), normalize(hyp, lang)
+    if lang in CER_LANGS:
+        r, h = " ".join(r), " ".join(h)
+    if not r:
+        return len(h.split()), 0
+    m = jiwer.process_words(r, h)
+    return m.substitutions + m.deletions + m.insertions, len(r.split())
+
+
+def error_rate(rows, lang):
+    e = n = 0
+    for row in rows:
+        de, dn = errors(row["ref"], row["hyp"], lang)
+        e, n = e + de, n + dn
+    return e / n if n else float("nan")
+
+
+def write_jsonl(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
+def read_jsonl(path):
+    with open(path) as f:
+        return [json.loads(line) for line in f if line.strip()]

@@ -1,0 +1,34 @@
+[project]
+name = "cadence"
+version = "0.0.1"
+description = "Fully local dictation for macOS on Apple Silicon"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "datasets>=3.0",
+    "jiwer>=3.0",
+    "numpy",
+    "soundfile",
+    "librosa",
+    "whisper-normalizer",
+    "huggingface_hub",
+]
+
+[project.optional-dependencies]
+mlx = [
+    "mlx-audio[stt] @ git+https://github.com/Blaizzy/mlx-audio@602f00a",
+]
+reference = [
+    "torch",
+    "transformers @ git+https://github.com/huggingface/transformers@main",
+    "accelerate",
+]
+dev = ["pytest"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = ["models: loads real models; Apple Silicon only (run with -m models)"]
+addopts = "-m 'not models'"
