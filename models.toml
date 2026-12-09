@@ -1,0 +1,56 @@
+# Engine manifest. Local paths (models/..., /..., ./...) resolve relative to this file.
+
+[nano-bf16]
+family = "cohere"
+model = "models/nano-bf16"
+license = "Apache-2.0"
+
+[nano-q8]
+family = "cohere"
+model = "models/nano-q8"
+license = "Apache-2.0"
+
+[nano-q4]
+family = "cohere"
+model = "models/nano-q4"
+license = "Apache-2.0"
+
+[phonon2-en]
+family = "phonon"
+model = "mlx-community/Phonon-2"
+license = "CC-BY-4.0"
+
+[phonon25-en]
+family = "phonon"
+model = "FermionResearch/Phonon-2.5-English"
+license = "CC-BY-4.0"
+
+[phonon25]
+family = "phonon"
+model = "FermionResearch/Phonon-2.5"
+license = "CC-BY-4.0"
+
+[qwen3asr-hub8]
+family = "qwen"
+model = "mlx-community/Qwen3-ASR-0.6B-8bit"
+license = "Apache-2.0"
+
+[qwen3asr-bf16]
+family = "qwen"
+model = "models/qwen3asr-bf16"
+license = "Apache-2.0"
+
+[qwen3asr-q8]
+family = "qwen"
+model = "models/qwen3asr-q8"
+license = "Apache-2.0"
+
+[qwen3asr-q4]
+family = "qwen"
+model = "models/qwen3asr-q4"
+license = "Apache-2.0"
+
+[router-phonon-nano]
+family = "router"
+routes = { en = "phonon2-en" }
+fallback = "nano-q4"
