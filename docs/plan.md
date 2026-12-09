@@ -167,7 +167,7 @@ Built in this order. Each item has a test with recorded audio before it counts a
 
    `mlx_audio.realtime_vad.TurnDetector` is the reference state machine to port. Tune on the dictation clips with pauses inserted. Metrics: cut-off rate (utterance ended early) and added latency. Both numbers are starting points to tune, not measured.
 
-3b. **Transcribe at pauses while the user talks.** Built for the phone receiver; measured 2026-12-10 ( 2026-12-10 on the phone receiver, `bench/segmented.py`, Rust host, 20 FLEURS clips per language, back to back).** The encoder attends over the whole clip, so it can't be run incrementally without changing its output. Instead, `cadence/phone/segment.py` cuts the audio at pauses as it streams in; each finished segment is transcribed during speech, and at release only the last one is left.
+3b. **Transcribe at pauses while the user talks.** Built for the phone receiver; measured 2026-12-10 (`bench/segmented.py`, Rust host, 20 FLEURS clips per language, back to back).** The encoder attends over the whole clip, so it can't be run incrementally without changing its output. Instead, `cadence/phone/segment.py` cuts the audio at pauses as it streams in; each finished segment is transcribed during speech, and at release only the last one is left.
 
 | Settings | Error points, whole → segmented | Wait after release, whole → last segment (p50) |
 |---|---|---|
