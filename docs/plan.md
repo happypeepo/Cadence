@@ -206,6 +206,8 @@ The phone acts as a mic or remote. It's another source on the audio bus, so noth
    Until the Mac pipeline exists, the app is built against the protocol spec plus a small Python test receiver. The real receiver moves into the Rust core.
 4. **Metrics.** Added latency from phone capture to the bus (target under 100 ms on the same Wi-Fi, not measured), dropout recovery, and battery drain per hour of standby.
 
+**Status (2026-12-10):** first device test passed. Android phone (Realme RMX3031), debug build, Python test receiver with nano-q4 on the same Wi-Fi: QR pairing worked and a push-to-talk utterance came back as text. Checked by eye only; no latency, dropout or battery numbers yet. Not done: iOS, Bonjour discovery, background audio, the Mac's display name (still the fallback `Unknown_<mac address>`).
+
 ## Rust runtime for Nano q4 (replaces the Python engine host on Macs)
 
 Decided 2026-12-09:
