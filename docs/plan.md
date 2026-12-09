@@ -239,22 +239,25 @@ Decided 2026-12-09:
    - Report p50 and p95 latency and RSS against the Python host. Expected: RSS drops by roughly the 87 MB that Python and its imports add (an estimate). Latency should match, since the kernels are the same.
 7. **Default switch.** The Rust host becomes the default on Macs, and the Python host stays as the reference for parity tests.
 
-**Status (2026-12-09).** Milestones 1–6 are done; each has a test in `crates/cadence-nano/tests/`.
-Milestone 6, measured with `bench/rust_parity.py`: FLEURS, 50 clips × 14 languages, both hosts loaded, clips alternated between them.
+**Status (2026-12-10).** Milestones 1–6 are done; each has a test in `crates/cadence-nano/tests/`.
+Milestone 6, measured with `bench/rust_parity.py` after the latency fix below: FLEURS, 50 clips × 14 languages, both hosts loaded, clips alternated between them. Nothing else used the GPU during the run (another session's nano-q4 receiver was loaded but idle).
 
 | | Rust host | Python host |
 |---|---|---|
-| Identical transcripts | 96.0% (lowest: en 92%) | — |
-| Mean error rate | 6.43 | 6.39 |
-| Largest per-language gap | 0.35 pts | — |
-| p50 / p95 latency (engine-side) | 136 / 382 ms | 132 / 298 ms |
-| Per-clip latency, Rust ÷ Python | median 1.03, p90 1.21 | — |
-| Host RSS after warm-up | 358 MB | 465 MB |
+| Identical transcripts | 95.7% (lowest: pl 88%) | — |
+| Mean error rate | 6.40 | 6.39 |
+| Largest per-language gap | 0.12 pts | — |
+| p50 / p95 latency (engine-side) | 125 / 224 ms | 126 / 222 ms |
+| Per-clip latency, Rust ÷ Python | median 0.996, p90 1.019 | — |
+| Host RSS after warm-up | 358 MB | 481 MB |
 
-- **Transcripts that differ** do so by a word or a comma: bf16 near-ties, as in the decoder test.
-- **RSS** after warm-up was the same in two runs. RSS after the run varied from run to run for both hosts (MLX buffer cache, macOS memory compression), so it isn't reported.
-- **Latency:** Rust is slower at the tail, worst on long outputs (vi, ar, ko). Matching Python's block KV cache brought p90 from 1.30 down to 1.21. The rest isn't diagnosed. Candidates: per-op overhead in the decode step, and Python fusing `silu` with `mx.compile`.
-- **Milestone 7 waits** until a profile of the decode step closes the latency gap.
+- **Transcripts that differ** do so by a word or a comma: bf16 near-ties, as in the decoder test. The run before the fix had 96.0% identical; the fix moves which near-ties flip, not how many (on 200 clips, 7 became identical and 7 stopped being identical).
+- **RSS** after warm-up: Rust 358 MB in all three runs, Python 465–481 MB. RSS after the run varied from run to run for both hosts (MLX buffer cache, macOS memory compression), so it isn't reported.
+- **Latency fix:** the gap was GPU time, not host overhead. Per token (ko clip, 72 tokens, warm), Rust and Python both spent about 1.0 ms in eval, under 0.1 ms building the graph and ~0 ms syncing to read the token. The encoder was 3.5% slower (115 vs 111 ms) because Rust ran `silu` as two kernels; Python's `nn.silu` is `mx.compile`d. Rust now keeps one compiled `silu` per thread (`mlx_rs::nn::silu` recompiles on every call, which slowed graph building by 60%). Before → after on the same 200 clips, interleaved: per-clip ratio median 1.029 → 0.996, p90 1.09–1.24 → 1.01.
+- **Not changed, measured too small:** per-token weight lookups and string formatting cost at most 18 µs of ~1.08 ms (microbenchmark, upper bound); the full-width output projection runs only on the 6-token prompt step and stays for rounding parity with Python.
+- **Earlier numbers** (before the fix: p95 382 vs 298 ms, ratio median 1.03, p90 1.21) came from a run that other load could have skewed: the slowest clips took 3× what the same clips take now on both hosts.
+- **p90 of 1.019** is slightly above 1.0. A ratio of two noisy timings has a p90 above 1 even with equal speeds, so this may be noise; not measured (no Python-vs-Python run).
+- **Milestone 7** (Rust as the default) is no longer blocked by latency.
 
 **Limits.**
 - This covers Macs only. Windows and Linux still need their own backend (ONNX, see "ASR backends"), and nobody has checked whether Nano is published as ONNX.
