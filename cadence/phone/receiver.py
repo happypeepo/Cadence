@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import signal
 import socket
 import ssl
 import subprocess
@@ -248,6 +249,8 @@ def main():
         server = await serve(receiver, "0.0.0.0", a.port, tls_context(cert, key))
         await server.serve_forever()
 
+    # SIGTERM (kill, pkill) must also run the finally below, or the engine host outlives the receiver.
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
     try:
         asyncio.run(run())
     except KeyboardInterrupt:
