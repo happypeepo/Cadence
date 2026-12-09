@@ -10,6 +10,8 @@ import importlib
 import os
 import socket
 import sys
+import threading
+import time
 
 import numpy as np
 
@@ -25,6 +27,19 @@ def _handle(engine, header: dict, payload: bytearray) -> dict:
         t = engine.transcribe(audio, language=header["language"], hints=hints_from_dict(header.get("hints")))
         return {"transcript": transcript_to_dict(t)}
     raise ValueError(f"unknown op {op!r}")
+
+
+def _exit_with_parent() -> None:
+    """Exit when the parent dies without shutting us down (crash, SIGKILL): we get reparented."""
+    parent = os.getppid()
+
+    def watch():
+        while True:
+            time.sleep(1)
+            if os.getppid() != parent:
+                os._exit(0)
+
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def serve(engine, srv: socket.socket) -> None:
@@ -64,6 +79,7 @@ def main() -> None:
 
     module, _, func = a.factory.partition(":")
     engine = getattr(importlib.import_module(module), func)(a.engine_id, a.manifest)
+    _exit_with_parent()
     engine.load()  # a failure here exits non-zero with a traceback on stderr, before READY
 
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

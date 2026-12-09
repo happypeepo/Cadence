@@ -4,8 +4,9 @@
   import { onMount } from "svelte";
 
   type Mode = "hold" | "toggle";
-  type Settings = { engine: string; language: string | null; hotkey: string; mode: Mode; wake_word: boolean };
-  type Status = { engine: string; engine_info: { id: string; license?: string } | null; error: string | null; listening: boolean; note: string | null };
+  type Settings = { engine: string; language: string | null; microphone: string | null; hotkey: string; mode: Mode; wake_word: boolean };
+  type Status = { engine: string; engine_info: { id: string; license?: string } | null; error: string | null; listening: boolean; transcribing: boolean; note: string | null;
+    last: { text: string; audio_s: number; engine_ms: number; stop_to_text_ms: number } | null };
 
   const names: Record<string, string> = {
     ar: "Arabic", de: "German", el: "Greek", en: "English", es: "Spanish", fr: "French", it: "Italian",
@@ -15,15 +16,17 @@
   let settings = $state<Settings | null>(null);
   let status = $state<Status | null>(null);
   let engines = $state<string[]>([]);
+  let microphones = $state<string[]>([]);
   let languages = $state<string[]>([]);
   let saveError = $state<string | null>(null);
   let saved = $state(false);
 
   onMount(() => {
-    invoke<{ settings: Settings; status: Status; engines: string[]; languages: string[] }>("get_state").then((s) => {
+    invoke<{ settings: Settings; status: Status; engines: string[]; microphones: string[]; languages: string[] }>("get_state").then((s) => {
       settings = s.settings;
       status = s.status;
       engines = s.engines;
+      microphones = s.microphones;
       languages = s.languages;
     });
     const off = listen<Status>("status", (e) => (status = e.payload));
@@ -53,9 +56,19 @@
     <section class="status" aria-live="polite">
       <p class:ok={status.engine === "ready"} class:bad={status.engine === "error"}>{engineLabel(status)}</p>
       {#if status.error}<p class="bad detail">{status.error}</p>{/if}
-      <p>{status.listening ? "Listening…" : `Hold ${settings?.hotkey ?? "the hotkey"} to dictate.`}</p>
+      <p>{status.listening ? "Listening…" : status.transcribing ? "Transcribing…" : `Hold ${settings?.hotkey ?? "the hotkey"} to dictate.`}</p>
       {#if status.note}<p class="detail">{status.note}</p>{/if}
     </section>
+    {#if status.last}
+      <section class="status last">
+        <p class="text">{status.last.text || "(no speech heard)"}</p>
+        <p class="detail">
+          {status.last.audio_s.toFixed(1)} s of audio · text {Math.round(status.last.stop_to_text_ms)} ms after you stopped
+          (engine {Math.round(status.last.engine_ms)} ms)
+        </p>
+        <button type="button" onclick={() => navigator.clipboard.writeText(status!.last!.text)}>Copy</button>
+      </section>
+    {/if}
   {/if}
 
   {#if settings}
@@ -71,6 +84,13 @@
         <select bind:value={settings.language}>
           <option value={null}>Detect automatically</option>
           {#each languages as code}<option value={code}>{names[code] ?? code}</option>{/each}
+        </select>
+      </label>
+      <label>
+        Microphone
+        <select bind:value={settings.microphone}>
+          <option value={null}>System default</option>
+          {#each microphones as m}<option value={m}>{m}</option>{/each}
         </select>
       </label>
       <label>
@@ -104,6 +124,8 @@
   h1 { font-size: 20px; margin: 0 0 12px; }
   .status { background: #fff; border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; }
   .status p { margin: 4px 0; }
+  .last .text { font-size: 16px; user-select: text; }
+  .last button { margin-top: 6px; }
   .detail { font-size: 12px; color: #6e6e73; }
   .ok { color: #1a7f37; }
   .bad { color: #c62828; }

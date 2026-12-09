@@ -1,8 +1,9 @@
 //! Cadence desktop: menu-bar app with a global push-to-talk hotkey, settings and a status view.
-//! Skeleton (docs/plan.md step 3, item 1b): the hotkey opens and closes an utterance, but there is no audio
-//! capture yet (item 2), so nothing is transcribed. The engine host is started and health-checked with `info`.
+//! The hotkey records from the default microphone; on stop the audio is resampled to 16 kHz and transcribed by
+//! the engine host. The text is shown in the window; inserting it into the focused app is step 3.4.
 
-mod engine;
+pub mod capture;
+pub mod engine;
 mod hotkey;
 mod settings;
 
@@ -36,24 +37,39 @@ struct Status {
     engine_info: Option<Value>,
     error: Option<String>,
     listening: bool,
+    transcribing: bool,
     note: Option<String>,
+    last: Option<Last>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct Last {
+    text: String,
+    audio_s: f64,
+    /// Engine time for the whole utterance.
+    engine_ms: f64,
+    /// Hotkey stop to text available: resampling, transcription and the socket round trip.
+    stop_to_text_ms: f64,
 }
 
 struct Core {
     settings: Settings,
     settings_path: PathBuf,
     status: Status,
-    host: Option<EngineHost>,
+    recording: Option<capture::Recording>,
     pressed_at: Option<Instant>,
 }
 
 type Shared = Mutex<Core>;
+/// Separate from Core so a transcription doesn't block hotkey events or the window.
+type Host = Mutex<Option<EngineHost>>;
 
 #[derive(Serialize)]
 struct Snapshot {
     settings: Settings,
     status: Status,
     engines: Vec<String>,
+    microphones: Vec<String>,
     languages: Vec<&'static str>,
 }
 
@@ -62,6 +78,7 @@ fn publish(app: &AppHandle, status: &Status) {
     if let Some(tray) = app.tray_by_id("main") {
         let tip = match (status.listening, status.engine.as_str()) {
             (true, _) => "Cadence: listening".to_string(),
+            (false, _) if status.transcribing => "Cadence: transcribing".to_string(),
             (false, "ready") => "Cadence: ready".to_string(),
             (false, e) => format!("Cadence: engine {e}"),
         };
@@ -75,9 +92,9 @@ fn publish(app: &AppHandle, status: &Status) {
 fn start_engine(app: AppHandle) {
     let id = {
         let core = app.state::<Shared>();
+        *app.state::<Host>().lock().unwrap() = None; // drops (shuts down) the old host first
         let mut c = core.lock().unwrap();
-        c.host = None; // drops (shuts down) the old host first
-        c.status = Status { engine: "starting".into(), ..Default::default() };
+        c.status = Status { engine: "starting".into(), last: c.status.last.take(), ..Default::default() };
         publish(&app, &c.status);
         c.settings.engine.clone()
     };
@@ -98,7 +115,7 @@ fn start_engine(app: AppHandle) {
         }
         match result {
             Ok((host, info)) => {
-                c.host = Some(host);
+                *app.state::<Host>().lock().unwrap() = Some(host);
                 c.status.engine = "ready".into();
                 c.status.engine_info = Some(info);
             }
@@ -119,17 +136,56 @@ fn on_hotkey(app: &AppHandle, pressed: bool) {
         c.pressed_at = Some(Instant::now());
     }
     match hotkey::on_key(c.settings.mode, c.status.listening, pressed, held) {
-        Some(Action::Start) => {
-            c.status.listening = true;
-            c.status.note = None;
-        }
+        Some(Action::Start) => match capture::start(c.settings.microphone.as_deref()) {
+            Ok(rec) => {
+                c.status.note = Some(format!("Recording from {}", rec.device));
+                c.recording = Some(rec);
+                c.status.listening = true;
+            }
+            Err(e) => c.status.note = Some(format!("Microphone: {e:#}")),
+        },
         Some(Action::Stop) => {
             c.status.listening = false;
-            c.status.note = Some("No audio capture yet (step 3.2), so nothing was transcribed.".into());
+            if let Some(rec) = c.recording.take() {
+                c.status.transcribing = true;
+                c.status.note = None;
+                let language = c.settings.language.clone();
+                let app = app.clone();
+                std::thread::spawn(move || finish(app, rec, language));
+            }
         }
         None => return,
     }
     publish(app, &c.status);
+}
+
+/// Runs off the hotkey thread: resample, transcribe, publish.
+fn finish(app: AppHandle, rec: capture::Recording, language: Option<String>) {
+    let stopped = Instant::now();
+    let result = rec.finish().and_then(|audio| {
+        let audio_s = audio.len() as f64 / capture::SR as f64;
+        let state = app.state::<Host>();
+        let mut host = state.lock().unwrap();
+        let host = host.as_mut().ok_or_else(|| anyhow::anyhow!("engine not ready"))?;
+        let t = host.transcribe(&audio, language.as_deref())?;
+        Ok(Last {
+            text: t["text"].as_str().unwrap_or_default().to_string(),
+            audio_s,
+            engine_ms: t["latency_s"].as_f64().unwrap_or(0.0) * 1000.0,
+            stop_to_text_ms: stopped.elapsed().as_secs_f64() * 1000.0,
+        })
+    });
+    let core = app.state::<Shared>();
+    let mut c = core.lock().unwrap();
+    c.status.transcribing = false;
+    match result {
+        Ok(last) => {
+            eprintln!("cadence_metric {}", serde_json::to_string(&last).unwrap_or_default());
+            c.status.last = Some(last);
+        }
+        Err(e) => c.status.note = Some(format!("Transcription failed: {e:#}")),
+    }
+    publish(&app, &c.status);
 }
 
 fn register_hotkey(app: &AppHandle, accelerator: &str) -> Result<(), String> {
@@ -144,7 +200,7 @@ fn get_state(core: State<Shared>) -> Snapshot {
     let engines = engine::manifest(&repo_root().join("models.toml"))
         .map(|m| m.into_iter().map(|e| e.id).collect())
         .unwrap_or_default();
-    Snapshot { settings: c.settings.clone(), status: c.status.clone(), engines, languages: LANGUAGES.to_vec() }
+    Snapshot { settings: c.settings.clone(), status: c.status.clone(), engines, microphones: capture::devices(), languages: LANGUAGES.to_vec() }
 }
 
 #[tauri::command]
@@ -183,7 +239,8 @@ pub fn run() {
             let settings_path = app.path().app_config_dir()?.join("settings.json");
             let settings = Settings::load(&settings_path);
             let accelerator = settings.hotkey.clone();
-            app.manage(Mutex::new(Core { settings, settings_path, status: Status::default(), host: None, pressed_at: None }));
+            app.manage(Mutex::new(Core { settings, settings_path, status: Status::default(), recording: None, pressed_at: None }));
+            app.manage(Host::default());
 
             let show = MenuItem::with_id(app, "show", "Settings…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Cadence", true, None::<&str>)?;

@@ -115,7 +115,6 @@ impl EngineHost {
     }
 
     /// Transcribes mono 16 kHz audio; returns the Transcript JSON (text, latency_s, ...).
-    #[allow(dead_code)] // the app calls it once audio capture lands (step 3.2); tested below
     pub fn transcribe(&mut self, audio: &[f32], language: Option<&str>) -> Result<Value> {
         let payload: Vec<u8> = audio.iter().flat_map(|x| x.to_le_bytes()).collect();
         let (h, _) = self.request(json!({"op": "transcribe", "language": language, "hints": null}), &payload)?;

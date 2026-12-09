@@ -144,6 +144,15 @@ fn serve(engine: &Engine, listener: &UnixListener) -> Result<()> {
 
 fn main() -> Result<()> {
     let a = args()?;
+    // Exit when the parent dies without shutting us down (crash, SIGKILL, `tauri dev` restarts): we get
+    // reparented, so the parent id changes. Otherwise the model's memory stays held by an orphan.
+    let parent = std::os::unix::process::parent_id();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if std::os::unix::process::parent_id() != parent {
+            std::process::exit(0);
+        }
+    });
     // A load failure exits non-zero with the error on stderr, before READY.
     let nano = Nano::load(&a.model).with_context(|| format!("loading {}", a.model))?;
     let listener = UnixListener::bind(&a.socket).with_context(|| format!("binding {}", a.socket))?;

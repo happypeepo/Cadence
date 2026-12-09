@@ -13,6 +13,8 @@ pub struct Settings {
     pub engine: String,
     /// None: the engine detects the language.
     pub language: Option<String>,
+    /// Input device name; None: the system default.
+    pub microphone: Option<String>,
     /// Tauri accelerator syntax, e.g. "Alt+Space".
     pub hotkey: String,
     pub mode: Mode,
@@ -22,7 +24,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { engine: "nano-q4".into(), language: None, hotkey: "Alt+Space".into(), mode: Mode::Hold, wake_word: false }
+        Self { engine: "nano-q4".into(), language: None, microphone: None, hotkey: "Alt+Space".into(), mode: Mode::Hold, wake_word: false }
     }
 }
 
