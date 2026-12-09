@@ -93,6 +93,16 @@ pub fn ends_quiet(samples: &[f32], rate: u32) -> bool {
 }
 
 impl Recording {
+    /// RMS of the last 50 ms, for the level meter.
+    pub fn rms(&self) -> f32 {
+        let s = self.samples.lock().unwrap();
+        let tail = &s[s.len().saturating_sub(self.rate as usize / 20)..];
+        if tail.is_empty() {
+            return 0.0;
+        }
+        (tail.iter().map(|x| x * x).sum::<f32>() / tail.len() as f32).sqrt()
+    }
+
     /// Keeps recording after the hotkey is released until the audio goes quiet (the user is usually still
     /// finishing the last word), at most `max`. Returns how long it waited.
     pub fn wait_for_quiet(&self, max: Duration) -> Duration {
