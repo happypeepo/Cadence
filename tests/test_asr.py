@@ -196,7 +196,7 @@ def test_repo_manifest_parses_and_builds_without_loading():
 
     p = Path(__file__).resolve().parent.parent / "models.toml"
     manifest = load_manifest(p)
-    assert list(manifest) == ["nano-q4", "nano-q4-rust"]  # Nano q4 only (step 1), via Python or Rust
+    assert list(manifest) == ["nano-q4", "nano-q4-python"]  # Nano q4 only: Rust host (default), Python reference
     for id, e in manifest.items():
         if e["family"] == "router":
             continue

@@ -2,15 +2,16 @@
 # Decided 2026-12-09 from step 1 (docs/step1_analysis.md): Nano q4 is the only engine.
 # Phonon and Qwen3-ASR were benchmarked in step 1 and removed; see git history to restore them.
 
+# Default (milestone 7, docs/plan.md "Rust runtime for Nano q4"): the Rust host, crates/cadence-nano.
+# Needs `cargo build --release -p cadence-nano`; without the binary it fails to start and says so.
 [nano-q4]
 family = "cohere"
 model = "models/nano-q4"
 license = "Apache-2.0"
+runtime = "rust"
 
-# Same model through the Rust runtime (crates/cadence-nano; cargo build --release -p cadence-nano).
-# Parity milestones: docs/plan.md, "Rust runtime for Nano q4".
-[nano-q4-rust]
+# Same model on the Python host (mlx-audio): the reference for parity tests (bench/rust_parity.py).
+[nano-q4-python]
 family = "cohere"
 model = "models/nano-q4"
 license = "Apache-2.0"
-runtime = "rust"

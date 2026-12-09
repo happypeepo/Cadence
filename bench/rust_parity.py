@@ -17,7 +17,8 @@ from bench.common import LANGS, RESULTS, ROOT, TRANSCRIPT_MODE, errors, load_fle
 from cadence.asr.base import Hints
 from cadence.host.manager import EngineManager
 
-ENGINES = ["nano-q4-rust", "nano-q4"]
+RUST, PY = "nano-q4", "nano-q4-python"
+ENGINES = [RUST, PY]
 
 
 def run(clips):
@@ -52,12 +53,12 @@ def main():
     out, rss = run(clips)
 
     rows, summary = [], {"n_clips": len(clips), "engines": {}}
-    (rust, rust_rss), (py, py_rss) = (out["nano-q4-rust"], rss["nano-q4-rust"]), (out["nano-q4"], rss["nano-q4"])
+    (rust, rust_rss), (py, py_rss) = (out[RUST], rss[RUST]), (out[PY], rss[PY])
     for lang, i, _, ref in clips:
         r, p = rust[(lang, i)], py[(lang, i)]
         rows.append({"lang": lang, "i": i, "ref": ref, "rust": r[0], "python": p[0], "identical": r[0] == p[0],
                      "rust_s": r[1], "python_s": p[1]})
-    for e, res, rss in [("nano-q4-rust", rust, rust_rss), ("nano-q4", py, py_rss)]:
+    for e, res, rss in [(RUST, rust, rust_rss), (PY, py, py_rss)]:
         lat = np.array([s for _, s in res.values()])
         per_lang = {}
         for lang in LANGS:
