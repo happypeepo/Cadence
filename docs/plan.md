@@ -210,6 +210,16 @@ The phone acts as a mic or remote. It's another source on the audio bus, so noth
 
 **Link latency, Mac side only (2026-12-10, measured):** `bench/phone_link.py` streams 12 FLEURS en clips (4–11 s) through the receiver at real time in 20 ms frames, over TLS on the LAN IP; the traffic never leaves the Mac, so Wi-Fi is not included. Release-to-text minus transcription time: p50 2.0 ms, max 34.5 ms. Frames arrived 20.1–20.9 ms apart at p95 (max gap 29 ms), with none lost. The two slowest overheads (26 and 34 ms) were the first two utterances, which also had slow transcription (1.3 s and 3.6 s); the run overlapped a Rust/Python benchmark on the GPU, so treat transcription times from it as contaminated (p50 204 ms against 132 ms in the uncontended parity run). Still to measure: the same on the phone over Wi-Fi. The app now shows release-to-text per utterance and logs a `cadence_metric` line; the receiver logs `phone_metric` lines. Blocked: the phone is PIN-locked and has to be unlocked by its owner.
 
+**Transcribing while the user talks (measured 2026-12-10, `bench/segmented.py`, Rust host, 20 FLEURS clips per language, back to back).** The encoder attends over the whole clip, so it can't be run incrementally without changing its output. Instead, `cadence/phone/segment.py` cuts the audio at pauses as it streams in; each finished segment is transcribed during speech, and at release only the last one is left.
+
+| Settings | Error points, whole → segmented | Wait after release, whole → last segment (p50) |
+|---|---|---|
+| min 2 s, 300 ms pause | en 7.53→9.18, de 3.57→4.91, ja 3.32→3.52, ar 9.11→10.13, vi 5.21→7.99 | 97–142 → 24–63 ms |
+| min 4 s, 400 ms pause | en +1.41, de +0.45, vi +0.87, ar −0.25 | 97–143 → 25–48 ms |
+| min 6 s, 500 ms pause | en +0.47, de +0.67, vi +0.87, ar +0.26 | 98–141 → 25–50 ms |
+
+Not yet decided: whether that accuracy cost is acceptable, and which settings. Not measured: the effect after GPU idle (segments keep the GPU busy during speech, which should also help there), and the phone path.
+
 ## Rust runtime for Nano q4 (replaces the Python engine host on Macs)
 
 Decided 2026-12-09:
