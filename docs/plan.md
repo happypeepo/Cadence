@@ -1,10 +1,10 @@
-# Cadence implementation plan (steps 2–4)
+# Cadence implementation plan (steps 2–3, then future work)
 
-Status: draft, 2026-12-09. Step 1 (ASR benchmark) is running. Nothing here starts until you've reviewed the step 1 results.
+Status: updated 2026-12-10. Step 1 is done (`docs/step1_analysis.md`); steps 2 and 3 are in progress.
 
 ## Design rule: the ASR model is a plug-in
 
-Every model, including a router across several models, sits behind one interface. The benchmark harness, the dictation pipeline and the phone link all call that interface and never a model API directly. So:
+Every model, including a router across several models, sits behind one interface. The benchmark harness, the dictation pipeline and (later) the phone link all call that interface and never a model API directly. So:
 
 - Changing the default model means editing a manifest, not code.
 - Any model that passes the benchmark can ship, because the benchmark exercises the same code path the app uses.
@@ -81,7 +81,7 @@ Restarting a process also contains crashes: a model that crashes or leaks takes 
 ```
 mic (cpal)        ───┐
                      ├─> audio bus (16 kHz float32 ring buffer)
-phone (LAN stream) ──┘          │
+phone (future work) ─┘          │
                                 ├─> wake word (always on, tiny)
                                 ├─> Silero VAD ─> endpointer (silence + Smart Turn v3)
                                 │                     │ utterance
@@ -96,7 +96,7 @@ phone (LAN stream) ──┘          │
                                   AT-SPI/xdotool/ydotool on Linux; clipboard paste fallback)
 ```
 
-**Platforms.** macOS on Apple Silicon first, then Windows and Linux. The phone app is Flutter (iOS and Android).
+**Platforms.** macOS on Apple Silicon first, then Windows and Linux. A phone app (Flutter, iOS and Android) is future work.
 
 **Process split.**
 - **Desktop app: a Rust core with a Tauri UI.** One codebase for all three desktop platforms. The Rust core owns:
@@ -105,7 +105,7 @@ phone (LAN stream) ──┘          │
   - the command parser;
   - the global hotkey;
   - text insertion, with a small per-OS layer;
-  - the phone-link server;
+  - the phone-link server (future work);
   - the engine manager, which spawns engine hosts, health-checks them and hot-swaps them, ported from `cadence/host/manager.py`.
 
   The UI is Tauri: a web front end in the OS's built-in browser engine (WKWebView on macOS, WebView2 on Windows, WebKitGTK on Linux), so no browser ships with the app. Handy is built the same way, as far as I know (not checked here).
@@ -116,9 +116,8 @@ phone (LAN stream) ──┘          │
 
 | Platform | Backend | Status |
 |---|---|---|
-| macOS (Apple Silicon) | MLX, in the Python host (mlx-audio) | built and benchmarked (step 1) |
+| macOS (Apple Silicon) | MLX, in the Rust engine host (`crates/cadence-nano`); the Python host stays as the parity reference | default since 2026-12-10 |
 | Windows, Linux | ONNX Runtime (DirectML, CUDA or CPU), in a Rust engine host | to build |
-| any | Rust MLX engine (mlx-c) replacing the Python host | only if step 2 shows Python's size or RAM costs us |
 
 Each model's availability per backend becomes a column in the benchmark. Nano, Qwen3-ASR and Phonon have not been checked for ONNX or GGUF exports. Phonon's packed format may be MLX-only. The router engine is how a platform mixes backends, for example an ONNX English model with an MLX multilingual one.
 
@@ -127,11 +126,7 @@ Each model's availability per backend becomes a column in the benchmark. Nano, Q
 - **Model weights.** Measured: 350 MB for Nano q4, 334 MB for Phonon, about 1–1.5 GB for Qwen.
 - **The ASR runtime.** Measured: importing Python, MLX and mlx-audio adds 87 MB of RSS before any model loads. Its size on disk is not measured; step 2 measures it.
 
-**Runtime decision.**
-- Rust for everything except Mac ASR, which stays in the Python MLX host for now.
-- *Why keep Python there.* The model code (Cohere v2, Phonon's packed layers, Qwen3-ASR) exists only in Python mlx-audio. Porting means reimplementing each model and proving parity, again for every model added later. That only pays off if the Python runtime loses us the size or RAM metric in step 2.
-- *If it does,* port the default model to a Rust MLX engine through mlx-c, MLX's C API (as far as I know it exists; not checked here). Experimental models stay in the Python host. Mixed runtimes work because of the process boundary.
-- *Not Swift.* Its UI frameworks are Apple-only, and its Windows and Linux story is thin.
+**Runtime decision.** Rust for everything, including Mac ASR since 2026-12-10 (see "Rust runtime for Nano q4"). Not Swift: its UI frameworks are Apple-only, and its Windows and Linux story is thin.
 
 ## Step 2: benchmark harness with baselines
 
@@ -171,6 +166,19 @@ Built in this order. Each item has a test with recorded audio before it counts a
    - not finished: keep listening until a hard timeout (start around 2 s).
 
    `mlx_audio.realtime_vad.TurnDetector` is the reference state machine to port. Tune on the dictation clips with pauses inserted. Metrics: cut-off rate (utterance ended early) and added latency. Both numbers are starting points to tune, not measured.
+
+3b. **Transcribe at pauses while the user talks.** Built for the phone receiver; measured 2026-12-10 ( 2026-12-10 on the phone receiver, `bench/segmented.py`, Rust host, 20 FLEURS clips per language, back to back).** The encoder attends over the whole clip, so it can't be run incrementally without changing its output. Instead, `cadence/phone/segment.py` cuts the audio at pauses as it streams in; each finished segment is transcribed during speech, and at release only the last one is left.
+
+| Settings | Error points, whole → segmented | Wait after release, whole → last segment (p50) |
+|---|---|---|
+| min 2 s, 300 ms pause | en 7.53→9.18, de 3.57→4.91, ja 3.32→3.52, ar 9.11→10.13, vi 5.21→7.99 | 97–142 → 24–63 ms |
+| min 4 s, 400 ms pause | en +1.41, de +0.45, vi +0.87, ar −0.25 | 97–143 → 25–48 ms |
+| min 6 s, 500 ms pause | en +0.47, de +0.67, vi +0.87, ar +0.26 | 98–141 → 25–50 ms |
+
+**Decided (2026-12-10): 6 s / 500 ms.** The receiver transcribes each segment during speech, sends the text so far to the phone as `partial` messages (shown in grey), and at release transcribes only the tail (`--whole` turns this off). Measured through the receiver (`bench/phone_link.py --ports 8765,8766`): 20 FLEURS en clips streamed in real time, alternating between a segmenting receiver and a `--whole` one, both on the Rust host: release-to-text p50 132 vs 191 ms, p90 238 vs 252 ms; 1.8 segments per clip; error 7.76 vs 7.53. The p90 barely moves because clips under ~7 s never reach a cut and still pay the full post-idle cost. Not measured: the Wi-Fi hop on the phone (still PIN-locked).
+
+   Reuse this in the desktop pipeline: `cadence/phone/segment.py` and the receiver's segment loop move into the Rust core with capture.
+
 4. **Text insertion.** Per OS, behind one Rust trait:
    - macOS: the AX API into the focused element first, then clipboard save, ⌘V and restore.
    - Windows: UI Automation or SendInput.
@@ -190,35 +198,6 @@ Built in this order. Each item has a test with recorded audio before it counts a
 7. **Close the gaps.** Rerun the step 2 harness. For each metric Cadence loses, decide whether to change the engine (the swap is free), tune endpointing, or adjust the insertion path. Repeat.
 
 **Exit criterion:** the step 2 table shows Cadence ahead of Handy and VoiceInk on most metrics, which is the project's definition of done.
-
-## Step 4: phone-to-laptop link
-
-The phone acts as a mic or remote. It's another source on the audio bus, so nothing downstream changes.
-
-1. **Discovery and pairing.** The Mac advertises over Bonjour (`_cadence._tcp`). Pairing works by scanning a QR code on the Mac that carries a one-time key, after which the devices hold a long-term shared key. Everything is LAN-only, with no cloud relay.
-2. **Transport.** A WebSocket over TLS, pinned to the key from pairing. Audio starts as raw PCM16 at 16 kHz in 20 ms frames (256 kbit/s, trivial on a LAN). Opus comes later, only if Wi-Fi measurements call for it. A small control channel carries push-to-talk down and up, the target app, and command buttons.
-3. **Phone app.** **Decided:** Flutter, one codebase for iOS and Android. It has a push-to-talk button and a live transcript sent back from the Mac. The phone is only a mic and remote, with no ASR on the device, so Flutter's weak spot (native ML) doesn't matter. Things to watch:
-   - mic capture through a plugin, with platform channels only where it falls short;
-   - background audio rules: iOS needs the audio background mode, Android a foreground service;
-   - mDNS discovery, which needs the local-network permission on iOS;
-   - QR scanning for pairing.
-
-   Until the Mac pipeline exists, the app is built against the protocol spec plus a small Python test receiver. The real receiver moves into the Rust core.
-4. **Metrics.** Added latency from phone capture to the bus (target under 100 ms on the same Wi-Fi, not measured), dropout recovery, and battery drain per hour of standby.
-
-**Status (2026-12-10):** first device test passed. Android phone (Realme RMX3031), debug build, Python test receiver with nano-q4 on the same Wi-Fi: QR pairing worked and a push-to-talk utterance came back as text. Checked by eye only; no latency, dropout or battery numbers yet. Not done: iOS, Bonjour discovery, background audio, the Mac's display name (still the fallback `Unknown_<mac address>`).
-
-**Link latency, Mac side only (2026-12-10, measured):** `bench/phone_link.py` streams 12 FLEURS en clips (4–11 s) through the receiver at real time in 20 ms frames, over TLS on the LAN IP; the traffic never leaves the Mac, so Wi-Fi is not included. Release-to-text minus transcription time: p50 2.0 ms, max 34.5 ms. Frames arrived 20.1–20.9 ms apart at p95 (max gap 29 ms), with none lost. The two slowest overheads (26 and 34 ms) were the first two utterances, which also had slow transcription (1.3 s and 3.6 s); the run overlapped a Rust/Python benchmark on the GPU, so treat transcription times from it as contaminated (p50 204 ms against 132 ms in the uncontended parity run). Still to measure: the same on the phone over Wi-Fi. The app now shows release-to-text per utterance and logs a `cadence_metric` line; the receiver logs `phone_metric` lines. Blocked: the phone is PIN-locked and has to be unlocked by its owner.
-
-**Transcribing while the user talks (measured 2026-12-10, `bench/segmented.py`, Rust host, 20 FLEURS clips per language, back to back).** The encoder attends over the whole clip, so it can't be run incrementally without changing its output. Instead, `cadence/phone/segment.py` cuts the audio at pauses as it streams in; each finished segment is transcribed during speech, and at release only the last one is left.
-
-| Settings | Error points, whole → segmented | Wait after release, whole → last segment (p50) |
-|---|---|---|
-| min 2 s, 300 ms pause | en 7.53→9.18, de 3.57→4.91, ja 3.32→3.52, ar 9.11→10.13, vi 5.21→7.99 | 97–142 → 24–63 ms |
-| min 4 s, 400 ms pause | en +1.41, de +0.45, vi +0.87, ar −0.25 | 97–143 → 25–48 ms |
-| min 6 s, 500 ms pause | en +0.47, de +0.67, vi +0.87, ar +0.26 | 98–141 → 25–50 ms |
-
-**Decided (2026-12-10): 6 s / 500 ms.** The receiver transcribes each segment during speech, sends the text so far to the phone as `partial` messages (shown in grey), and at release transcribes only the tail (`--whole` turns this off). Measured through the receiver (`bench/phone_link.py --ports 8765,8766`): 20 FLEURS en clips streamed in real time, alternating between a segmenting receiver and a `--whole` one, both on the Rust host: release-to-text p50 132 vs 191 ms, p90 238 vs 252 ms; 1.8 segments per clip; error 7.76 vs 7.53. The p90 barely moves because clips under ~7 s never reach a cut and still pay the full post-idle cost. Not measured: the Wi-Fi hop on the phone (still PIN-locked).
 
 ## Rust runtime for Nano q4 (replaces the Python engine host on Macs)
 
@@ -276,6 +255,47 @@ Milestone 6, measured with `bench/rust_parity.py` after the latency fix below: F
 - This covers Macs only. Windows and Linux still need their own backend (ONNX, see "ASR backends"), and nobody has checked whether Nano is published as ONNX.
 - `mlx-rs` builds MLX from source, so it needs CMake and Xcode's Metal toolchain. Its MLX version must stay compatible with the checkpoint format; the Python side uses MLX 0.32.5.
 
+## Future work
+
+Not on the path to done (beating Handy and VoiceInk on desktop dictation). Picked up after step 3.
+
+### Phone as mic and remote (paused 2026-12-10)
+
+Moved here from step 4 so the desktop app and the benchmark come first. What exists and works: the Flutter app on Android (QR pairing, push-to-talk, live partial text), the Python test receiver (`cadence/phone/receiver.py`) and the protocol (`docs/phone-protocol.md`). Left when it resumes:
+- the Wi-Fi latency measurement on the phone (blocked on unlocking it);
+- iOS; Bonjour discovery; background audio; the Mac's display name (still `Unknown_<mac address>`);
+- dropout recovery and battery drain;
+- moving the receiver into the Rust core as another source on the audio bus.
+
+The phone acts as a mic or remote. It's another source on the audio bus, so nothing downstream changes.
+
+1. **Discovery and pairing.** The Mac advertises over Bonjour (`_cadence._tcp`). Pairing works by scanning a QR code on the Mac that carries a one-time key, after which the devices hold a long-term shared key. Everything is LAN-only, with no cloud relay.
+2. **Transport.** A WebSocket over TLS, pinned to the key from pairing. Audio starts as raw PCM16 at 16 kHz in 20 ms frames (256 kbit/s, trivial on a LAN). Opus comes later, only if Wi-Fi measurements call for it. A small control channel carries push-to-talk down and up, the target app, and command buttons.
+3. **Phone app.** **Decided:** Flutter, one codebase for iOS and Android. It has a push-to-talk button and a live transcript sent back from the Mac. The phone is only a mic and remote, with no ASR on the device, so Flutter's weak spot (native ML) doesn't matter. Things to watch:
+   - mic capture through a plugin, with platform channels only where it falls short;
+   - background audio rules: iOS needs the audio background mode, Android a foreground service;
+   - mDNS discovery, which needs the local-network permission on iOS;
+   - QR scanning for pairing.
+
+   Until the Mac pipeline exists, the app is built against the protocol spec plus a small Python test receiver. The real receiver moves into the Rust core.
+4. **Metrics.** Added latency from phone capture to the bus (target under 100 ms on the same Wi-Fi, not measured), dropout recovery, and battery drain per hour of standby.
+
+**Status (2026-12-10):** first device test passed. Android phone (Realme RMX3031), debug build, Python test receiver with nano-q4 on the same Wi-Fi: QR pairing worked and a push-to-talk utterance came back as text. Checked by eye only; no latency, dropout or battery numbers yet. Not done: iOS, Bonjour discovery, background audio, the Mac's display name (still the fallback `Unknown_<mac address>`).
+
+**Link latency, Mac side only (2026-12-10, measured):** `bench/phone_link.py` streams 12 FLEURS en clips (4–11 s) through the receiver at real time in 20 ms frames, over TLS on the LAN IP; the traffic never leaves the Mac, so Wi-Fi is not included. Release-to-text minus transcription time: p50 2.0 ms, max 34.5 ms. Frames arrived 20.1–20.9 ms apart at p95 (max gap 29 ms), with none lost. The two slowest overheads (26 and 34 ms) were the first two utterances, which also had slow transcription (1.3 s and 3.6 s); the run overlapped a Rust/Python benchmark on the GPU, so treat transcription times from it as contaminated (p50 204 ms against 132 ms in the uncontended parity run). Still to measure: the same on the phone over Wi-Fi. The app now shows release-to-text per utterance and logs a `cadence_metric` line; the receiver logs `phone_metric` lines. Blocked: the phone is PIN-locked and has to be unlocked by its owner.
+
+### Meeting notetaker and transcriber
+
+Not started; nothing here is measured or decided. A second mode next to dictation: record a meeting, transcribe it, and produce notes. Pieces it would need:
+- **Capture:** the other side's audio as well as the mic. On macOS, ScreenCaptureKit (or a Core Audio process tap) for app audio such as Zoom, Meet or Teams in the browser; per-OS equivalents later.
+- **Long-form transcription:** Nano already chunks long audio (35 s chunks cut at quiet points); the transcribe-at-pauses work in step 3 applies directly, so text can appear during the meeting.
+- **Speakers:** diarization (who said what). No model chosen; needs a local one that runs alongside Nano.
+- **Timestamps:** per segment at least; mlx-audio's Nano has word-timestamp heads, not yet ported to Rust.
+- **Notes:** summary, decisions and action items from a local LLM. Model not chosen; it has to fit in memory next to the ASR model on a 16–24 GB Mac.
+- **Output:** a transcript and notes file (Markdown), searchable history.
+
+Open questions: which meeting apps to support first; how to notify participants that a meeting is being recorded (recording-consent laws vary by place); live notes during the meeting or only after; how much disk and RAM a 1-hour meeting costs.
+
 ## Repo layout
 
 ```
@@ -285,7 +305,7 @@ cadence/
   pipeline/   VAD, endpointer, wake word, commands          (step 3)
 desktop/      Rust core + Tauri UI (macOS, Windows, Linux)   (step 3)
 crates/       Rust crates: cadence-nano (Nano q4 runtime + engine host)
-phone/        Flutter app (iOS + Android)                    (step 4)
+phone/        Flutter app (iOS + Android)                    (future work)
 bench/        harness (calls cadence.asr)
 models.toml   installed engine manifest
 ```
@@ -294,23 +314,22 @@ models.toml   installed engine manifest
 
 - **Tauri frontend:** Svelte with TypeScript.
 - **Global hotkey:** both modes. Hold to talk and release to send, or tap to start and tap again to stop, matching the phone app's button.
-- **Mac engine during the prototype:** the Rust core spawns `uv run python -m cadence.host.server` from the repo's uv environment. This is dev-only; packaging Python waits until step 2 measures its size.
+- **Mac engine during the prototype:** the Rust core spawns the Rust engine host (`target/release/cadence-engine-host`) from the repo; the Python host is still reachable for `nano-q4-python`. Dev-only paths; packaging comes later.
 - **Cross-platform checks until a remote and CI exist:** `cargo check` for the Windows and Linux targets, run on the Mac, with OS-specific code behind `cfg` gates. This catches compile errors, not runtime behaviour.
 
 ## Open questions (my defaults in brackets)
 
 1. Dictation test data: real recordings, synthetic, or both? [both, reported separately]
 2. Wake phrase? ["hey cadence"]
-3. ~~App shell?~~ Decided: Rust core with a Tauri UI. Python MLX engine host on Macs until metrics say otherwise.
+3. ~~App shell?~~ Decided: Rust core with a Tauri UI. Mac ASR moved to the Rust engine host on 2026-12-10.
 4. ~~Phone platform first?~~ Decided: Flutter for iOS and Android.
 5. Default `transcript_mode` for dictation: clean or verbatim? [clean]
 
 ## Risks
 
-- Python runtime size may cost us the disk-size metric. Mitigated by the process boundary and a later Rust MLX port.
 - The models may have no ONNX or GGUF exports, which would leave Windows and Linux without our chosen models. Check before committing to a cross-platform default.
 - Wayland restricts global hotkeys and synthetic input. Linux text insertion may need a portal or ydotool, with setup steps for the user.
 - Automating Handy and VoiceInk may be brittle. Fall back to manual runs on a smaller set.
 - openWakeWord's pretrained weights may be licensed non-commercial. Train our own wake word, or use microWakeWord.
 - Smart Turn v3 is trained on conversational turns, not dictation pauses. It may need tuning or fine-tuning on dictation clips.
-- Nano has no streaming, so nothing is shown until the endpoint fires. That's acceptable for 3–10 s utterances. If live partial text turns out to matter, use an engine with `streaming=True` (Qwen3-ASR has `stream_transcribe`).
+- Nano has no streaming. Transcribing at pauses (step 3) gives partial text for utterances over ~7 s; shorter ones show nothing until the endpoint fires.
