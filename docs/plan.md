@@ -79,7 +79,7 @@ Restarting a process also contains crashes: a model that crashes or leaks takes 
 ## Architecture
 
 ```
-mic (AVAudioEngine) ─┐
+mic (cpal)        ───┐
                      ├─> audio bus (16 kHz float32 ring buffer)
 phone (LAN stream) ──┘          │
                                 ├─> wake word (always on, tiny)
@@ -92,18 +92,46 @@ phone (LAN stream) ──┘          │
                   command parser ──> action (edit, key, app control)
                          │ not a command
                          ▼
-                  text insertion (AX API, falling back to pasteboard + ⌘V)
+                  text insertion (per OS: AX on macOS, UI Automation/SendInput on Windows,
+                                  AT-SPI/xdotool/ydotool on Linux; clipboard paste fallback)
 ```
 
-**Process split.** The app is a native Swift menu-bar app. It handles audio capture, the global hotkey, permissions, text insertion and the UI, all of which need macOS APIs. ML runs in the Python engine host, which reuses the mlx-audio code we've already benchmarked. Running VAD, Smart Turn and the wake word in the engine host too keeps the app thin.
+**Platforms.** macOS on Apple Silicon first, then Windows and Linux. The phone app is Flutter (iOS and Android).
 
-**Footprint.** A bundled Python runtime with MLX adds disk size that Handy (Rust) doesn't pay. This is an estimate, not measured: roughly 150–300 MB before models. Phase 2 measures it. If it decides "disk size" against us, the fix is to port the hot path to mlx-swift. The ASR contract becomes a Swift protocol, and engines can then live in either runtime. The process boundary is what makes this port cheap later, so it's not worth paying for now.
+**Process split.**
+- **Desktop app: a Rust core with a Tauri UI.** One codebase for all three desktop platforms. The Rust core owns:
+  - audio capture (cpal);
+  - the audio bus, VAD, endpointing and the wake word;
+  - the command parser;
+  - the global hotkey;
+  - text insertion, with a small per-OS layer;
+  - the phone-link server;
+  - the engine manager, which spawns engine hosts, health-checks them and hot-swaps them, ported from `cadence/host/manager.py`.
 
-**Runtime decision: keep the engine in Python, and port selectively to Swift later if the metrics demand it. No Rust.**
-- *Port cost.* The model code (Cohere v2, Phonon's packed layers, Qwen3-ASR) exists only in Python mlx-audio. Moving it to Swift or Rust means reimplementing each model and proving parity, again for every model added later. That works against hot swapping.
-- *What Python costs us.* Measured: importing Python, MLX and mlx-audio adds 87 MB of RSS before any model loads. Bundle size on disk is not measured yet; step 2 measures it.
-- *If the metrics demand a port, use Swift.* MLX has Swift bindings from the MLX team, and the Mac app is Swift already. Port only the default model; experimental models stay in the Python host. The process boundary and the contract allow mixed runtimes.
-- *Why not Rust.* Its MLX bindings are community-maintained. Candle would mean dropping MLX's quantized Metal kernels, which are what we benchmarked. Rust's real advantages, cross-platform desktop and sharing code with a Flutter app through FFI, aren't needs here, because the phone runs no ASR.
+  The UI is Tauri: a web front end in the OS's built-in browser engine (WKWebView on macOS, WebView2 on Windows, WebKitGTK on Linux), so no browser ships with the app. Handy is built the same way, as far as I know (not checked here).
+- **Small models run in the core through ONNX Runtime** (the `ort` crate): Silero VAD, Smart Turn v3 and the wake word. That makes the pipeline identical on every OS, independent of the ASR backend. Still to verify: that Smart Turn v3 and the wake-word models are available as ONNX. Silero is.
+- **ASR runs in an engine host process**, behind the same contract and socket protocol as today. The protocol (`cadence/host/protocol.py`: length-prefixed JSON plus float32 audio) works from any language, so the Rust core talks to the existing Python host unchanged.
+
+**ASR backends.** The engine contract is the boundary, and each platform gets a backend:
+
+| Platform | Backend | Status |
+|---|---|---|
+| macOS (Apple Silicon) | MLX, in the Python host (mlx-audio) | built and benchmarked (step 1) |
+| Windows, Linux | ONNX Runtime (DirectML, CUDA or CPU), in a Rust engine host | to build |
+| any | Rust MLX engine (mlx-c) replacing the Python host | only if step 2 shows Python's size or RAM costs us |
+
+Each model's availability per backend becomes a column in the benchmark. Nano, Qwen3-ASR and Phonon have not been checked for ONNX or GGUF exports. Phonon's packed format may be MLX-only. The router engine is how a platform mixes backends, for example an ONNX English model with an MLX multilingual one.
+
+**Footprint.** Where the size goes:
+- **App shell:** a few MB in Rust and Tauri. It's not where the size goes.
+- **Model weights.** Measured: 350 MB for Nano q4, 334 MB for Phonon, about 1–1.5 GB for Qwen.
+- **The ASR runtime.** Measured: importing Python, MLX and mlx-audio adds 87 MB of RSS before any model loads. Its size on disk is not measured; step 2 measures it.
+
+**Runtime decision.**
+- Rust for everything except Mac ASR, which stays in the Python MLX host for now.
+- *Why keep Python there.* The model code (Cohere v2, Phonon's packed layers, Qwen3-ASR) exists only in Python mlx-audio. Porting means reimplementing each model and proving parity, again for every model added later. That only pays off if the Python runtime loses us the size or RAM metric in step 2.
+- *If it does,* port the default model to a Rust MLX engine through mlx-c, MLX's C API (as far as I know it exists; not checked here). Experimental models stay in the Python host. Mixed runtimes work because of the process boundary.
+- *Not Swift.* Its UI frameworks are Apple-only, and its Windows and Linux story is thin.
 
 ## Step 2: benchmark harness with baselines
 
@@ -133,14 +161,22 @@ phone (LAN stream) ──┘          │
 
 Built in this order. Each item has a test with recorded audio before it counts as done.
 
-1. **Engine host.** Socket protocol, registry, hot swap, health check. Tests: swap during silence and during an utterance, a failed load rolls back, and memory returns to baseline after the swap.
-2. **Capture and audio bus.** AVAudioEngine capture, resampled to 16 kHz once, and a ring buffer that keeps 1 s before speech starts so the first syllable isn't clipped.
-3. **VAD and endpointing.** Silero VAD (in mlx-audio) gates speech. When it reports silence, Smart Turn v3 (in mlx-audio, 8 s window) decides whether the speaker has finished or paused mid-sentence:
+1. **Engine host.** The Python side is done: socket protocol, registry, hot swap and health check (`cadence/host`, `cadence/asr`), tested with fake engines.
+   - Remaining: a test against a real MLX model checking that memory returns to baseline after a swap.
+   - Port `EngineManager` to Rust as the core's engine manager, keeping the same protocol and behaviour. Its tests reuse the Python fake engines (`tests/fakes_host.py`) as real host processes.
+1b. **Desktop skeleton.** A Tauri app with tray and menu-bar icon, global hotkey, settings (engine, language, wake word on or off) and a status view. It builds on macOS first, with CI builds for Windows and Linux from the start so nothing macOS-only creeps into the core.
+2. **Capture and audio bus.** cpal capture in the Rust core, resampled to 16 kHz once, and a ring buffer that keeps 1 s before speech starts so the first syllable isn't clipped.
+3. **VAD and endpointing.** Silero VAD (ONNX, in the Rust core) gates speech. When it reports silence, Smart Turn v3 (ONNX, 8 s window) decides whether the speaker has finished or paused mid-sentence:
    - finished: end the utterance after a short wait (start around 300 ms);
    - not finished: keep listening until a hard timeout (start around 2 s).
 
-   `mlx_audio.realtime_vad.TurnDetector` is the starting point. Tune on the dictation clips with pauses inserted. Metrics: cut-off rate (utterance ended early) and added latency. Both numbers are starting points to tune, not measured.
-4. **Text insertion.** First write through the AX API into the focused element. Where that fails (Electron apps, terminals), save the pasteboard, paste with ⌘V, then restore it. Test against TextEdit, Safari, Chrome, VS Code, Slack, Terminal and Notes.
+   `mlx_audio.realtime_vad.TurnDetector` is the reference state machine to port. Tune on the dictation clips with pauses inserted. Metrics: cut-off rate (utterance ended early) and added latency. Both numbers are starting points to tune, not measured.
+4. **Text insertion.** Per OS, behind one Rust trait:
+   - macOS: the AX API into the focused element first, then clipboard save, ⌘V and restore.
+   - Windows: UI Automation or SendInput.
+   - Linux: AT-SPI or xdotool on X11, ydotool or a portal on Wayland.
+
+   Test against TextEdit, Safari, Chrome, VS Code, Slack, Terminal and Notes on macOS, then the equivalent apps per OS.
 5. **Wake word (English).** Not in mlx-audio. Candidates:
    - openWakeWord: Apache 2.0, ONNX, small, trainable on synthetic positives. Its pretrained weights may carry a non-commercial license, which needs checking before we ship them.
    - microWakeWord: TFLite, even smaller.
@@ -167,7 +203,7 @@ The phone acts as a mic or remote. It's another source on the audio bus, so noth
    - mDNS discovery, which needs the local-network permission on iOS;
    - QR scanning for pairing.
 
-   Until the Mac pipeline exists, the app is built against the protocol spec plus a small Python test receiver.
+   Until the Mac pipeline exists, the app is built against the protocol spec plus a small Python test receiver. The real receiver moves into the Rust core.
 4. **Metrics.** Added latency from phone capture to the bus (target under 100 ms on the same Wi-Fi, not measured), dropout recovery, and battery drain per hour of standby.
 
 ## Repo layout
@@ -177,7 +213,7 @@ cadence/
   asr/        engine contract, adapters, router, registry   (step 2.1)
   host/       engine host process and socket protocol       (step 3.1)
   pipeline/   VAD, endpointer, wake word, commands          (step 3)
-app/          Swift menu-bar app                             (step 3)
+desktop/      Rust core + Tauri UI (macOS, Windows, Linux)   (step 3)
 phone/        Flutter app (iOS + Android)                    (step 4)
 bench/        harness (calls cadence.asr)
 models.toml   installed engine manifest
@@ -187,13 +223,15 @@ models.toml   installed engine manifest
 
 1. Dictation test data: real recordings, synthetic, or both? [both, reported separately]
 2. Wake phrase? ["hey cadence"]
-3. App shell: Swift app with a Python engine host now, mlx-swift later only if disk size loses? [yes]
+3. ~~App shell?~~ Decided: Rust core with a Tauri UI. Python MLX engine host on Macs until metrics say otherwise.
 4. ~~Phone platform first?~~ Decided: Flutter for iOS and Android.
 5. Default `transcript_mode` for dictation: clean or verbatim? [clean]
 
 ## Risks
 
-- Python runtime size may cost us the disk-size metric. Mitigated by the process boundary and a later mlx-swift port.
+- Python runtime size may cost us the disk-size metric. Mitigated by the process boundary and a later Rust MLX port.
+- The models may have no ONNX or GGUF exports, which would leave Windows and Linux without our chosen models. Check before committing to a cross-platform default.
+- Wayland restricts global hotkeys and synthetic input. Linux text insertion may need a portal or ydotool, with setup steps for the user.
 - Automating Handy and VoiceInk may be brittle. Fall back to manual runs on a smaller set.
 - openWakeWord's pretrained weights may be licensed non-commercial. Train our own wake word, or use microWakeWord.
 - Smart Turn v3 is trained on conversational turns, not dictation pauses. It may need tuning or fine-tuning on dictation clips.
