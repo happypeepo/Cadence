@@ -11,11 +11,16 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
 from cadence.asr.base import Hints, Transcript
+from cadence.asr.registry import is_local, load_manifest
 from cadence.host.client import EngineClient, EngineDied
+
+
+RUST_HOST = Path(__file__).resolve().parents[2] / "target" / "release" / "cadence-engine-host"
 
 
 class StartFailed(Exception):
@@ -45,6 +50,7 @@ class EngineManager:
     def __init__(self, factory: str | None = None, manifest: str | None = None, health: HealthCheck | None = None,
                  ready_timeout: float = 60.0, stop_timeout: float = 10.0):
         self._extra = (["--factory", factory] if factory else []) + (["--manifest", manifest] if manifest else [])
+        self._manifest = Path(manifest or "models.toml")
         self._health, self._ready_timeout, self._stop_timeout = health, ready_timeout, stop_timeout
         self._cond = threading.Condition()   # guards _current and every host's inflight
         self._swap_lock = threading.Lock()   # one start/swap/restart at a time
@@ -117,10 +123,12 @@ class EngineManager:
     def _launch(self, engine_id: str) -> _Host:
         tmpdir = tempfile.mkdtemp(dir="/tmp", prefix="cad-")  # AF_UNIX paths are limited to ~104 bytes
         sock = os.path.join(tmpdir, "s")
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "cadence.host.server", "--socket", sock, "--engine-id", engine_id, *self._extra],
-            stdout=subprocess.PIPE, bufsize=0,
-        )
+        try:
+            cmd = self._command(engine_id, sock)
+        except (StartFailed, ValueError, OSError) as e:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            raise e if isinstance(e, StartFailed) else StartFailed(f"{engine_id}: {e}") from e
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=0)
         host = _Host(engine_id, proc, tmpdir)
         try:
             self._wait_ready(proc)
@@ -140,6 +148,17 @@ class EngineManager:
             if isinstance(e, StartFailed) or not isinstance(e, Exception):
                 raise
             raise StartFailed(f"{engine_id}: {type(e).__name__}: {e}") from e
+
+    def _command(self, engine_id: str, sock: str) -> list[str]:
+        """Python host by default; the Rust Nano host (crates/cadence-nano) for manifest entries with runtime = "rust"."""
+        entry = load_manifest(self._manifest).get(engine_id, {}) if self._manifest.exists() else {}
+        if entry.get("runtime") != "rust":  # unknown ids fail inside the Python host, as before
+            return [sys.executable, "-m", "cadence.host.server", "--socket", sock, "--engine-id", engine_id, *self._extra]
+        binary = os.environ.get("CADENCE_NANO_HOST", str(RUST_HOST))
+        if not os.path.exists(binary):
+            raise StartFailed(f"{engine_id}: {binary} not built (cargo build --release -p cadence-nano)")
+        model = str(self._manifest.parent / entry["model"]) if is_local(entry["model"]) else entry["model"]
+        return [binary, "--socket", sock, "--engine-id", engine_id, "--model", model, "--license", entry.get("license", "")]
 
     def _wait_ready(self, proc: subprocess.Popen) -> None:
         deadline, buf = time.monotonic() + self._ready_timeout, b""

@@ -6,3 +6,11 @@
 family = "cohere"
 model = "models/nano-q4"
 license = "Apache-2.0"
+
+# Same model through the Rust runtime (crates/cadence-nano; cargo build --release -p cadence-nano).
+# Parity milestones: docs/plan.md, "Rust runtime for Nano q4".
+[nano-q4-rust]
+family = "cohere"
+model = "models/nano-q4"
+license = "Apache-2.0"
+runtime = "rust"

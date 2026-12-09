@@ -19,7 +19,7 @@ const N_FREQS: usize = N_FFT / 2 + 1;
 
 pub struct Frontend {
     window: Vec<f32>,   // N_FFT, the Hann window centered with zeros
-    filters: Vec<f32>, // N_MELS x N_FREQS, row-major
+    filters_t: Array,  // N_FREQS x N_MELS: the filterbank, transposed for power @ fb.T
 }
 
 impl Default for Frontend {
@@ -36,7 +36,9 @@ impl Frontend {
         for n in 0..WIN {
             window[left + n] = (0.5 * (1.0 - (2.0 * std::f64::consts::PI * n as f64 / (WIN - 1) as f64).cos())) as f32;
         }
-        Self { window, filters: slaney_filters() }
+        let fb = slaney_filters();
+        let filters_t = Array::from_slice(&fb, &[N_MELS as i32, N_FREQS as i32]).t();
+        Self { window, filters_t }
     }
 
     /// Features (frames x N_MELS, row-major) and the valid frame count, for one mono 16 kHz waveform.
@@ -66,20 +68,10 @@ impl Frontend {
             }
         }
         let spec = rfft(Array::from_slice(&windowed, &[frames as i32, N_FFT as i32]), None, None)?;
-        let power = spec.abs()?.square()?;
-        power.eval()?;
-        let power = power.as_slice::<f32>(); // frames x N_FREQS
-
-        // log(fb @ power.T), stored transposed: frames x N_MELS.
-        let mut mel = vec![0f32; frames * N_MELS];
-        for f in 0..frames {
-            let p = &power[f * N_FREQS..(f + 1) * N_FREQS];
-            for m in 0..N_MELS {
-                let fb = &self.filters[m * N_FREQS..(m + 1) * N_FREQS];
-                let e: f32 = fb.iter().zip(p).map(|(a, b)| a * b).sum();
-                mel[f * N_MELS + m] = (e + LOG_GUARD).ln();
-            }
-        }
+        // Mel projection on the GPU, as Python does (a CPU loop here cost 13 ms on a 10 s clip).
+        let mel = spec.abs()?.square()?.matmul(&self.filters_t)?; // frames x N_MELS
+        mel.eval()?;
+        let mut mel: Vec<f32> = mel.as_slice::<f32>().iter().map(|e| (e + LOG_GUARD).ln()).collect();
 
         // Per-feature normalization over the valid frames (unbiased std), then zero the rest.
         let valid = (n / HOP).min(frames);

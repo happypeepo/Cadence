@@ -168,6 +168,7 @@ fallback = "a"
     ('[a]\nfamily = "whisper"\nmodel = "x/y"', "unknown family"),
     ('[a]\nmodel = "x/y"', "unknown family"),
     ('[a]\nfamily = "cohere"', "missing `model`"),
+    ('[a]\nfamily = "cohere"\nmodel = "x/y"\nruntime = "java"', "runtime 'java' not available"),
     ('[a]\nfamily = "router"\nfallback = "a"', "needs `routes`"),
     ('[a]\nfamily = "router"\nroutes = {en = "zzz"}\nfallback = "a"', "itself|unknown engine"),
     ('[a]\nfamily = "router"\nroutes = {en = "a"}\nfallback = "a"', "references itself"),
@@ -195,7 +196,7 @@ def test_repo_manifest_parses_and_builds_without_loading():
 
     p = Path(__file__).resolve().parent.parent / "models.toml"
     manifest = load_manifest(p)
-    assert list(manifest) == ["nano-q4"]  # decided after step 1: Nano q4 is the only app engine
+    assert list(manifest) == ["nano-q4", "nano-q4-rust"]  # Nano q4 only (step 1), via Python or Rust
     for id, e in manifest.items():
         if e["family"] == "router":
             continue

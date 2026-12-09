@@ -146,3 +146,13 @@ def test_chatty_engine_stdout_does_not_block_host(make, capfd):
     for _ in range(3):  # 3 MB of stdout, far past a 64 KB pipe buffer
         assert m.transcribe(np.zeros(10, dtype=np.float32), "en").text == "10 samples"
     capfd.readouterr()  # drain the host's (inherited) stderr so pytest doesn't echo it
+
+
+def test_rust_runtime_missing_binary_fails_start_cleanly(make, monkeypatch, tmp_path):
+    (tmp_path / "models.toml").write_text('[r]\nfamily = "cohere"\nmodel = "org/m"\nruntime = "rust"\n')
+    monkeypatch.setenv("CADENCE_NANO_HOST", str(tmp_path / "missing"))
+    m = make()
+    m._manifest = tmp_path / "models.toml"
+    with pytest.raises(StartFailed, match="not built"):
+        m.start("r")
+    assert m.engine_id is None  # the fixture also checks no /tmp/cad-* dir was left behind

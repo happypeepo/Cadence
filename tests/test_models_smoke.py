@@ -32,3 +32,31 @@ def test_nano_q4(lang):
 def test_nano_q4_empty_input_returns_empty_text():
     import numpy as np
     assert model().generate(np.zeros(0, dtype=np.float32), language="en").text == ""
+
+
+def test_rust_host_through_engine_manager():
+    """The Rust Nano host (cargo build --release -p cadence-nano) behind EngineManager, swapped with Python."""
+    import numpy as np
+
+    from cadence.asr.base import Hints
+    from cadence.host.client import EngineError
+    from cadence.host.manager import RUST_HOST, EngineManager
+
+    if not RUST_HOST.exists() or not (NANO_Q4 / "config.json").exists():
+        pytest.skip("build the Rust host and models/nano-q4 first")
+    c = load_fleurs("en", 1)[0]
+    with EngineManager(manifest=str(ROOT / "models.toml"), ready_timeout=60) as m:
+        m.start("nano-q4-rust")
+        info = m._current.client.info()
+        assert info.id == "nano-q4-rust" and info.family == "cohere" and len(info.capabilities.languages) == 14
+        rust = m.transcribe(c["audio"], "en", Hints(transcript_mode="verbatim"))
+        assert rust.engine_id == "nano-q4-rust" and rust.hints_used == ("transcript_mode",) and rust.latency_s > 0
+        assert m.transcribe(np.zeros(0, np.float32), "en").text == ""
+        with pytest.raises(EngineError) as e:
+            m.transcribe(c["audio"], "xx")
+        assert e.value.type == "UnsupportedLanguage"
+        m.swap("nano-q4")  # Python host, same model
+        py = m.transcribe(c["audio"], "en", Hints(transcript_mode="verbatim"))
+        assert py.engine_id == "nano-q4" and py.text == rust.text
+        m.swap("nano-q4-rust")
+        assert m.transcribe(c["audio"], "en", Hints(transcript_mode="verbatim")).text == rust.text
