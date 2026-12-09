@@ -71,6 +71,7 @@ def _stream_fleurs(lang, n):
 
 
 _norm = {}
+_ARABIC_MARKS = re.compile("[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06ed\u0640]")
 
 
 def normalize(text, lang):
@@ -78,7 +79,12 @@ def normalize(text, lang):
         from whisper_normalizer.basic import BasicTextNormalizer
         from whisper_normalizer.english import EnglishTextNormalizer
         _norm[lang] = EnglishTextNormalizer() if lang == "en" else BasicTextNormalizer()
-    text = _norm[lang](text or "")
+    text = text or ""
+    if lang == "ar":
+        # Strip harakat and tatweel first: Whisper's basic normalizer turns combining marks into spaces,
+        # which splits words whenever reference and hypothesis vocalise differently.
+        text = _ARABIC_MARKS.sub("", text)
+    text = _norm[lang](text)
     text = re.sub(r"\s+", " ", text).strip()
     if lang in CER_LANGS:
         text = text.replace(" ", "")

@@ -39,6 +39,7 @@ run --family qwen --model models/qwen3asr-q8 --variant qwen3asr-q8
 run --family qwen --model models/qwen3asr-q4 --variant qwen3asr-q4
 
 uv run python -m bench.reference --n "$N" --device "$REF_DEVICE"
+uv run python -m bench.memory
 uv run python -m bench.report
 }
 main "$@"

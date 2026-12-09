@@ -15,6 +15,8 @@ def load_variants():
     out = {}
     for meta_path in sorted(RESULTS.glob("*/meta.json")):
         meta = json.loads(meta_path.read_text())
+        mem = meta_path.parent / "memory.json"
+        meta["memory"] = json.loads(mem.read_text()) if mem.exists() else {}
         rows = {p.stem: read_jsonl(p) for p in meta_path.parent.glob("*.jsonl")}
         out[meta["variant"]] = (meta, rows)
     return out
@@ -69,14 +71,14 @@ def main():
 
     # Runtime
     lines += ["## Runtime (M4 Air, 24 GB)", "",
-              "Disk = weights the runtime loads; download = Hub repo size (Phonon-2.5 downloads a compressed archive). RSS + = peak resident growth from model load through the run; it does not fully count Metal buffers, so peak Metal is the main footprint number. Latency is wall time per clip after one warm-up call. `~10s` = clips of 7–13 s. Peak Metal covers load and the whole run.", "",
-              "| variant | disk MB | download MB | load s | peak Metal MB | RSS +MB | p50 s | p95 s | p50 ~10s | p95 ~10s | n ~10s | RTFx |",
+              "Disk = weights the runtime loads; download = Hub repo size (Phonon-2.5 downloads a compressed archive). Model RSS = resident memory added by loading the model and transcribing one clip, measured in a fresh process (`bench.memory`); on Apple Silicon it includes the model's Metal buffers. Peak Metal covers the whole run, including the longest clips. Latency is wall time per clip after one warm-up call. `~10s` = clips of 7–13 s.", "",
+              "| variant | disk MB | download MB | load s | model RSS MB | peak Metal MB | p50 s | p95 s | p50 ~10s | p95 ~10s | n ~10s | RTFx |",
               "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for v in names:
         m = variants[v][0]
         lines.append(" | ".join([
             f"| {v}", fmt(m["disk_bytes"], ".0f", 1 / MB), fmt(m.get("download_bytes"), ".0f", 1 / MB), fmt(m["load_s"]),
-            fmt(m["peak_metal_bytes"], ".0f", 1 / MB), fmt(m["rss_increase_bytes"], ".0f", 1 / MB),
+            fmt(m["memory"].get("rss_model_bytes"), ".0f", 1 / MB), fmt(m["peak_metal_bytes"], ".0f", 1 / MB),
             fmt(m["p50_s"], ".3f"), fmt(m["p95_s"], ".3f"), fmt(m["p50_10s_s"], ".3f"), fmt(m["p95_10s_s"], ".3f"),
             str(m["n_10s"]), fmt(m["rtfx"], ".1f"),
         ]) + " |")

@@ -6,8 +6,6 @@ uv run python -m bench.run_mlx --family cohere|phonon|qwen --model <hub id or di
 import argparse
 import json
 import os
-import resource
-import sys
 import time
 from pathlib import Path
 
@@ -54,10 +52,6 @@ def disk_sizes(model):
     return download, download
 
 
-def peak_rss():
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # bytes on macOS
-
-
 def transcribe(model, family, audio, lang):
     if family == "cohere":
         out = model.generate(audio, language=lang, transcript_mode=TRANSCRIPT_MODE)
@@ -82,7 +76,6 @@ def main():
 
     # Load every clip before the baseline so data loading stays out of the memory numbers.
     clips_by_lang = {lang: load_fleurs(lang, args.n) for lang in langs}
-    rss0 = peak_rss()
     mx.reset_peak_memory()
     t0 = time.perf_counter()
     model = load(args.model)
@@ -119,8 +112,6 @@ def main():
         "disk_bytes": disk_bytes, "download_bytes": download_bytes,
         "load_peak_metal_bytes": load_peak,
         "peak_metal_bytes": mx.get_peak_memory(),
-        # ru_maxrss is a process peak: meaningless if FLEURS streaming already ran here (prefetch with bench.common).
-        "rss_increase_bytes": None if "datasets" in sys.modules else peak_rss() - rss0,
         "p50_s": float(np.percentile(lat, 50)), "p95_s": float(np.percentile(lat, 95)),
         "p50_10s_s": float(np.percentile(near10, 50)) if len(near10) else None,
         "p95_10s_s": float(np.percentile(near10, 95)) if len(near10) else None,

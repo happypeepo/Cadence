@@ -48,3 +48,9 @@ def test_clip_cache_round_trip_and_prefix(tmp_path, monkeypatch):
     assert [c["id"] for c in got] == [0, 1]
     assert [c["ref"] for c in got] == ["réf 0", "réf 1"]
     assert all(np.array_equal(g["audio"], c["audio"]) for g, c in zip(got, clips))
+
+
+def test_arabic_diacritics_do_not_split_words():
+    ref = "بصفته رياضيّاً شاملاً"  # with shadda and tanwin
+    assert normalize(ref, "ar") == "بصفته رياضيا شاملا"
+    assert errors(ref, "بصفته رياضيا شاملا", "ar") == (0, 3)
