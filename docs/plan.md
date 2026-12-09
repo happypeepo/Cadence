@@ -99,6 +99,12 @@ phone (LAN stream) ──┘          │
 
 **Footprint.** A bundled Python runtime with MLX adds disk size that Handy (Rust) doesn't pay. This is an estimate, not measured: roughly 150–300 MB before models. Phase 2 measures it. If it decides "disk size" against us, the fix is to port the hot path to mlx-swift. The ASR contract becomes a Swift protocol, and engines can then live in either runtime. The process boundary is what makes this port cheap later, so it's not worth paying for now.
 
+**Runtime decision: keep the engine in Python, and port selectively to Swift later if the metrics demand it. No Rust.**
+- *Port cost.* The model code (Cohere v2, Phonon's packed layers, Qwen3-ASR) exists only in Python mlx-audio. Moving it to Swift or Rust means reimplementing each model and proving parity, again for every model added later. That works against hot swapping.
+- *What Python costs us.* Measured: importing Python, MLX and mlx-audio adds 87 MB of RSS before any model loads. Bundle size on disk is not measured yet; step 2 measures it.
+- *If the metrics demand a port, use Swift.* MLX has Swift bindings from the MLX team, and the Mac app is Swift already. Port only the default model; experimental models stay in the Python host. The process boundary and the contract allow mixed runtimes.
+- *Why not Rust.* Its MLX bindings are community-maintained. Candle would mean dropping MLX's quantized Metal kernels, which are what we benchmarked. Rust's real advantages, cross-platform desktop and sharing code with a Flutter app through FFI, aren't needs here, because the phone runs no ASR.
+
 ## Step 2: benchmark harness with baselines
 
 **Goal:** one command that scores Cadence, Handy and VoiceInk on the same audio and writes a table comparing them on every metric.
@@ -154,8 +160,14 @@ Built in this order. Each item has a test with recorded audio before it counts a
 The phone acts as a mic or remote. It's another source on the audio bus, so nothing downstream changes.
 
 1. **Discovery and pairing.** The Mac advertises over Bonjour (`_cadence._tcp`). Pairing works by scanning a QR code on the Mac that carries a one-time key, after which the devices hold a long-term shared key. Everything is LAN-only, with no cloud relay.
-2. **Transport.** A WebSocket over TLS, pinned to the key from pairing. Audio is Opus at 16 kHz in 20 ms frames, plus a small control channel: push-to-talk down and up, the target app, and command buttons.
-3. **Phone app.** **Open question:** iOS or Android first. My default is iOS: a SwiftUI app with a push-to-talk button and a live transcript sent back from the Mac. A browser page would avoid the app store, but the mic needs HTTPS, which is awkward on a LAN.
+2. **Transport.** A WebSocket over TLS, pinned to the key from pairing. Audio starts as raw PCM16 at 16 kHz in 20 ms frames (256 kbit/s, trivial on a LAN). Opus comes later, only if Wi-Fi measurements call for it. A small control channel carries push-to-talk down and up, the target app, and command buttons.
+3. **Phone app.** **Decided:** Flutter, one codebase for iOS and Android. It has a push-to-talk button and a live transcript sent back from the Mac. The phone is only a mic and remote, with no ASR on the device, so Flutter's weak spot (native ML) doesn't matter. Things to watch:
+   - mic capture through a plugin, with platform channels only where it falls short;
+   - background audio rules: iOS needs the audio background mode, Android a foreground service;
+   - mDNS discovery, which needs the local-network permission on iOS;
+   - QR scanning for pairing.
+
+   Until the Mac pipeline exists, the app is built against the protocol spec plus a small Python test receiver.
 4. **Metrics.** Added latency from phone capture to the bus (target under 100 ms on the same Wi-Fi, not measured), dropout recovery, and battery drain per hour of standby.
 
 ## Repo layout
@@ -166,7 +178,7 @@ cadence/
   host/       engine host process and socket protocol       (step 3.1)
   pipeline/   VAD, endpointer, wake word, commands          (step 3)
 app/          Swift menu-bar app                             (step 3)
-phone/        iOS app                                        (step 4)
+phone/        Flutter app (iOS + Android)                    (step 4)
 bench/        harness (calls cadence.asr)
 models.toml   installed engine manifest
 ```
@@ -176,7 +188,7 @@ models.toml   installed engine manifest
 1. Dictation test data: real recordings, synthetic, or both? [both, reported separately]
 2. Wake phrase? ["hey cadence"]
 3. App shell: Swift app with a Python engine host now, mlx-swift later only if disk size loses? [yes]
-4. Phone platform first? [iOS]
+4. ~~Phone platform first?~~ Decided: Flutter for iOS and Android.
 5. Default `transcript_mode` for dictation: clean or verbatim? [clean]
 
 ## Risks
