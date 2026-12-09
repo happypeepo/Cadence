@@ -152,6 +152,28 @@ Each model's availability per backend becomes a column in the benchmark. Nano, Q
 
 **Exit criterion:** the table exists, and each loss has an owner in step 3.
 
+**Status (2026-12-10): harness built; offline rows measured; end-to-end measured only on a stand-in.** `uv run python -m bench.step2_report` writes `results/step2_report.md` from whatever has been run:
+
+- `bench/dictation.py`: 40 dictation prompts (spoken form, plus the written form an app should insert, which is the scoring reference). `synth` renders them with Pocket TTS (`mlx-community/pocket-tts`, mlx-audio): 8 voices, speeds 0.9/1.0/1.15, a third clean, a third FLEURS babble at 15 dB, a third pink noise at 10 dB, 2 renders each = 80 clips (70 scored; the 5 command-only prompts are kept for step 3). Cached in `data/dictation/synth` (gitignored). English only. `record --speaker NAME` records the same prompts from the default mic into `data/dictation/real/NAME/`. **Gap: no real recordings yet.**
+- `bench/offline.py`: Cadence `nano-q4` (Rust host via `EngineManager`) against Parakeet v3 (`mlx-community/parakeet-tdt-0.6b-v3`) and Whisper large-v3-turbo (`mlx-community/whisper-large-v3-turbo`) through mlx-audio, every clip to every engine in rotating order. These are the models Handy and VoiceInk offer, not their runtimes (Handy uses ONNX int8 Parakeet and whisper.cpp), so the offline rows are the models' accuracy, not the apps'.
+- `bench/e2e/run.py`: plays clips into BlackHole 2ch (already installed here), presses and releases each app's hotkey, and timestamps changes of a TextEdit document via `bench/e2e/axtool.swift` (AX polling every 2 ms). Per-app driver: `start`, `press`, `release`, `stop`, `pids`, `disk`. Every AX read and insert is pinned to TextEdit's pid, and a clip is skipped if TextEdit is not frontmost before and after it, so a focus change can't make an app type into another window (this happened in the first run; see below). RAM is `phys_footprint` of the app plus its child processes, sampled every 250 ms; disk is bundle plus model files. Drivers for Handy, VoiceInk and the Cadence app are written but untested: none of them is installed or built here.
+- Win/loss: error rates are corpus rates with 95% bootstrap CIs over clips; win or loss only when the paired bootstrap CI of the difference excludes zero. Offline rows compare Cadence with the better of the two baseline models, since both apps can run both.
+
+Measured (offline, 2026-12-10, 50 FLEURS clips × 14 languages + 70 synthetic clips, 1689 s; `cargo`/`rustc` from another session ran during part of it):
+
+| Metric | Cadence nano-q4 | Parakeet v3 | Whisper turbo | Result |
+|---|---|---|---|---|
+| FLEURS error %, mean of 14 languages (n=700) | 6.41 [5.67, 7.16] | n/a (9 of 14 languages) | 7.67 [6.91, 8.43] | win |
+| FLEURS error %, Parakeet's 9 languages (n=450) | 6.67 [5.72, 7.71] | 10.18 [9.21, 11.15] | 7.49 [6.53, 8.53] | win |
+| Synthetic dictation WER % (n=70) | 22.63 [16.85, 28.93] | 28.77 [22.47, 35.95] | 28.60 [21.35, 36.41] | win |
+| Engine compute p50 ms, FLEURS (n=450, contended) | 253 | 267 | 1744 | tie (within 10%) |
+
+Per language, Cadence is clearly ahead on el, vi and ar, and inside the CIs elsewhere. Parakeet's Greek is 37%. On synthetic clips Cadence loses on clean audio (17.9 vs 15.8 for Parakeet) and wins under pink noise (29.1 vs 44.5 and 51.7); all three are high because the references are written forms ("$25", "#ff5733", "parse_config") and the TTS mangles some prompts. These scores are only good for comparing engines, not as absolute dictation quality. Compute times are 2× the uncontended 114 ms because the run overlapped a Rust build.
+
+End to end, harness check only (`--apps fake`: a Python stand-in that records from BlackHole and inserts with nano-q4 through AX; not the Cadence app): 40 clips, end of speech to inserted text p50 ~570 ms, release to text p50 ~440 ms, 0 timeouts. Inserted WER on the same clips matches offline (FLEURS en 7.3% vs 7.8%), so capture and insertion lose nothing measurable. The first run, before the pid pinning, lost TextEdit focus on 3 of 20 FLEURS clips and read another window's field.
+
+Not measured yet: Handy and VoiceInk end to end (needs both apps installed, the mic in each set to BlackHole, and their Accessibility and mic permissions granted), the Cadence app (`desktop/` has no release bundle yet), real recordings, wake word and commands (n/a, Cadence only).
+
 ## Step 3: dictation pipeline
 
 Built in this order. Each item has a test with recorded audio before it counts as done.
