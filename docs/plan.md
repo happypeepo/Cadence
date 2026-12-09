@@ -1,0 +1,188 @@
+# Cadence implementation plan (steps 2–4)
+
+Status: draft, 2026-12-09. Step 1 (ASR benchmark) is running. Nothing here starts until you've reviewed the step 1 results.
+
+## Design rule: the ASR model is a plug-in
+
+Every model, including a router across several models, sits behind one interface. The benchmark harness, the dictation pipeline and the phone link all call that interface and never a model API directly. So:
+
+- Changing the default model means editing a manifest, not code.
+- Any model that passes the benchmark can ship, because the benchmark exercises the same code path the app uses.
+- Models can be swapped at runtime between utterances, without restarting the app.
+
+### Contract
+
+```python
+class ASREngine(Protocol):
+    info: EngineInfo                 # id, family, languages, size, license, capabilities
+    def load(self) -> None: ...
+    def transcribe(self, audio: np.ndarray, *, language: str | None,
+                   hints: Hints | None = None) -> Transcript: ...
+    def unload(self) -> None: ...
+
+@dataclass(frozen=True)
+class Capabilities:
+    languages: frozenset[str]        # ISO codes
+    auto_language: bool              # can run with language=None
+    hotwords: bool                   # Qwen3-ASR: yes; Nano, Phonon: no
+    streaming: bool                  # partial results while speaking
+    word_timestamps: bool
+
+@dataclass
+class Hints:
+    hotwords: list[str] = ()         # ignored when the engine can't use them
+    transcript_mode: str = "clean"   # "verbatim" for benchmarks
+    prompt: str | None = None        # previous sentence, if the engine takes context
+
+@dataclass
+class Transcript:
+    text: str
+    language: str | None
+    words: list[Word] | None
+    engine_id: str
+    latency_s: float
+```
+
+- Input is always mono float32 at 16 kHz. Resampling happens once, at capture, never inside an engine.
+- Hints are best-effort. The engine reports through `Capabilities` what it actually used, and callers branch on capabilities, never on model names.
+- `transcript_mode` defaults to `clean` for dictation. The benchmark keeps `verbatim` so its numbers stay comparable with step 1.
+
+### Engines at launch
+
+| Engine id | Wraps | Notes |
+|---|---|---|
+| `cohere-nano` | `mlx_audio` cohere_asr_v2 | all 14 languages; quantization picked from step 1 |
+| `phonon2` / `phonon25` | `mlx_audio` phonon2 | no language argument; pre-packed weights, never requantize; CC-BY-4.0 attribution |
+| `qwen3-asr` | `mlx_audio` qwen3_asr | hotwords supported |
+| `router` | other engines | picks a child engine per utterance by language (e.g. Phonon for English, Nano for everything else); its capabilities combine its children's |
+
+The adapters are the `transcribe()` branches in `bench/run_mlx.py` today, moved into `cadence/asr/`. The router is about 30 lines. Where the language is unknown it needs a language decision first: either the user's pinned language, or language ID on the first 2 s using `mlx_audio.lid` (ecapa_tdnn). This is measured in step 2 before the router ships.
+
+### Manifest and registry
+
+`models.toml` lists the installed engines and their settings (path or Hub id, quantization, languages, license, sha256). The registry reads it, checks that the files exist and their hashes match, and builds engines. A new model family needs only an adapter class and a manifest entry.
+
+### Hot swap
+
+The engine runs in a separate **engine host** process. The app talks to it over a Unix domain socket.
+
+1. The app starts host B with the new manifest entry. Host A keeps serving.
+2. B loads the model and passes a health check: one fixed clip, the expected text, and a latency budget.
+3. The next time no utterance is in flight, the app routes new utterances to B. Utterances already in flight finish on A.
+4. A exits. Process exit is the only way to be sure MLX has released all its Metal memory.
+5. If B fails its health check, the app stays on A and shows the error.
+
+Peak memory during a swap is old model plus new model. At the measured step 1 peaks (about 0.5–2.4 GB), that's fine on 24 GB.
+
+Restarting a process also contains crashes: a model that crashes or leaks takes down the host, not the app.
+
+## Architecture
+
+```
+mic (AVAudioEngine) ─┐
+                     ├─> audio bus (16 kHz float32 ring buffer)
+phone (LAN stream) ──┘          │
+                                ├─> wake word (always on, tiny)
+                                ├─> Silero VAD ─> endpointer (silence + Smart Turn v3)
+                                │                     │ utterance
+                                ▼                     ▼
+                         engine host  <── ASREngine.transcribe()
+                                │ Transcript
+                                ▼
+                  command parser ──> action (edit, key, app control)
+                         │ not a command
+                         ▼
+                  text insertion (AX API, falling back to pasteboard + ⌘V)
+```
+
+**Process split.** The app is a native Swift menu-bar app. It handles audio capture, the global hotkey, permissions, text insertion and the UI, all of which need macOS APIs. ML runs in the Python engine host, which reuses the mlx-audio code we've already benchmarked. Running VAD, Smart Turn and the wake word in the engine host too keeps the app thin.
+
+**Footprint.** A bundled Python runtime with MLX adds disk size that Handy (Rust) doesn't pay. This is an estimate, not measured: roughly 150–300 MB before models. Phase 2 measures it. If it decides "disk size" against us, the fix is to port the hot path to mlx-swift. The ASR contract becomes a Swift protocol, and engines can then live in either runtime. The process boundary is what makes this port cheap later, so it's not worth paying for now.
+
+## Step 2: benchmark harness with baselines
+
+**Goal:** one command that scores Cadence, Handy and VoiceInk on the same audio and writes a table comparing them on every metric.
+
+1. **Refactor to the ASR contract.** Move the adapters into `cadence/asr/` and make `bench/run_mlx.py` call the registry. Check that step 1 numbers reproduce with the same clips and the same error rates.
+2. **Dictation data.**
+   - FLEURS test split: the 14 languages, cached as today.
+   - Dictation-style clips. Short, 3–10 s utterances with dictation vocabulary: punctuation words, names, numbers, emails, code identifiers, and English commands mixed in. **Open question:** record real speakers (best), synthesize with mlx-audio TTS (cheap, but it flatters ASR), or both with a label. My default is both, reported separately.
+   - Negative audio for wake word false accepts: hours of non-wake speech plus background audio such as podcasts, TV and music. Count false accepts per hour on at least 10 h.
+3. **Accuracy metrics, run offline.** WER/CER on files for Cadence engines and for the baselines' own models: Parakeet v3 and Whisper large-v3-turbo, as Handy runs them.
+4. **End-to-end metrics, run through the real apps.** Play clips through a virtual input device (BlackHole), focus a test text field, and timestamp when the inserted text appears (AX value-changed notification). Measure:
+   - Latency from end of speech to inserted text: the clip's end of speech comes from the reference alignment, and the time ends when the text appears.
+   - Inserted-text WER, which also catches insertion bugs that the offline numbers miss.
+   - RAM: `phys_footprint` of the app plus its helper processes during a run, sampled.
+   - Disk: app bundle plus model files.
+
+   Handy and VoiceInk are driven the same way, through their hotkey or toggle. **Risk:** automating their UI may be brittle. If it is, run them by hand on a smaller set and say so in the results.
+5. **Cadence-only metrics.** Neither baseline has a wake word or voice commands, so those rows are reported as "n/a (Cadence only)" and don't count towards beating them on most metrics:
+   - wake word false accepts per hour and miss rate;
+   - command accuracy, meaning the intent and its arguments are exactly right.
+6. **Report.** One table across all metrics, with a win, loss or tie per metric and noise notes (n, and confidence intervals for WER).
+
+**Exit criterion:** the table exists, and each loss has an owner in step 3.
+
+## Step 3: dictation pipeline
+
+Built in this order. Each item has a test with recorded audio before it counts as done.
+
+1. **Engine host.** Socket protocol, registry, hot swap, health check. Tests: swap during silence and during an utterance, a failed load rolls back, and memory returns to baseline after the swap.
+2. **Capture and audio bus.** AVAudioEngine capture, resampled to 16 kHz once, and a ring buffer that keeps 1 s before speech starts so the first syllable isn't clipped.
+3. **VAD and endpointing.** Silero VAD (in mlx-audio) gates speech. When it reports silence, Smart Turn v3 (in mlx-audio, 8 s window) decides whether the speaker has finished or paused mid-sentence:
+   - finished: end the utterance after a short wait (start around 300 ms);
+   - not finished: keep listening until a hard timeout (start around 2 s).
+
+   `mlx_audio.realtime_vad.TurnDetector` is the starting point. Tune on the dictation clips with pauses inserted. Metrics: cut-off rate (utterance ended early) and added latency. Both numbers are starting points to tune, not measured.
+4. **Text insertion.** First write through the AX API into the focused element. Where that fails (Electron apps, terminals), save the pasteboard, paste with ⌘V, then restore it. Test against TextEdit, Safari, Chrome, VS Code, Slack, Terminal and Notes.
+5. **Wake word (English).** Not in mlx-audio. Candidates:
+   - openWakeWord: Apache 2.0, ONNX, small, trainable on synthetic positives. Its pretrained weights may carry a non-commercial license, which needs checking before we ship them.
+   - microWakeWord: TFLite, even smaller.
+
+   Both are cheap to run all the time; the ~100–200 ms figure for them is not measured. Train "hey cadence", or a phrase you pick, on synthetic positives generated with mlx-audio TTS across voices, speeds and noise, then test on real recordings. **Open question:** the wake phrase.
+6. **Voice commands (English).** A deterministic grammar over the transcript first, with no LLM:
+   - editing: "new line", "new paragraph", "delete that", "undo", "select last sentence", "capitalize that";
+   - control: "stop listening", "send", "switch to French".
+
+   Commands are recognized only as the whole utterance, or after a short prefix, so dictating the word "delete" mid-sentence never triggers one. When the engine supports hotwords, command words are passed as hints. Add an LLM-based intent layer only if command accuracy on the test set calls for it.
+7. **Close the gaps.** Rerun the step 2 harness. For each metric Cadence loses, decide whether to change the engine (the swap is free), tune endpointing, or adjust the insertion path. Repeat.
+
+**Exit criterion:** the step 2 table shows Cadence ahead of Handy and VoiceInk on most metrics, which is the project's definition of done.
+
+## Step 4: phone-to-laptop link
+
+The phone acts as a mic or remote. It's another source on the audio bus, so nothing downstream changes.
+
+1. **Discovery and pairing.** The Mac advertises over Bonjour (`_cadence._tcp`). Pairing works by scanning a QR code on the Mac that carries a one-time key, after which the devices hold a long-term shared key. Everything is LAN-only, with no cloud relay.
+2. **Transport.** A WebSocket over TLS, pinned to the key from pairing. Audio is Opus at 16 kHz in 20 ms frames, plus a small control channel: push-to-talk down and up, the target app, and command buttons.
+3. **Phone app.** **Open question:** iOS or Android first. My default is iOS: a SwiftUI app with a push-to-talk button and a live transcript sent back from the Mac. A browser page would avoid the app store, but the mic needs HTTPS, which is awkward on a LAN.
+4. **Metrics.** Added latency from phone capture to the bus (target under 100 ms on the same Wi-Fi, not measured), dropout recovery, and battery drain per hour of standby.
+
+## Repo layout
+
+```
+cadence/
+  asr/        engine contract, adapters, router, registry   (step 2.1)
+  host/       engine host process and socket protocol       (step 3.1)
+  pipeline/   VAD, endpointer, wake word, commands          (step 3)
+app/          Swift menu-bar app                             (step 3)
+phone/        iOS app                                        (step 4)
+bench/        harness (calls cadence.asr)
+models.toml   installed engine manifest
+```
+
+## Open questions (my defaults in brackets)
+
+1. Dictation test data: real recordings, synthetic, or both? [both, reported separately]
+2. Wake phrase? ["hey cadence"]
+3. App shell: Swift app with a Python engine host now, mlx-swift later only if disk size loses? [yes]
+4. Phone platform first? [iOS]
+5. Default `transcript_mode` for dictation: clean or verbatim? [clean]
+
+## Risks
+
+- Python runtime size may cost us the disk-size metric. Mitigated by the process boundary and a later mlx-swift port.
+- Automating Handy and VoiceInk may be brittle. Fall back to manual runs on a smaller set.
+- openWakeWord's pretrained weights may be licensed non-commercial. Train our own wake word, or use microWakeWord.
+- Smart Turn v3 is trained on conversational turns, not dictation pauses. It may need tuning or fine-tuning on dictation clips.
+- Nano has no streaming, so nothing is shown until the endpoint fires. That's acceptable for 3–10 s utterances. If live partial text turns out to matter, use an engine with `streaming=True` (Qwen3-ASR has `stream_transcribe`).
