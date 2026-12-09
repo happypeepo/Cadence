@@ -1,6 +1,6 @@
 """Step 2 end-to-end harness: real apps, real insertion, measured from outside.
 
-uv run python -m bench.e2e.run --apps fake[,handy,voiceink,megaphone,cadence] [--sets synth,fleurs] [--n 10] [--fleurs-langs en]
+uv run python -m bench.e2e.run --apps fake[,voiceink,cadence] [--sets synth,fleurs] [--n 10] [--fleurs-langs en]
 uv run python -m bench.e2e.run --selftest     # checks key posting and AX reading against TextEdit only
 
 For each clip and each app (rotating order, so apps alternate clip by clip): clear a TextEdit document and focus
@@ -169,26 +169,12 @@ class FakeApp(App):
         self.proc.stdin.flush()
 
 
-class Handy(App):
-    # Handy 0.10.3 defaults, from src-tauri/src/settings.rs: option+space, "hold or toggle" (holding = push to talk).
-    name, bundle, process = "handy", "/Applications/Handy.app", "handy"
-    hotkey = "alt+space"
-    models = ["~/Library/Application Support/com.pais.handy/models"]
-
-
 class VoiceInk(App):
     # VoiceInk's hotkey is user-set; right Option held is one of its presets (not checked: not installed).
     name, bundle, process = "voiceink", "/Applications/VoiceInk.app", "VoiceInk"
     hotkey = "rightalt"
     models = ["~/Library/Application Support/com.prakashjoshipax.VoiceInk/WhisperModels",
               "~/Library/Application Support/FluidAudio"]
-
-
-class Megaphone(App):
-    # Megaphone 1.4.1 default: hold Fn (README). Apple's speech assets are shared OS files, not counted as disk.
-    name, bundle, process = "megaphone", "/Applications/Megaphone.app", "Megaphone"
-    hotkey = "fn"
-    models = []
 
 
 class CadenceApp(App):
@@ -198,7 +184,7 @@ class CadenceApp(App):
     models = [str(ROOT / "models" / "nano-q4")]
 
 
-APPS = {a.name: a for a in (FakeApp, Handy, VoiceInk, Megaphone, CadenceApp)}
+APPS = {a.name: a for a in (FakeApp, VoiceInk, CadenceApp)}
 
 
 # --- one clip ----------------------------------------------------------------------------------------------
@@ -283,9 +269,10 @@ def run_clip(app, watcher, clip, rate):
     t_eos = t_play + int(eos * 1e9)
     focus_kept = frontmost() == int(os.environ["AX_PID"])
     while True:
-        ev = watcher.since(t_release - int(5e9))
-        last = ev[-1][0] if ev else t_release
-        if (now_ns() - max(last, t_release)) / 1e9 > SETTLE_S or (now_ns() - t_release) / 1e9 > TIMEOUT_S:
+        # Until text appears, wait up to TIMEOUT_S: an app that inserts late would otherwise leak into the next clip.
+        ev = [e for e in watcher.since(t_play) if e[1] != ""]
+        quiet = (now_ns() - (ev[-1][0] if ev else t_release)) / 1e9
+        if (ev and quiet > SETTLE_S) or (now_ns() - t_release) / 1e9 > TIMEOUT_S:
             break
         time.sleep(0.05)
     ev = [e for e in watcher.since(t_play) if e[1] != ""]
@@ -362,15 +349,18 @@ def main():
             mem[x.name] = MemSampler(x)
             mem[x.name].idle = idle
             mem[x.name].start()
+        focus_textedit()  # apps may bring a window forward as they launch
+        time.sleep(2)
         for k, clip in enumerate(clips):
             for x in apps[k % len(apps):] + apps[:k % len(apps)]:
                 r = run_clip(x, watcher, clip, rate)
                 if r is None or not r["focus_kept"]:
                     print(f"{x.name:8} {clip['set']}/{clip['id']}: skipped, TextEdit lost focus", flush=True)
                     skipped += 1
-                    if skipped > 5:
-                        raise SystemExit("TextEdit keeps losing focus; stopping so no app types into another window")
                     continue
+            if skipped > 5:
+                print("TextEdit keeps losing focus; stopping so no app types into another window", flush=True)
+                break
                 rows[x.name].append(r)
                 print(f"{x.name:8} {clip['set']}/{clip['id']}: {r['eos_to_final_ms']} ms  {r['errors']}/{r['words']}  {r['hyp'][:60]!r}",
                       flush=True)

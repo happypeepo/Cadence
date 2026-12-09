@@ -130,21 +130,23 @@ Each model's availability per backend becomes a column in the benchmark. Nano, Q
 
 ## Step 2: benchmark harness with baselines
 
-**Goal:** one command that scores Cadence, Handy and VoiceInk on the same audio and writes a table comparing them on every metric.
+**Goal:** one command that scores Cadence (and VoiceInk) on the same audio and writes a table comparing them on every metric.
+
+**Decided 2026-12-10: no comparison against Handy or Megaphone, and no more benchmark runs for now; keep building the app.** Handy 0.10.3 (released 2026-12-07) defaults to Cohere Transcribe 2 Nano at Q8_0, the same model as Cadence, so the accuracy edge measured below is over its optional models only. Megaphone's engine (Apple SpeechAnalyzer) measured worse than Cadence on English (FLEURS 7.7% vs 5.7%, synthetic dictation 42% vs 23%) and covers 9 of the 14 languages. Both apps were uninstalled. The harness stays for Cadence's own numbers.
 
 1. **Refactor to the ASR contract.** Move the adapters into `cadence/asr/` and make `bench/run_mlx.py` call the registry. Check that step 1 numbers reproduce with the same clips and the same error rates.
 2. **Dictation data.**
    - FLEURS test split: the 14 languages, cached as today.
    - Dictation-style clips. Short, 3–10 s utterances with dictation vocabulary: punctuation words, names, numbers, emails, code identifiers, and English commands mixed in. **Open question:** record real speakers (best), synthesize with mlx-audio TTS (cheap, but it flatters ASR), or both with a label. My default is both, reported separately.
    - Negative audio for wake word false accepts: hours of non-wake speech plus background audio such as podcasts, TV and music. Count false accepts per hour on at least 10 h.
-3. **Accuracy metrics, run offline.** WER/CER on files for Cadence engines and for the baselines' own models: Parakeet v3 and Whisper large-v3-turbo, as Handy runs them.
+3. **Accuracy metrics, run offline.** WER/CER on files for Cadence engines and for the baselines' own models: Parakeet v3 and Whisper large-v3-turbo, which VoiceInk offers.
 4. **End-to-end metrics, run through the real apps.** Play clips through a virtual input device (BlackHole), focus a test text field, and timestamp when the inserted text appears (AX value-changed notification). Measure:
    - Latency from end of speech to inserted text: the clip's end of speech comes from the reference alignment, and the time ends when the text appears.
    - Inserted-text WER, which also catches insertion bugs that the offline numbers miss.
    - RAM: `phys_footprint` of the app plus its helper processes during a run, sampled.
    - Disk: app bundle plus model files.
 
-   Handy and VoiceInk are driven the same way, through their hotkey or toggle. **Risk:** automating their UI may be brittle. If it is, run them by hand on a smaller set and say so in the results.
+   Baseline apps are driven the same way, through their hotkey or toggle. **Risk:** automating their UI may be brittle. If it is, run them by hand on a smaller set and say so in the results.
 5. **Cadence-only metrics.** Neither baseline has a wake word or voice commands, so those rows are reported as "n/a (Cadence only)" and don't count towards beating them on most metrics:
    - wake word false accepts per hour and miss rate;
    - command accuracy, meaning the intent and its arguments are exactly right.
@@ -155,9 +157,9 @@ Each model's availability per backend becomes a column in the benchmark. Nano, Q
 **Status (2026-12-10): harness built; offline rows measured; end-to-end measured only on a stand-in.** `uv run python -m bench.step2_report` writes `results/step2_report.md` from whatever has been run:
 
 - `bench/dictation.py`: 40 dictation prompts (spoken form, plus the written form an app should insert, which is the scoring reference). `synth` renders them with Pocket TTS (`mlx-community/pocket-tts`, mlx-audio): 8 voices, speeds 0.9/1.0/1.15, a third clean, a third FLEURS babble at 15 dB, a third pink noise at 10 dB, 2 renders each = 80 clips (70 scored; the 5 command-only prompts are kept for step 3). Cached in `data/dictation/synth` (gitignored). English only. `record --speaker NAME` records the same prompts from the default mic into `data/dictation/real/NAME/`. **Gap: no real recordings yet.**
-- `bench/offline.py`: Cadence `nano-q4` (Rust host via `EngineManager`) against Parakeet v3 (`mlx-community/parakeet-tdt-0.6b-v3`) and Whisper large-v3-turbo (`mlx-community/whisper-large-v3-turbo`) through mlx-audio, every clip to every engine in rotating order. These are the models Handy and VoiceInk offer, not their runtimes (Handy uses ONNX int8 Parakeet and whisper.cpp), so the offline rows are the models' accuracy, not the apps'.
-- `bench/e2e/run.py`: plays clips into BlackHole 2ch (already installed here), presses and releases each app's hotkey, and timestamps changes of a TextEdit document via `bench/e2e/axtool.swift` (AX polling every 2 ms). Per-app driver: `start`, `press`, `release`, `stop`, `pids`, `disk`. Every AX read and insert is pinned to TextEdit's pid, and a clip is skipped if TextEdit is not frontmost before and after it, so a focus change can't make an app type into another window (this happened in the first run; see below). RAM is `phys_footprint` of the app plus its child processes, sampled every 250 ms; disk is bundle plus model files. Drivers for Handy, VoiceInk and the Cadence app are written but untested: none of them is installed or built here.
-- Win/loss: error rates are corpus rates with 95% bootstrap CIs over clips; win or loss only when the paired bootstrap CI of the difference excludes zero. Offline rows compare Cadence with the better of the two baseline models, since both apps can run both.
+- `bench/offline.py`: Cadence `nano-q4` (Rust host via `EngineManager`) against Parakeet v3 (`mlx-community/parakeet-tdt-0.6b-v3`) and Whisper large-v3-turbo (`mlx-community/whisper-large-v3-turbo`) through mlx-audio, every clip to every engine in rotating order. These are the models VoiceInk offers, not its runtimes (whisper.cpp and CoreML), so the offline rows are the models' accuracy, not the app's.
+- `bench/e2e/run.py`: plays clips into BlackHole 2ch (already installed here), presses and releases each app's hotkey, and timestamps changes of a TextEdit document via `bench/e2e/axtool.swift` (AX polling every 2 ms). Per-app driver: `start`, `press`, `release`, `stop`, `pids`, `disk`. Every AX read and insert is pinned to TextEdit's pid, and a clip is skipped if TextEdit is not frontmost before and after it, so a focus change can't make an app type into another window (this happened in the first run; see below). RAM is `phys_footprint` of the app plus its child processes, sampled every 250 ms; disk is bundle plus model files. Drivers for VoiceInk and the Cadence app are written but untested. Run it only on an idle Mac: TextEdit must stay frontmost, and the Claude app taking focus makes it skip clips. The wait for late text (up to 20 s for the first insert, then 2 s of quiet) and keeping partial results when focus keeps being lost were added after the last run and have not been run.
+- Win/loss: error rates are corpus rates with 95% bootstrap CIs over clips; win or loss only when the paired bootstrap CI of the difference excludes zero. Offline rows compare Cadence with the better of the two baseline models, since VoiceInk can run both.
 
 Measured (offline, 2026-12-10, 50 FLEURS clips × 14 languages + 70 synthetic clips, 1689 s; `cargo`/`rustc` from another session ran during part of it):
 
@@ -168,13 +170,11 @@ Measured (offline, 2026-12-10, 50 FLEURS clips × 14 languages + 70 synthetic cl
 | Synthetic dictation WER % (n=70) | 22.63 [16.85, 28.93] | 28.77 [22.47, 35.95] | 28.60 [21.35, 36.41] | win |
 | Engine compute p50 ms, FLEURS (n=450, contended) | 253 | 267 | 1744 | tie (within 10%) |
 
-**Megaphone added (2026-12-10).** Megaphone (github.com/Kuberwastaken/megaphone, MIT, macOS 26) transcribes with Apple's SpeechAnalyzer and cleans up with Apple's on-device Foundation Models. `bench/apple_speech.swift` runs SpeechAnalyzer offline (`.transcription` preset, no cleanup) as engine `apple-speech` in `bench/offline.py`. It supports 9 of Nano's 14 languages (no el, nl, pl, vi, ar); only English is installed here, so it ran on English only, interleaved with the other three engines (`--langs en --merge`): FLEURS en 7.69% vs Cadence 5.69% (n=50, paired win), synthetic dictation 42.5% vs 22.6% (n=70, win; 63% under pink noise), compute p50 198 ms vs 109 ms. The e2e driver (`Megaphone`, hold Fn) is written but untested; Megaphone is not installed.
-
 Per language, Cadence is clearly ahead on el, vi and ar, and inside the CIs elsewhere. Parakeet's Greek is 37%. On synthetic clips Cadence loses on clean audio (17.9 vs 15.8 for Parakeet) and wins under pink noise (29.1 vs 44.5 and 51.7); all three are high because the references are written forms ("$25", "#ff5733", "parse_config") and the TTS mangles some prompts. These scores are only good for comparing engines, not as absolute dictation quality. Compute times are 2× the uncontended 114 ms because the run overlapped a Rust build.
 
 End to end, harness check only (`--apps fake`: a Python stand-in that records from BlackHole and inserts with nano-q4 through AX; not the Cadence app): 40 clips, end of speech to inserted text p50 ~570 ms, release to text p50 ~440 ms, 0 timeouts. Inserted WER on the same clips matches offline (FLEURS en 7.3% vs 7.8%), so capture and insertion lose nothing measurable. The first run, before the pid pinning, lost TextEdit focus on 3 of 20 FLEURS clips and read another window's field.
 
-Not measured yet: Handy and VoiceInk end to end (needs both apps installed, the mic in each set to BlackHole, and their Accessibility and mic permissions granted), the Cadence app (`desktop/` has no release bundle yet), real recordings, wake word and commands (n/a, Cadence only).
+Not measured: VoiceInk end to end (installed here; needs its model and its mic set to BlackHole), the Cadence app (`desktop/` has no release bundle yet), real recordings, wake word and commands (n/a, Cadence only).
 
 ## Step 3: dictation pipeline
 
@@ -186,6 +186,11 @@ Built in this order. Each item has a test with recorded audio before it counts a
 1b. **Desktop skeleton.** A Tauri app with tray and menu-bar icon, global hotkey, settings (engine, language, wake word on or off) and a status view. It builds on macOS first, with CI builds for Windows and Linux from the start so nothing macOS-only creeps into the core.
 
    **Status (2026-12-10): built on macOS** (`desktop/`, Tauri 2 + Svelte 5). Menu-bar only (no Dock icon); closing the window keeps it running. The global hotkey (default Alt+Space) supports hold-to-talk with tap-to-toggle, or toggle only. Settings (engine, language, hotkey, mode; wake word shown but disabled) are saved as JSON in the app config dir. On start it launches the selected engine host and checks it with `info`; the status view shows ready or the error. Tested: 6 Rust tests (hotkey logic, settings round trip, manifest order, real Rust host start/info/transcribe/error), `svelte-check`, the app launching under `npm run tauri dev` and spawning its host. Not tested: the window and tray by eye, the hotkey firing (both need someone at the screen). Not done: audio capture (item 2), so the hotkey only changes state; hot swap and health checks (the EngineManager port, item 1); Windows and Linux (the engine client uses Unix sockets); CI.
+1c. **Notch recording indicator (macOS).** Modelled on Megaphone's overlay (`Sources/RecordingOverlay.swift`, MIT): while dictating, a borderless, non-activating panel at screen-saver level sits around the camera notch so it never takes focus or covers content.
+   - Notched displays: two "wings" flank the notch, a live waveform driven by the mic level on the left and a stop button on the right, with the middle left solid black so the cutout hides the seam. Width comes from `NSScreen.auxiliaryTopLeftArea` and `auxiliaryTopRightArea`; the height matches the menu bar, so nothing hangs below it.
+   - Displays without a notch (external monitors, older Macs): the same content as a small pill centred under the menu bar.
+   - States: starting (mic opening), recording (waveform), transcribing (spinner), and a brief result or error message. It shows on the screen with the focused window.
+   - In Tauri this is a native `NSPanel` created from the Rust side (objc2), since a webview window can't sit in the notch area; the waveform level comes from the capture ring buffer (item 2). On Windows and Linux it falls back to a small floating pill near the cursor or the top of the screen.
 2. **Capture and audio bus.** cpal capture in the Rust core, resampled to 16 kHz once, and a ring buffer that keeps 1 s before speech starts so the first syllable isn't clipped.
 
    **Status (2026-12-10): capture built in the desktop app** (`desktop/src-tauri/src/capture.rs`). The hotkey opens the selected mic (settings; default = system default) through cpal, downmixes to mono, and on stop resamples to 16 kHz (rubato FFT; 3–6 ms per 5 s in release builds) and transcribes with the engine host; the window shows the text and timings. Tested: resampler unit test (48 kHz tone → 16 kHz, max error < 0.01); `examples/mic.rs` loops macOS `say` through BlackHole and through the built-in speakers into the built-in mic, both transcribed correctly; five real utterances through the app's hotkey, all transcribed (log lines `cadence_metric`). Latency not measured cleanly: the step 2 offline benchmark was using the GPU at the same time (engine 185–990 ms on 3–5 s clips). Not done: the 1 s pre-roll ring buffer (the stream opens on press, so the first ~50 ms can be lost) and device hot-plug handling.
@@ -229,7 +234,7 @@ Built in this order. Each item has a test with recorded audio before it counts a
    Commands are recognized only as the whole utterance, or after a short prefix, so dictating the word "delete" mid-sentence never triggers one. When the engine supports hotwords, command words are passed as hints. Add an LLM-based intent layer only if command accuracy on the test set calls for it.
 7. **Close the gaps.** Rerun the step 2 harness. For each metric Cadence loses, decide whether to change the engine (the swap is free), tune endpointing, or adjust the insertion path. Repeat.
 
-**Exit criterion:** the step 2 table shows Cadence ahead of Handy and VoiceInk on most metrics, which is the project's definition of done.
+**Exit criterion:** the step 2 table shows Cadence ahead of VoiceInk on most metrics. Handy and Megaphone are out of the comparison (decided 2026-12-10, see step 2).
 
 ## Rust runtime for Nano q4 (replaces the Python engine host on Macs)
 
@@ -361,7 +366,7 @@ models.toml   installed engine manifest
 
 - The models may have no ONNX or GGUF exports, which would leave Windows and Linux without our chosen models. Check before committing to a cross-platform default.
 - Wayland restricts global hotkeys and synthetic input. Linux text insertion may need a portal or ydotool, with setup steps for the user.
-- Automating Handy and VoiceInk may be brittle. Fall back to manual runs on a smaller set.
+- Automating VoiceInk may be brittle. Fall back to manual runs on a smaller set.
 - openWakeWord's pretrained weights may be licensed non-commercial. Train our own wake word, or use microWakeWord.
 - Smart Turn v3 is trained on conversational turns, not dictation pauses. It may need tuning or fine-tuning on dictation clips.
 - Nano has no streaming. Transcribing at pauses (step 3) gives partial text for utterances over ~7 s; shorter ones show nothing until the endpoint fires.

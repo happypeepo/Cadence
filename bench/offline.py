@@ -2,8 +2,8 @@
 
 uv run python -m bench.offline [--n 50] [--sets fleurs,synth,real] [--engines cadence,parakeet,whisper]
 
-Baselines are the models Handy ships, run through mlx-audio (Handy itself runs Parakeet v3 as int8 ONNX and
-Whisper through whisper.cpp; VoiceInk offers both too): numbers are the model's, not the app's.
+Baselines are the models VoiceInk offers, run through mlx-audio (VoiceInk itself runs Whisper through whisper.cpp
+and Parakeet through CoreML): numbers are the model's, not the app's.
 Every clip goes to every engine before the next clip, in rotating order, one request at a time, so all engines
 see the same thermal state and any background load alike. Writes results/step2/offline/rows.jsonl and meta.json.
 """
@@ -86,49 +86,12 @@ class Whisper(_MLX):
     def __call__(self, audio, lang):
         import mlx.core as mx
         t = time.perf_counter()
-        # Language given, as Cadence gets it; Handy's default is auto-detect.
+        # Language given, as Cadence gets it.
         text = self.model.generate(mx.array(audio), language=lang, verbose=False).text
         return text.strip(), time.perf_counter() - t
 
 
-class AppleSpeech:
-    """Apple SpeechAnalyzer (macOS 26) through bench/apple_speech.swift: the engine Megaphone uses, without
-    Megaphone's Foundation Models cleanup. Only locales already installed on this Mac run; others are skipped."""
-    name = "apple-speech"
-    LOCALES = {"en": "en-US", "fr": "fr-FR", "de": "de-DE", "it": "it-IT", "es": "es-MX", "pt": "pt-BR",
-               "zh": "zh-CN", "ja": "ja-JP", "ko": "ko-KR"}  # SpeechTranscriber has no el, nl, pl, vi, ar
-
-    def __init__(self):
-        import tempfile
-        src, binary = Path(__file__).with_name("apple_speech.swift"), ROOT / "data" / "bin" / "apple_speech"
-        if not binary.exists() or binary.stat().st_mtime < src.stat().st_mtime:
-            binary.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["swiftc", "-O", "-parse-as-library", str(src), "-o", str(binary)], check=True)
-        out = subprocess.run([str(binary), "locales"], capture_output=True, text=True, check=True).stdout
-        self.installed = set(out.splitlines()[0].split()[1:])
-        self.proc = subprocess.Popen([str(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        self.tmp = Path(tempfile.mkdtemp(prefix="apple_speech_"))
-
-    def __call__(self, audio, lang):
-        import soundfile as sf
-        loc = self.LOCALES.get(lang)
-        if loc not in self.installed:
-            return None, None
-        wav = self.tmp / "clip.wav"
-        sf.write(wav, audio, SR, subtype="FLOAT")
-        self.proc.stdin.write(f"{wav}\t{loc}\n")
-        self.proc.stdin.flush()
-        r = json.loads(self.proc.stdout.readline())
-        if "error" in r:
-            raise RuntimeError(f"apple_speech: {r['error']}")
-        return r["text"], r["s"]
-
-    def close(self):
-        self.proc.stdin.close()
-        self.proc.wait(10)
-
-
-ENGINES = {"cadence": Cadence, "parakeet": Parakeet, "whisper": Whisper, "apple": AppleSpeech}
+ENGINES = {"cadence": Cadence, "parakeet": Parakeet, "whisper": Whisper}
 
 
 def other_load():
@@ -153,7 +116,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=50, help="FLEURS clips per language")
     ap.add_argument("--sets", default="fleurs,synth,real")
-    ap.add_argument("--engines", default="cadence,parakeet,whisper,apple")
+    ap.add_argument("--engines", default="cadence,parakeet,whisper")
     ap.add_argument("--langs", default=",".join(LANGS), help="FLEURS languages")
     ap.add_argument("--merge", action="store_true",
                     help="replace only this run's (engine, set, language) rows in rows.jsonl, keep the rest")
@@ -193,7 +156,7 @@ def main():
     runs.append({"n_fleurs": a.n, "sets": a.sets, "langs": a.langs, "engines": [e.name for e in engines],
                  "other_load": load, "wall_s": round(time.time() - started), "date": time.strftime("%Y-%m-%d %H:%M")})
     (OUT / "meta.json").write_text(json.dumps({"models": {"cadence": "nano-q4 (Rust host)", "parakeet-v3": PARAKEET,
-                                                          "whisper-turbo": WHISPER, "apple-speech": "SpeechAnalyzer, macOS 26"},
+                                                          "whisper-turbo": WHISPER},
                                                "transcript_mode": TRANSCRIPT_MODE, "runs": runs}, indent=2))
     print(f"wrote {OUT}")
 

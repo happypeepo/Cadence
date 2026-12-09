@@ -50,24 +50,35 @@ let flagsFor: [String: CGEventFlags] = [
     "cmd": .maskCommand, "rightcmd": .maskCommand, "shift": .maskShift, "fn": .maskSecondaryFn,
 ]
 
+func postModifier(_ name: String, down: Bool, held: CGEventFlags) {
+    // flagsChanged with the modifier's own keycode: hotkey libraries that track modifier state need this,
+    // a key event that merely carries the flag is not enough (Handy ignored it).
+    let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: keycodes[name]!, keyDown: down)!
+    e.type = .flagsChanged
+    e.flags = held
+    e.post(tap: .cghidEventTap)
+}
+
 func postKey(_ spec: String, down: Bool) {
     let parts = spec.lowercased().split(separator: "+").map(String.init)
-    var flags = CGEventFlags()
-    for p in parts.dropLast() { flags.insert(flagsFor[p]!) }
     let last = parts.last!
     guard let code = keycodes[last] else { fatalError("unknown key \(last)") }
-    let src = CGEventSource(stateID: .hidSystemState)
-    if parts.count == 1, let f = flagsFor[last] {  // a bare modifier (e.g. right Option as push-to-talk)
-        let e = CGEvent(source: src)!
-        e.type = .flagsChanged
-        e.setIntegerValueField(.keyboardEventKeycode, value: Int64(code))
-        e.flags = down ? f : []
-        e.post(tap: .cghidEventTap)
-        return
+    let mods = flagsFor[last] != nil && parts.count == 1 ? [last] : Array(parts.dropLast())
+    var flags = CGEventFlags()
+    for m in mods { flags.insert(flagsFor[m]!) }
+    if down {
+        var held = CGEventFlags()
+        for m in mods { held.insert(flagsFor[m]!); postModifier(m, down: true, held: held); usleep(10000) }
     }
-    let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)!
-    e.flags = flags
-    e.post(tap: .cghidEventTap)
+    if flagsFor[last] == nil || parts.count > 1 {
+        let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: code, keyDown: down)!
+        e.flags = flags
+        e.post(tap: .cghidEventTap)
+    }
+    if !down {
+        var held = flags
+        for m in mods.reversed() { usleep(10000); held.remove(flagsFor[m]!); postModifier(m, down: false, held: held) }
+    }
 }
 
 let args = CommandLine.arguments

@@ -1,4 +1,4 @@
-"""Builds results/step2_report.md: Cadence against Handy, VoiceInk and Megaphone, win/loss/tie per metric.
+"""Builds results/step2_report.md: Cadence against VoiceInk, win/loss/tie per metric.
 
 uv run python -m bench.step2_report
 
@@ -16,12 +16,10 @@ from bench.common import CER_LANGS, LANGS, RESULTS, errors, read_jsonl
 
 OFF, E2E = RESULTS / "step2" / "offline", RESULTS / "step2" / "e2e"
 CAD = "cadence"
-# The models each app can run, as offline engines in bench.offline. Handy and VoiceInk both offer Parakeet v3 and
-# Whisper turbo, so each is compared on whichever is better; Megaphone only has Apple's SpeechAnalyzer.
-APPS = {"handy": ["parakeet-v3", "whisper-turbo"], "voiceink": ["parakeet-v3", "whisper-turbo"], "megaphone": ["apple-speech"]}
-TITLES = {"handy": "Handy", "voiceink": "VoiceInk", "megaphone": "Megaphone"}
-COVERS = {"cadence": set(LANGS), "parakeet-v3": set("en fr de it es pt el nl pl".split()), "whisper-turbo": set(LANGS),
-          "apple-speech": set("en fr de it es pt zh ja ko".split())}  # of Nano's 14
+# The models each baseline app can run, as offline engines in bench.offline; compared on whichever is better.
+APPS = {"voiceink": ["parakeet-v3", "whisper-turbo"]}
+TITLES = {"voiceink": "VoiceInk"}
+COVERS = {"cadence": set(LANGS), "parakeet-v3": set("en fr de it es pt el nl pl".split()), "whisper-turbo": set(LANGS)}  # of Nano's 14
 B = 2000
 rng = np.random.default_rng(0)
 
@@ -156,7 +154,7 @@ def offline_rows(rows):
         cells.append(f"{mb:.0f} ({e}); Cadence {mc:.0f} on the same {n}")
         verdicts.append(tie10(mc, mb))
     out.append(("Engine compute p50 ms, FLEURS (offline, model only)", cad, *cells, *verdicts,
-                "MLX/Apple runtimes, not the apps' own; tie within 10%"))
+                "MLX ports, not the apps' own runtimes; tie within 10%"))
 
     detail = ["| lang | " + " | ".join([CAD] + sorted(lat.keys() - {CAD})) + " |", "|---|" + "---|" * len(lat)]
     engines = [CAD] + sorted(lat.keys() - {CAD})
@@ -209,6 +207,11 @@ def e2e_rows():
         apps[meta["app"]] = (meta, scored(read_jsonl(E2E / f"{meta['app']}.jsonl")))
     out, notes = [], []
     names = ["cadence", *APPS]
+    # Until the desktop app exists, the Python stand-in (nano-q4 on the Rust host, AX insert) fills Cadence's cells;
+    # its verdicts are tagged so they don't count as product results.
+    stand_in = "cadence" not in apps and "fake" in apps
+    if stand_in:
+        apps["cadence"] = apps["fake"]
 
     def cell(app, f):
         return f(*apps[app]) if app in apps else "not measured"
@@ -231,15 +234,22 @@ def e2e_rows():
 
     for label, f in [("End of speech to inserted text, ms p50 / p95", lat), ("Inserted-text WER %", wer),
                      ("RAM MB, phys_footprint app + helpers, median / peak", ram), ("Disk MB, bundle + models", disk)]:
-        cells = [cell(a, f) for a in names]
-        v = ["not measured" if "cadence" not in apps or b not in apps else e2e_verdict(label, apps["cadence"], apps[b])
-             for b in APPS]
-        out.append((label, *cells, *v, ""))
+        if stand_in and label.startswith("Disk"):
+            cells = ["n/a (stand-in)", *(cell(a, f) for a in APPS)]
+            v = ["not measured"] * len(APPS)
+        else:
+            cells = [cell(a, f) + (" (stand-in)" if a == "cadence" and stand_in else "") for a in names]
+            v = ["not measured" if "cadence" not in apps or b not in apps else
+                 e2e_verdict(label, apps["cadence"], apps[b]) + (" (stand-in)" if stand_in else "") for b in APPS]
+        n = {a: len(apps[a][1]) for a in names if a in apps}
+        out.append((label, *cells, *v, ", ".join(f"{TITLES.get(a, 'Cadence')} n={k}" for a, k in n.items())))
     for app, (meta, rows) in apps.items():
-        if app in names:
+        if app == "fake" and stand_in:
             continue
         x = [r["eos_to_final_ms"] for r in rows if r["eos_to_final_ms"] is not None]
-        notes.append(f"- `{app}` (harness self-test target, not a product): {len(rows)} clips ({meta['sets']}), "
+        who = ("Cadence stand-in (`fake`: Python, nano-q4 on the Rust host, AX insert; not the desktop app)"
+               if app == "cadence" and stand_in else TITLES.get(app, app))
+        notes.append(f"- {who}: {len(rows)} clips ({meta['sets']}), "
                      f"end of speech to text p50 {np.median(x):.0f} ms, p95 {np.percentile(x, 95):.0f} ms; "
                      f"release to text p50 {np.median([r['release_to_final_ms'] for r in rows if r['release_to_final_ms'] is not None]):.0f} ms; "
                      f"inserted WER {wer(meta, rows)}; timeouts {sum(r['timed_out'] for r in rows)}; "
@@ -248,7 +258,7 @@ def e2e_rows():
 
 
 def main():
-    lines = ["# Step 2 results: Cadence against Handy, VoiceInk and Megaphone", ""]
+    lines = ["# Step 2 results: Cadence against VoiceInk", ""]
     table, detail, meta = [], [], {}
     if (OFF / "rows.jsonl").exists():
         meta = json.loads((OFF / "meta.json").read_text())
@@ -260,8 +270,7 @@ def main():
               ("Voice command accuracy", "not built yet", *na, "not counted")]
     heads = [TITLES[a] for a in APPS]
     lines += ["Lower is better unless stated. Offline rows compare Cadence (nano-q4, Rust host) with the best model each app "
-              "can run, on the same clips, interleaved: Parakeet v3 or Whisper large-v3-turbo for Handy and VoiceInk "
-              "(mlx-audio ports), Apple SpeechAnalyzer for Megaphone (without its Foundation Models cleanup).", "",
+              "can run, on the same clips, interleaved: Parakeet v3 or Whisper large-v3-turbo (mlx-audio ports).", "",
               "| Metric | Cadence | " + " | ".join(heads) + " | " + " | ".join(f"vs {h}" for h in heads) + " | Notes |",
               "|---|---|" + "---|" * (2 * len(heads)) + "---|"]
     lines += ["| " + " | ".join(r) + " |" for r in table]
