@@ -1,9 +1,10 @@
 //! Cadence desktop: menu-bar app with a global push-to-talk hotkey, settings and a status view.
 //! The hotkey records from the default microphone; on stop the audio is resampled to 16 kHz and transcribed by
-//! the engine host. The text is shown in the window; inserting it into the focused app is step 3.4.
+//! the engine host, then pasted into the focused app (insert.rs) and shown in the window.
 
 pub mod capture;
 pub mod engine;
+pub mod insert;
 mod hotkey;
 mod settings;
 
@@ -176,16 +177,29 @@ fn finish(app: AppHandle, rec: capture::Recording, language: Option<String>) {
         })
     });
     let core = app.state::<Shared>();
-    let mut c = core.lock().unwrap();
-    c.status.transcribing = false;
-    match result {
-        Ok(last) => {
-            eprintln!("cadence_metric {}", serde_json::to_string(&last).unwrap_or_default());
-            c.status.last = Some(last);
-        }
-        Err(e) => c.status.note = Some(format!("Transcription failed: {e:#}")),
+    let text = {
+        let mut c = core.lock().unwrap();
+        c.status.transcribing = false;
+        let text = match result {
+            Ok(last) => {
+                eprintln!("cadence_metric {}", serde_json::to_string(&last).unwrap_or_default());
+                let text = last.text.clone();
+                c.status.last = Some(last);
+                Some(text)
+            }
+            Err(e) => {
+                c.status.note = Some(format!("Transcription failed: {e:#}"));
+                None
+            }
+        };
+        publish(&app, &c.status);
+        text
+    }; // unlocked: pasting takes ~350 ms
+    if let Some(Err(e)) = text.map(|t| insert::insert(&t)) {
+        let mut c = core.lock().unwrap();
+        c.status.note = Some(format!("Couldn't paste: {e:#}"));
+        publish(&app, &c.status);
     }
-    publish(&app, &c.status);
 }
 
 fn register_hotkey(app: &AppHandle, accelerator: &str) -> Result<(), String> {

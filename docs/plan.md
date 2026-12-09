@@ -189,6 +189,8 @@ Built in this order. Each item has a test with recorded audio before it counts a
    - Linux: AT-SPI or xdotool on X11, ydotool or a portal on Wayland.
 
    Test against TextEdit, Safari, Chrome, VS Code, Slack, Terminal and Notes on macOS, then the equivalent apps per OS.
+
+   **Status (2026-12-10): clipboard paste built** (`desktop/src-tauri/src/insert.rs`, arboard + enigo): copy the transcript, press ⌘V (Ctrl+V elsewhere), restore the user's text clipboard 300 ms later unless something else changed it. AX insertion first was skipped: it fails in Electron and browser fields, and Handy and VoiceInk both paste. Tested: `examples/insert.rs` pastes into a TextEdit document via the app's code, reads it back (accents intact) and checks the clipboard was restored. Not tested: the other apps in the list above; pasting while the hotkey's Alt is still physically held (enigo posts events independent of keyboard state, so it should be ⌘V, not ⌥⌘V). Limits: a non-text clipboard (image, files) is replaced, not restored; a bundled Cadence.app needs its own Accessibility permission (dev runs inherit the terminal's).
 5. **Wake word (English).** Not in mlx-audio. Candidates:
    - openWakeWord: Apache 2.0, ONNX, small, trainable on synthetic positives. Its pretrained weights may carry a non-commercial license, which needs checking before we ship them.
    - microWakeWord: TFLite, even smaller.
