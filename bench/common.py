@@ -35,10 +35,11 @@ def load_fleurs(lang, n):
     path = CLIP_CACHE / f"{lang}.npz"
     if path.exists():
         z = np.load(path)
-        if len(z["ids"]) >= n:
-            bounds = z["offsets"]
-            return [{"id": int(z["ids"][i]), "audio": z["audio"][bounds[i]:bounds[i + 1]], "ref": str(z["refs"][i])}
-                    for i in range(n)]
+        ids = z["ids"]
+        if len(ids) >= n:
+            # Read each array once: every z[...] access re-reads it, and each clip's slice kept its own full copy.
+            audio, bounds, refs = z["audio"], z["offsets"], z["refs"]
+            return [{"id": int(ids[i]), "audio": audio[bounds[i]:bounds[i + 1]], "ref": str(refs[i])} for i in range(n)]
     clips = _stream_fleurs(lang, n)
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez(path, audio=np.concatenate([c["audio"] for c in clips]),
