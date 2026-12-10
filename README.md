@@ -84,6 +84,7 @@ flowchart LR
 
 ```
 desktop/              menu-bar app (Tauri): src-tauri/ is the Rust side, src/ the Svelte window
+apple/                Cadence for Mac: separate Swift app on Apple SpeechAnalyzer (see below)
 crates/cadence-nano/  Rust engine host: Nano model on MLX
 crates/cadence-notch/ macOS notch recording indicator
 cadence/              Python: engine contract and adapters (asr/), engine host and manager (host/), phone receiver (phone/)
@@ -121,3 +122,41 @@ cargo test -p cadence-desktop -p cadence-nano -p cadence-notch
 ```bash
 uv run pytest -m "not models"
 ```
+
+## Cadence for Mac (Swift, Apple SpeechAnalyzer)
+
+A second, separate app: the same hold-to-talk dictation, written in Swift, with Apple's built-in on-device speech recognizer (SpeechAnalyzer and SpeechTranscriber, macOS 26) instead of the Nano model. Nothing to download but Apple's own language model, and no audio or text leaves the Mac.
+
+**Install:** download `Cadence-mac-0.1.0.zip` from the [swift-v0.1.0 release](https://github.com/happypeepo/Cadence/releases/tag/swift-v0.1.0), unzip it, and drag `Cadence.app` to Applications. Needs macOS 26 on an Apple Silicon Mac.
+
+The app isn't notarized, so the first open is blocked. Open it once, then go to System Settings → Privacy & Security, scroll to "Cadence was blocked", and click **Open Anyway**. (Or in Terminal: `xattr -dr com.apple.quarantine /Applications/Cadence.app`.)
+
+On first launch it asks for the microphone. Pasting into other apps needs Accessibility: System Settings → Privacy & Security → Accessibility → turn on Cadence. Until then the transcript is left on the clipboard. If your language's speech model isn't on the Mac yet, the settings window has a Download button (a one-time download from Apple).
+
+**Use:** hold ⌥Space, talk, release. A quick tap starts it hands-free; tap again to stop. Or choose Toggle mode. While you talk, the live transcript shows under the camera notch (a pill under the menu bar on Macs without one); when you stop, the final text is pasted into the app you're in and your clipboard is put back. The menu-bar icon opens Settings: language, microphone, shortcut, mode, and the last transcript with its timings.
+
+**How it differs from the Tauri app:**
+
+| | Cadence (Tauri) | Cadence for Mac (Swift) |
+|---|---|---|
+| Speech engine | Cohere Transcribe Nano, 4-bit, on the GPU (MLX) | Apple SpeechAnalyzer, part of macOS |
+| Languages | 14 | the 9 of those 14 Apple supports (en, fr, de, it, es, pt, zh, ja, ko), plus other Apple locales |
+| Accuracy, English (offline, same clips) | FLEURS 5.7%, synthetic dictation 23% | FLEURS 7.7%, synthetic dictation 42% |
+| Live text while talking | no | yes |
+| Download | app + 350 MB model | 1 MB (0.4 MB zipped) app; Apple's language model if not already installed |
+| Platforms | macOS (Windows, Linux planned) | macOS 26, Apple Silicon |
+
+**Measured** (M4 MacBook Air, 2026-12-10; audio played into the BlackHole loopback and recorded by the app's own pipeline, no hotkey or paste; [`results/swift_app_report.md`](results/swift_app_report.md)):
+
+| What | Result |
+|---|---|
+| FLEURS English, 20 clips, word error rate as pasted (streamed while playing) | 10.4% |
+| Same clips, whole-file transcription | 9.4% |
+| 35 dictation prompts spoken by `say`, against the written form | 23.2% |
+| Release to final text, 55 utterances | median 155 ms, p90 207 ms, max 266 ms |
+| of which the quiet tail (waiting for the last word) | median 13 ms, max 96 ms |
+| Key press to first audio buffer | 118–152 ms (4 utterances in a debug run, not part of the 55 above) |
+
+These are small samples (20 FLEURS clips; the 7.7% above was 50 clips, offline) and were measured with other sessions' processes running. The Tauri app's release-to-text isn't measured yet, so the two apps' latencies can't be compared.
+
+Not verified by a test: a physical hotkey press, pasting into another app (the clipboard save and restore is unit-tested), the menu-bar icon, and the indicator on a real notch (checked as an offscreen render). The source is in [`apple/`](apple/); `apple/build.sh` makes the release zip.
