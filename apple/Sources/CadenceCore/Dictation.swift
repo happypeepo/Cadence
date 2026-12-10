@@ -10,11 +10,22 @@ public enum AppleSpeech {
 
     public static func supportedLocales() async -> [Locale] { await SpeechTranscriber.supportedLocales }
 
-    /// The supported locale closest to `locale` (e.g. "en" -> en-US), if any.
-    public static func supported(_ locale: Locale) async -> Locale? { await SpeechTranscriber.supportedLocale(equivalentTo: locale) }
+    /// The supported locale closest to `locale`, if any. supportedLocale(equivalentTo:) alone also answers for
+    /// languages Apple doesn't transcribe (ar -> ar-SA on macOS 26.5), so check it against supportedLocales.
+    public static func supported(_ locale: Locale) async -> Locale? {
+        let all = await SpeechTranscriber.supportedLocales
+        if let match = await SpeechTranscriber.supportedLocale(equivalentTo: locale),
+           all.contains(where: { $0.identifier(.bcp47) == match.identifier(.bcp47) }) { return match }
+        return all.sorted { $0.identifier < $1.identifier }.first { $0.language.languageCode == locale.language.languageCode }
+    }
 
+    /// `.installed` when the locale's model is on the Mac. AssetInventory.status alone says `.supported` for models
+    /// that are installed (shared with other apps) but not reserved by this one (macOS 26.5), so check
+    /// installedLocales first.
     public static func status(_ locale: Locale) async -> AssetInventory.Status {
-        await AssetInventory.status(forModules: [transcriber(locale)])
+        let id = locale.identifier(.bcp47)
+        if await SpeechTranscriber.installedLocales.contains(where: { $0.identifier(.bcp47) == id }) { return .installed }
+        return await AssetInventory.status(forModules: [transcriber(locale)])
     }
 
     /// Downloads Apple's model for `locale` if it isn't installed yet. `progress` is set before the download starts.
@@ -28,6 +39,48 @@ public enum AppleSpeech {
     /// The audio format the analyzer wants; nil when the locale isn't usable.
     public static func audioFormat(_ locale: Locale) async -> AVAudioFormat? {
         await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber(locale)])
+    }
+
+    /// Whole-utterance transcription of mono float32 samples (the engine host's `transcribe` op).
+    /// `format`: from `audioFormat(locale)`.
+    public static func transcribe(samples: [Float], sampleRate: Double, locale: Locale, format: AVAudioFormat) async throws -> String {
+        guard !samples.isEmpty,
+              let src = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
+              let input = AVAudioPCMBuffer(pcmFormat: src, frameCapacity: AVAudioFrameCount(samples.count)),
+              let converter = AVAudioConverter(from: src, to: format),
+              let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity:
+                  AVAudioFrameCount(Double(samples.count) * format.sampleRate / sampleRate) + 1024)
+        else { return "" }
+        input.frameLength = AVAudioFrameCount(samples.count)
+        samples.withUnsafeBufferPointer { input.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
+        var given = false
+        var error: NSError?
+        converter.convert(to: out, error: &error) { _, status in
+            if given { status.pointee = .endOfStream; return nil }
+            given = true
+            status.pointee = .haveData
+            return input
+        }
+        if let error { throw error }
+
+        let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let collected = Collected()
+        let results = Task {
+            defer { collected.end() }
+            for try await r in transcriber.results where r.isFinal { collected.add(String(r.text.characters)) }
+        }
+        let (stream, feed) = AsyncStream.makeStream(of: AnalyzerInput.self)
+        feed.yield(AnalyzerInput(buffer: out))
+        feed.finish()
+        if let last = try await analyzer.analyzeSequence(stream) {
+            try await analyzer.finalizeAndFinish(through: last)
+        } else {
+            await analyzer.cancelAndFinishNow()
+        }
+        try await collected.waitBriefly()
+        results.cancel()
+        return collected.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Whole-file transcription (for the test mode's offline comparison).
@@ -163,4 +216,23 @@ public final class Dictation: @unchecked Sendable {
 
 private func ms(_ d: Duration) -> Double {
     Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
+}
+
+/// Final results as they arrive. The results sequence ends after the analyzer finishes when there was speech, but
+/// never when there was none (macOS 26.5), so callers wait for its end only briefly.
+final class Collected: @unchecked Sendable {
+    private let lock = NSLock()
+    private var parts = ""
+    private var ended = false
+
+    func add(_ s: String) { lock.withLock { parts += s } }
+    func end() { lock.withLock { ended = true } }
+    var text: String { lock.withLock { parts } }
+
+    func waitBriefly() async throws {
+        let start = ContinuousClock.now
+        while !lock.withLock({ ended }), ContinuousClock.now - start < .milliseconds(300) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
 }
