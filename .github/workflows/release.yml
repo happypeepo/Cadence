@@ -17,8 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15 # arm64
-            formats: dmg
+          - os: macos-26 # arm64; Xcode 26 for SpeechAnalyzer (cadence-apple-host)
+            formats: app,dmg # the .app is checked by release.sh; only the dmg is uploaded
             target_dir: target
             out: target/release/packages/*.dmg
           - os: windows-latest
@@ -27,11 +27,11 @@ jobs:
             target_dir: C:/t
             out: C:/t/release/packages/*.exe
           - os: ubuntu-22.04 # older glibc, so the packages run on more distributions
-            formats: appimage,deb
+            formats: deb # plus a portable tar.gz from release.sh
             target_dir: target
             out: |
-              target/release/packages/*.AppImage
               target/release/packages/*.deb
+              target/release/packages/*.tar.gz
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TARGET_DIR: ${{ matrix.target_dir }}
@@ -49,7 +49,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libasound2-dev \
-            libx11-dev libxkbcommon-dev libfuse2
+            libx11-dev libxkbcommon-dev
       - name: Build and package
         shell: bash
         run: bash desktop/scripts/release.sh ${{ matrix.formats }}

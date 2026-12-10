@@ -127,7 +127,9 @@ enum Msg {
     StopRecording,
     Menu(String),
     Engine { id: String, swap_from: Option<String>, result: Result<String, String> },
-    /// Engine/pipeline download progress, shown as the note.
+    /// Model download progress for engine `id`.
+    Download { id: String, text: String },
+    /// Pipeline download or non-fatal note, shown as the note.
     Note(Option<String>),
     StandbyStarted(Result<StandbyHandle, String>),
     WakeTriggered,
@@ -177,6 +179,8 @@ pub struct Cadence {
     pub indicator_level: f32,
 
     manager: Arc<EngineManager>,
+    /// Counts engine starts; a start that a newer one replaced (say, mid-download) exits without swapping.
+    starts: Arc<std::sync::atomic::AtomicU64>,
     reader: Option<capture::AudioReader>,
     stop_tx: Option<Sender<()>>,
     standby: Option<StandbyHandle>,
@@ -215,6 +219,7 @@ impl Cadence {
             indicator: None,
             indicator_level: 0.0,
             manager: Arc::new(EngineManager::new(None, Duration::from_secs(120))),
+            starts: Arc::default(),
             reader: None,
             stop_tx: None,
             standby: None,
@@ -306,6 +311,7 @@ impl Cadence {
             s.engine_ready.store(false, Ordering::Relaxed);
         }
         let (id, manager, send) = (self.settings.engine.clone(), self.manager.clone(), self.send());
+        let (starts, me) = (self.starts.clone(), self.starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1);
         let is_swap = swap_from.is_some();
         std::thread::spawn(move || {
             let p = paths();
@@ -318,9 +324,13 @@ impl Cadence {
                 entry.ensure_model(&p.models, |done, total| {
                     let mb = |b: u64| b / 1_000_000;
                     if last.replace(mb(done)) != Some(mb(done)) {
-                        send(Msg::Note(Some(format!("downloading the model: {} of {} MB", mb(done), mb(total)))));
+                        let text = format!("downloading the model: {} of {} MB", mb(done), mb(total));
+                        send(Msg::Download { id: id.clone(), text });
                     }
                 })?;
+                if starts.load(std::sync::atomic::Ordering::SeqCst) != me {
+                    return anyhow::Ok(id.clone());
+                }
                 let info = if is_swap {
                     manager.swap(&entry, &p.models, &p.hosts)?
                 } else {
@@ -611,6 +621,8 @@ impl Cadence {
             }
             Msg::DevicesChanged => self.microphones = capture::devices(),
             Msg::Note(note) => self.note = note,
+            // a download for an engine the user has since switched away from keeps going but stays quiet
+            Msg::Download { id, text } => if id == self.settings.engine { self.note = Some(text); },
             Msg::StandbyStarted(res) => {
                 self.standby_starting = false;
                 self.note = None;

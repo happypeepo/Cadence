@@ -5,7 +5,14 @@
 # `source` + `files`: release builds download missing files from `source` into the app data dir on first
 # start and check each sha256. Pinned revisions only. Dev builds read models/ in the repo.
 
-# Default on Apple Silicon (milestone 7, docs/plan.md "Rust runtime for Nano q4"): the MLX host, crates/cadence-nano.
+# Default on macOS 26+ (Apple Silicon): Apple's SpeechAnalyzer through apple/'s cadence-apple-host. No download:
+# the model is part of macOS. Older Macs, Windows and Linux never list it (desktop/src/engine.rs, runs_here).
+[apple-speech]
+family = "apple"
+license = "Apple macOS speech recognition (system component)"
+runtime = "apple"
+
+# Default on Apple Silicon before macOS 26 (milestone 7, docs/plan.md "Rust runtime for Nano q4"): the MLX host, crates/cadence-nano.
 # Needs `cargo build --release -p cadence-nano`; without the binary it fails to start and says so.
 # The files are byte-identical to `bench/step1.sh`'s mlx_audio.convert output (checked by sha256, 2026-12-10).
 [nano-q4]

@@ -78,6 +78,7 @@ impl Entry {
         match self.runtime.as_str() {
             "rust" => cfg!(all(target_os = "macos", target_arch = "aarch64")),
             "gguf" => true,
+            "apple" => apple_speech_available(),
             _ => cfg!(debug_assertions),
         }
     }
@@ -87,6 +88,7 @@ impl Entry {
         let name = match self.runtime.as_str() {
             "rust" => "cadence-engine-host",
             "gguf" => "cadence-gguf-host",
+            "apple" => "cadence-apple-host",
             _ => return None,
         };
         Some(dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
@@ -222,6 +224,18 @@ fn download_verified(dir: &Path, specs: &[(String, String, &str)], mut progress:
     Ok(())
 }
 
+/// Apple's SpeechAnalyzer (the apple-speech engine) needs macOS 26 on Apple Silicon.
+pub fn apple_speech_available() -> bool {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return false;
+    }
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        Command::new("sw_vers").arg("-productVersion").output().ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok()?.trim().split('.').next()?.parse::<u32>().ok())
+            .is_some_and(|major| major >= 26)
+    })
+}
 /// Engines in `models.toml`, in file order.
 pub fn manifest(path: &Path) -> Result<Vec<Entry>> {
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
@@ -266,11 +280,18 @@ impl EngineHost {
     pub fn start(entry: &Entry, root: &Path, host_dir: &Path, ready_timeout: Duration) -> Result<Self> {
         let mut cmd = if let Some(bin) = entry.host_binary(host_dir) {
             if !bin.exists() {
-                let krate = if entry.runtime == "rust" { "cadence-nano" } else { "cadence-gguf" };
-                bail!("{} not built (cargo build --release -p {krate})", bin.display());
+                let build = match entry.runtime.as_str() {
+                    "rust" => "cargo build --release -p cadence-nano",
+                    "apple" => "swift build -c release --package-path apple --product cadence-apple-host",
+                    _ => "cargo build --release -p cadence-gguf",
+                };
+                bail!("{} not built ({build})", bin.display());
             }
             let mut c = Command::new(bin);
-            c.arg("--model").arg(entry.model_path(root)).arg("--license").arg(&entry.license);
+            if entry.runtime != "apple" { // SpeechAnalyzer brings its own model
+                c.arg("--model").arg(entry.model_path(root));
+            }
+            c.arg("--license").arg(&entry.license);
             c
         } else {
             // Dev only (docs/plan.md, "Decisions for the desktop prototype"): the repo's uv environment.
@@ -604,16 +625,16 @@ mod tests {
     #[test]
     fn reads_the_repo_manifest_in_file_order() {
         let ids: Vec<String> = manifest(&root().join("models.toml")).unwrap().into_iter().map(|e| e.id).collect();
-        assert_eq!(ids, ["nano-q4", "nano-q4-gguf", "nano-q4-python"]);
+        assert_eq!(ids, ["apple-speech", "nano-q4", "nano-q4-gguf", "nano-q4-python"]);
     }
 
     /// Needs the release host binaries and the models; skips each engine otherwise.
     #[test]
     fn rust_hosts_start_answers_info_and_transcribes_silence() {
         let root = root();
-        for id in ["nano-q4", "nano-q4-gguf"] {
+        for id in ["apple-speech", "nano-q4", "nano-q4-gguf"] {
             let entry = manifest(&root.join("models.toml")).unwrap().into_iter().find(|e| e.id == id).unwrap();
-            let bin_dir = root.join("target/release");
+            let bin_dir = if id == "apple-speech" { root.join("apple/.build/release") } else { root.join("target/release") };
             if !entry.runs_here() || !entry.host_binary(&bin_dir).unwrap().exists() || entry.files.iter().any(|(f, _)| !entry.model_path(&root).join(f).exists()) {
                 eprintln!("skipping {id}: build its host and fetch its model first");
                 continue;

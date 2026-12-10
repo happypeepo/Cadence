@@ -177,6 +177,16 @@ class CadenceApp(App):
     hotkey = "alt+space"
     models = [str(HOME / "Library" / "Application Support" / "dev.cadence.desktop" / "models")]
 
+    def start(self):
+        # A child of this process, so it inherits this terminal's microphone and Accessibility grants; an unsigned
+        # app started with `open` would need its own, given by hand in System Settings.
+        self.proc = subprocess.Popen([str(Path(self.bundle) / "Contents" / "MacOS" / self.process)],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(8)  # engine start; the model must already be downloaded
+
+    def stop(self):
+        self.proc.terminate()
+
 
 APPS = {a.name: a for a in (FakeApp, CadenceApp)}
 

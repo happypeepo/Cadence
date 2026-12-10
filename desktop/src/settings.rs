@@ -24,8 +24,14 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        // MLX on Apple Silicon; the GGUF host everywhere else (models.toml).
-        let engine = if cfg!(all(target_os = "macos", target_arch = "aarch64")) { "nano-q4" } else { "nano-q4-gguf" };
+        // Apple SpeechAnalyzer on macOS 26 (no download), else MLX on Apple Silicon, else the GGUF host (models.toml).
+        let engine = if crate::engine::apple_speech_available() {
+            "apple-speech"
+        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            "nano-q4"
+        } else {
+            "nano-q4-gguf"
+        };
         Self { engine: engine.into(), language: None, microphone: None, hotkey: "Alt+Space".into(), mode: Mode::Hold, commands: true, wake_word: false }
     }
 }
