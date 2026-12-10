@@ -14,6 +14,25 @@ Two versions:
 
 On first use, allow microphone access, and allow Cadence under System Settings → Privacy & Security → Accessibility so it can paste. Per-platform details are in each version's section below.
 
+## Compared with Handy and Wispr Flow
+
+| | Cadence | Handy | Wispr Flow |
+|---|---|---|---|
+| Where speech is transcribed | **On your Mac** | On your computer | Wispr's servers ("Transcription always occurs on the cloud") |
+| Works offline | **Yes** | Yes | No, needs an internet connection |
+| Price | **Free, no word limit** | Free | Free with a weekly word limit; Pro $15/month ($12 billed yearly) |
+| Model download for 14 languages | **350 MB** (Nano, 4-bit) | ~1.8 GB (Cohere Transcribe); Parakeet V3 is ~478 MB but covers 9 of these 14 | None: cloud |
+| Error rate, FLEURS, 14 languages (lower is better) | **6.41%** | 7.67% with Whisper large-v3-turbo; Parakeet V3 10.18% on its 9 languages (Cadence 6.67% on the same) | Not measured |
+| Engine time per 7–13 s clip, M4 MacBook Air | **114 ms** p50 | Not measured as Handy | Not measured |
+| Languages | 14 | 14 to 99+, depending on the model | 100+ |
+| Platforms | macOS, Apple Silicon | macOS, Windows, Linux | Mac, Windows, iPhone, Android |
+| Source code | On GitHub, no license yet | Open source (MIT) | Closed |
+| AI clean-up and rewriting | No | Optional, off by default; sends text to an LLM provider you choose, or Apple Intelligence on device | Yes: removes filler words and self-corrections; Command Mode rewrites selected text (paid plans) |
+| Hands-free start | Planned: wake word, voice commands | No | Hands-free mode; "Hey Flow" commands with Command Mode on |
+
+- **How the error rates were measured:** the Handy column is the open models Handy offers (Whisper large-v3-turbo, Parakeet V3), run through mlx-audio on the same 700 FLEURS clips as Cadence, not Handy's own runtime. Handy can also run Cohere Transcribe, the model family Cadence uses, so with that model the accuracy gap shrinks or closes. Wispr Flow wasn't tested.
+- **Sources for the other apps** (checked 2026-12-10): [handy.computer docs](https://handy.computer/docs/models), [Handy on GitHub](https://github.com/cjpais/Handy), [Wispr Flow pricing](https://wisprflow.ai/pricing), [Wispr Flow data controls](https://wisprflow.ai/data-controls), [Wispr Flow Command Mode](https://docs.wisprflow.ai/articles/4816967992-how-to-use-command-mode).
+
 ## Numbers
 
 All measured on an M4 MacBook Air (24 GB, fanless) on 2026-12-09 and 2026-12-10, unless marked otherwise. Error rates are word error rate (character error rate for zh, ja and ko), with 95% bootstrap confidence intervals. Lower is better.
