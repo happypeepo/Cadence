@@ -66,7 +66,7 @@ Same accuracy; the CPU engine is about 2.7× slower on this Mac. Speed on Window
 | Works offline | **Yes** | Yes | No, needs an internet connection |
 | Price | **Free, no word limit** | Free, no word limit | Free with a weekly word limit; Pro $15/month ($12 billed yearly) |
 | Model download for 14 languages | **350 MB** on Apple Silicon (Nano, 4-bit MLX); 335 MB elsewhere (4-bit `Q4_K_M` GGUF) | ~1.8 GB (Cohere Transcribe); Parakeet V3 is ~478 MB but covers 9 of these 14 | None: cloud |
-| Error rate, FLEURS, 14 languages (lower is better) | **6.41%** | 7.67% with Whisper large-v3-turbo; Parakeet V3 10.18% on its 9 languages (Cadence 6.67% on the same) | Not measured |
+| Error rate, FLEURS, 14 languages (lower is better) | **6.41%** | 7.67% with Whisper large-v3-turbo; Parakeet V3 10.18% on its 9 languages (Cadence 6.67% on the same) | Not published for 14-lang FLEURS (self-reported Canto-2: **2.1%** FLEURS English; **6.3%** on its own 14-language mix; not tested by us) |
 | Engine time per 7–13 s clip, M4 MacBook Air | **114 ms** p50 (GGUF CPU on M4: 352–359 ms p50; Windows/Linux machines not measured) | Not measured as Handy | Not measured |
 | Languages | 14 | 14 to 99+, depending on the model | 100+ |
 | Platforms | **macOS, Windows, Linux** | macOS, Windows, Linux | Mac, Windows, iPhone, Android |
@@ -74,8 +74,8 @@ Same accuracy; the CPU engine is about 2.7× slower on this Mac. Speed on Window
 | AI clean-up and rewriting | Rule-based | Optional, off by default; sends text to an LLM provider you choose, or Apple Intelligence on device | Yes: removes filler words and self-corrections; Command Mode rewrites selected text (paid plans) |
 | Hands-free start & commands | **"hey cadence"** wake word + Silero/Smart Turn endpointing + local English voice commands | No | Hands-free mode; "Hey Flow" commands with Command Mode on |
 
-- **How the error rates were measured:** the Handy column is the open models Handy offers (Whisper large-v3-turbo, Parakeet V3), run through mlx-audio on the same 700 FLEURS clips as Cadence, not Handy's own runtime. Handy can also run Cohere Transcribe, the model family Cadence uses, so with that model the accuracy gap shrinks or closes. Wispr Flow wasn't tested.
-- **Sources for the other apps** (checked 2026-12-10): [handy.computer docs](https://handy.computer/docs/models), [Handy on GitHub](https://github.com/cjpais/Handy), [Wispr Flow pricing](https://wisprflow.ai/pricing), [Wispr Flow data controls](https://wisprflow.ai/data-controls), [Wispr Flow Command Mode](https://docs.wisprflow.ai/articles/4816967992-how-to-use-command-mode).
+- **How the error rates were measured:** the Handy column is the open models Handy offers (Whisper large-v3-turbo, Parakeet V3), run through mlx-audio on the same 700 FLEURS clips as Cadence, not Handy's own runtime. Handy can also run Cohere Transcribe, the model family Cadence uses, so with that model the accuracy gap shrinks or closes. Wispr Flow wasn't tested by us; its Canto-2 report publishes **2.1%** on FLEURS English (against Cadence's **5.69%**) and **6.3%** across its own 14-language mix (internal user dictation plus Common Voice for Cantonese, Korean and Turkish, not FLEURS), plus **3.71%** on the 7-language Multilingual Open ASR Leaderboard.
+- **Sources for the other apps** (checked 2026-12-11): [handy.computer docs](https://handy.computer/docs/models), [Handy on GitHub](https://github.com/cjpais/Handy), [Wispr Flow pricing](https://wisprflow.ai/pricing), [Wispr Flow data controls](https://wisprflow.ai/data-controls), [Wispr Flow Command Mode](https://docs.wisprflow.ai/articles/4816967992-how-to-use-command-mode), [Wispr Flow Canto-2 benchmarks](https://wisprflow.ai/canto-2).
 
 ## Numbers
 
