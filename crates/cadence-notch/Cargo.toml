@@ -11,7 +11,7 @@ objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSGeometry"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "objc2-core-graphics", "objc2-core-foundation"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
-    "std", "objc2-quartz-core", "objc2-core-graphics", "objc2-core-foundation", "NSAppearance", "NSCell", "NSColor", "NSControl", "NSFont",
-    "NSGraphics", "NSPanel", "NSProgressIndicator", "NSResponder", "NSScreen", "NSText", "NSTextField", "NSView",
-    "NSWindow",
+    "std", "objc2-quartz-core", "objc2-core-graphics", "objc2-core-foundation", "NSAccessibilityProtocols", "NSAppearance",
+    "NSButton", "NSCell", "NSColor", "NSControl", "NSFont", "NSGraphics", "NSPanel", "NSProgressIndicator",
+    "NSResponder", "NSScreen", "NSText", "NSTextField", "NSView", "NSWindow",
 ] }

@@ -18,7 +18,7 @@ pub struct Settings {
     /// Tauri accelerator syntax, e.g. "Alt+Space".
     pub hotkey: String,
     pub mode: Mode,
-    /// Not built yet (step 3.5); stored so the setting survives until it is.
+    pub commands: bool,
     pub wake_word: bool,
 }
 
@@ -26,7 +26,7 @@ impl Default for Settings {
     fn default() -> Self {
         // MLX on Apple Silicon; the GGUF host everywhere else (models.toml).
         let engine = if cfg!(all(target_os = "macos", target_arch = "aarch64")) { "nano-q4" } else { "nano-q4-gguf" };
-        Self { engine: engine.into(), language: None, microphone: None, hotkey: "Alt+Space".into(), mode: Mode::Hold, wake_word: false }
+        Self { engine: engine.into(), language: None, microphone: None, hotkey: "Alt+Space".into(), mode: Mode::Hold, commands: true, wake_word: false }
     }
 }
 

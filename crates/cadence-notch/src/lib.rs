@@ -6,9 +6,9 @@
 //! Without a notch the same content is a small pill centred at the top. Errors drop down as a wider pill.
 //!
 //! Main thread only. Off macOS every call is a no-op (plan: a floating pill there, not built yet).
-//!
-//! shortcut: no stop button (needs an Objective-C target class); the panel ignores the mouse. Add it with
-//! `define_class!` when toggle mode needs a way to stop without the hotkey.
+//! When constructed via `new_with_stop(Some(..))`, clicking the right wing during `Phase::Recording` invokes the callback.
+
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
@@ -26,6 +26,9 @@ pub struct Notch;
 #[cfg(not(target_os = "macos"))]
 impl Notch {
     pub fn new() -> Option<Self> {
+        Self::new_with_stop(None)
+    }
+    pub fn new_with_stop(_on_stop: Option<Arc<dyn Fn() + Send + Sync>>) -> Option<Self> {
         Some(Notch)
     }
     pub fn show(&mut self, _phase: Phase) {}
@@ -47,15 +50,20 @@ pub fn level_from_rms(rms: f32) -> f32 {
     ((20.0 * rms.max(1e-6).log10() + 50.0) / 40.0).clamp(0.0, 1.0)
 }
 
+fn stop_active(phase: &Phase, has_stop: bool) -> bool {
+    *phase == Phase::Recording && has_stop
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{bar_heights, Phase};
+    use super::{bar_heights, stop_active, Arc, Phase};
     use objc2::rc::Retained;
-    use objc2::MainThreadMarker;
+    use objc2::runtime::{AnyObject, NSObject};
+    use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker};
     use objc2_app_kit::{
-        NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSBackingStoreType, NSColor, NSControlSize,
-        NSFont, NSPanel, NSProgressIndicator, NSProgressIndicatorStyle, NSScreen, NSScreenSaverWindowLevel,
-        NSTextAlignment, NSTextField, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
+        NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSBackingStoreType,
+        NSButton, NSColor, NSControlSize, NSFont, NSPanel, NSProgressIndicator, NSProgressIndicatorStyle, NSScreen,
+        NSScreenSaverWindowLevel, NSTextAlignment, NSTextField, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
     };
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
     use objc2_quartz_core::CACornerMask;
@@ -66,14 +74,45 @@ mod mac {
     const MESSAGE_W: f64 = 300.0;
     const MESSAGE_H: f64 = 26.0;
 
+    pub(super) struct StopTargetIvars {
+        on_stop: Option<Arc<dyn Fn() + Send + Sync>>,
+    }
+
+    define_class!(
+        // SAFETY: `NSObject` has no subclassing requirements and `CadenceNotchTarget` does not implement `Drop`.
+        #[unsafe(super(NSObject))]
+        #[ivars = StopTargetIvars]
+        pub(super) struct CadenceNotchTarget;
+
+        impl CadenceNotchTarget {
+            #[unsafe(method(stopClicked:))]
+            fn stop_clicked(&self, _sender: Option<&AnyObject>) {
+                if let Some(cb) = &self.ivars().on_stop {
+                    cb();
+                }
+            }
+        }
+    );
+
+    impl CadenceNotchTarget {
+        pub(super) fn new(on_stop: Option<Arc<dyn Fn() + Send + Sync>>) -> Retained<Self> {
+            let this = Self::alloc().set_ivars(StopTargetIvars { on_stop });
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
     pub struct Notch {
         mtm: MainThreadMarker,
         panel: Retained<NSPanel>,
         content: Retained<NSView>,
         bars: Vec<Retained<NSView>>,
         dot: Retained<NSView>,
+        stop_square: Retained<NSView>,
+        stop_button: Retained<NSButton>,
         spinner: Retained<NSProgressIndicator>,
         label: Retained<NSTextField>,
+        on_stop: Option<Arc<dyn Fn() + Send + Sync>>,
+        _stop_target: Retained<CadenceNotchTarget>,
         /// Shown level: rises at once, falls smoothly.
         level: f32,
         bar_h: f64,
@@ -96,6 +135,11 @@ mod mac {
     impl Notch {
         /// None off the main thread.
         pub fn new() -> Option<Self> {
+            Self::new_with_stop(None)
+        }
+
+        /// Like [`Self::new`], with an optional callback invoked when the right wing is clicked while recording.
+        pub fn new_with_stop(on_stop: Option<Arc<dyn Fn() + Send + Sync>>) -> Option<Self> {
             let mtm = MainThreadMarker::new()?;
             let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
                 mtm.alloc(),
@@ -129,6 +173,23 @@ mod mac {
             let white = NSColor::whiteColor();
             let bars: Vec<_> = (0..5).map(|_| layer_view(mtm, &white, 1.5)).collect();
             let dot = layer_view(mtm, &NSColor::systemRedColor(), 4.0);
+            let stop_square = layer_view(mtm, &white, 1.0);
+            stop_square.setHidden(true);
+            let stop_target = CadenceNotchTarget::new(on_stop.clone());
+            let stop_title = NSString::from_str("Stop dictation");
+            let stop_button = unsafe {
+                NSButton::buttonWithTitle_target_action(
+                    &stop_title,
+                    Some(stop_target.as_ref()),
+                    Some(sel!(stopClicked:)),
+                    mtm,
+                )
+            };
+            stop_button.setTransparent(true);
+            stop_button.setBordered(false);
+            stop_button.setRefusesFirstResponder(true);
+            stop_button.setAccessibilityLabel(Some(&stop_title));
+            stop_button.setHidden(true);
             let spinner = NSProgressIndicator::new(mtm);
             spinner.setStyle(NSProgressIndicatorStyle::Spinning);
             spinner.setControlSize(NSControlSize::Small);
@@ -136,12 +197,28 @@ mod mac {
             label.setTextColor(Some(&white));
             label.setFont(Some(&NSFont::systemFontOfSize(12.0)));
             label.setAlignment(NSTextAlignment::Center);
-            for v in bars.iter().chain([&dot]) {
+            for v in bars.iter().chain([&dot, &stop_square]) {
                 content.addSubview(v);
             }
             content.addSubview(&spinner);
             content.addSubview(&label);
-            Some(Notch { mtm, panel, content, bars, dot, spinner, label, level: 0.0, bar_h: 12.0, phase: None })
+            content.addSubview(&stop_button);
+            Some(Notch {
+                mtm,
+                panel,
+                content,
+                bars,
+                dot,
+                stop_square,
+                stop_button,
+                spinner,
+                label,
+                on_stop,
+                _stop_target: stop_target,
+                level: 0.0,
+                bar_h: 12.0,
+                phase: None,
+            })
         }
 
         pub fn show(&mut self, phase: Phase) {
@@ -177,8 +254,23 @@ mod mac {
                 b.setFrame(rect(bars_x + i as f64 * 5.0, band_y + menu_h / 2.0, 3.0, 3.0));
                 b.setHidden(is_message);
             }
-            self.dot.setFrame(rect(w - WING / 2.0 - 4.0, band_y + menu_h / 2.0 - 4.0, 8.0, 8.0));
+            let recording_stop = stop_active(&phase, self.on_stop.is_some());
+            let dot_size = if recording_stop { 14.0 } else { 8.0 };
+            if let Some(layer) = self.dot.layer() {
+                layer.setCornerRadius(dot_size / 2.0);
+            }
+            self.dot.setFrame(rect(
+                w - WING / 2.0 - dot_size / 2.0,
+                band_y + menu_h / 2.0 - dot_size / 2.0,
+                dot_size,
+                dot_size,
+            ));
             self.dot.setHidden(phase != Phase::Recording);
+            self.stop_square.setFrame(rect(w - WING / 2.0 - 3.0, band_y + menu_h / 2.0 - 3.0, 6.0, 6.0));
+            self.stop_square.setHidden(!recording_stop);
+            self.stop_button.setFrame(rect(w - WING, band_y, WING, menu_h));
+            self.stop_button.setHidden(!recording_stop);
+            self.panel.setIgnoresMouseEvents(!(phase == Phase::Recording && self.on_stop.is_some()));
             self.spinner.setFrame(rect(w - WING / 2.0 - 8.0, band_y + menu_h / 2.0 - 8.0, 16.0, 16.0));
             self.spinner.setHidden(phase != Phase::Transcribing);
             unsafe {
@@ -224,6 +316,9 @@ mod mac {
         }
 
         pub fn hide(&mut self) {
+            self.panel.setIgnoresMouseEvents(true);
+            self.stop_button.setHidden(true);
+            self.stop_square.setHidden(true);
             self.panel.orderOut(None);
             unsafe { self.spinner.stopAnimation(None) };
             self.phase = None;
@@ -249,5 +344,32 @@ mod tests {
         assert_eq!(level_from_rms(0.0), 0.0);
         assert!((level_from_rms(0.1) - 0.75).abs() < 1e-5); // -20 dBFS
         assert_eq!(level_from_rms(1.0), 1.0);
+    }
+
+    #[test]
+    fn stop_active_only_while_recording_with_callback() {
+        assert!(stop_active(&Phase::Recording, true));
+        assert!(!stop_active(&Phase::Recording, false));
+        assert!(!stop_active(&Phase::Transcribing, true));
+        assert!(!stop_active(&Phase::Message("err".into()), true));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stop_target_invokes_callback_on_click() {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_clone = calls.clone();
+        let target = mac::CadenceNotchTarget::new(Some(Arc::new(move || {
+            calls_clone.fetch_add(1, Ordering::SeqCst);
+        })));
+        let _: () = unsafe { msg_send![&*target, stopClicked: None::<&AnyObject>] };
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let noop = mac::CadenceNotchTarget::new(None);
+        let _: () = unsafe { msg_send![&*noop, stopClicked: None::<&AnyObject>] };
     }
 }

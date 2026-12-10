@@ -60,3 +60,31 @@ def test_rust_host_through_engine_manager():
         assert py.engine_id == "nano-q4-python" and py.text == rust.text
         m.swap("nano-q4")
         assert m.transcribe(c["audio"], "en", Hints(transcript_mode="verbatim")).text == rust.text
+
+
+def test_mlx_swap_returns_memory_to_baseline():
+    """Swapping nano-q4 -> nano-q4-python -> nano-q4 retires the Python host and returns RSS near baseline."""
+    import psutil
+
+    from cadence.host.manager import RUST_HOST, EngineManager
+
+    if not RUST_HOST.exists() or not (NANO_Q4 / "config.json").exists():
+        pytest.skip("build the Rust host and models/nano-q4 first")
+    audio = load_fleurs("en", 1)[0]["audio"]
+    with EngineManager(manifest=str(ROOT / "models.toml"), ready_timeout=60) as m:
+        m.start("nano-q4")
+        assert m.transcribe(audio, "en").text
+        baseline = psutil.Process(m._current.proc.pid).memory_info().rss
+
+        m.swap("nano-q4-python")
+        assert m.transcribe(audio, "en").text
+        py_pid = m._current.proc.pid
+
+        m.swap("nano-q4")
+        m.wait_retired()
+        assert not psutil.pid_exists(py_pid)
+        assert m.transcribe(audio, "en").text
+        after = psutil.Process(m._current.proc.pid).memory_info().rss
+        assert abs(after - baseline) < 50 * 1024 * 1024, (
+            f"RSS drift too high: baseline={baseline / 1e6:.1f} MB after={after / 1e6:.1f} MB"
+        )

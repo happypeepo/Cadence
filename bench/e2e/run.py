@@ -170,10 +170,10 @@ class FakeApp(App):
 
 
 class CadenceApp(App):
-    # The Tauri app in desktop/ (release build: `bash desktop/scripts/release.sh`, or CADENCE_APP=/path/Cadence.app
+    # The cpui app in desktop/ (release build: `bash desktop/scripts/release.sh`, or CADENCE_APP=/path/Cadence.app
     # for an installed one). Release builds keep downloaded models in the app data dir.
     name, process = "cadence", "cadence-desktop"
-    bundle = os.environ.get("CADENCE_APP", str(ROOT / "target" / "release" / "bundle" / "macos" / "Cadence.app"))
+    bundle = os.environ.get("CADENCE_APP", str(ROOT / "target" / "release" / "packages" / "Cadence.app"))
     hotkey = "alt+space"
     models = [str(HOME / "Library" / "Application Support" / "dev.cadence.desktop" / "models")]
 
@@ -352,12 +352,12 @@ def main():
                     print(f"{x.name:8} {clip['set']}/{clip['id']}: skipped, TextEdit lost focus", flush=True)
                     skipped += 1
                     continue
-            if skipped > 5:
-                print("TextEdit keeps losing focus; stopping so no app types into another window", flush=True)
-                break
                 rows[x.name].append(r)
                 print(f"{x.name:8} {clip['set']}/{clip['id']}: {r['eos_to_final_ms']} ms  {r['errors']}/{r['words']}  {r['hyp'][:60]!r}",
                       flush=True)
+            if skipped > 5:
+                print("TextEdit keeps losing focus; stopping so no app types into another window", flush=True)
+                break
             if k % 10 == 0:
                 load.setdefault("during", set()).update(other_load())
     finally:

@@ -1,21 +1,19 @@
 # Cadence
 
-Free, open-source dictation for everyone, on macOS, Windows and Linux. Hold a hotkey, talk, release: the words are typed into whatever app you're in. Speech recognition runs on your own computer (the GPU on Apple Silicon Macs, the CPU elsewhere), so no audio or text leaves it and it works offline.
+Free, open-source dictation for everyone, on macOS, Windows and Linux. Hold a hotkey (or say **"hey cadence"**), talk, and let go (or pause): the words are typed into whatever app you're in. Speech recognition, voice-activity detection, turn endpointing and wake-word detection all run on your own computer, so no audio or text leaves it and it works offline.
 
-**Status (2026-12-10): early.** The app records, transcribes and pastes. It has been run and measured on macOS only; the Windows and Linux builds haven't been tried on a real machine yet. Not built yet: voice-activity endpointing, the wake word and voice commands. The full plan with every decision and measurement is in [`docs/plan.md`](docs/plan.md).
+**Status (2026-12-10): macOS feature-complete prototype; Windows and Linux untested on hardware.** Push-to-talk/toggle capture, zero-downtime engine hot-swap (`EngineManager`), pause-based segmentation, clickable macOS notch stop button, cross-platform floating pill UI, continuous 16 kHz audio bus with 1 s pre-roll, Silero VAD + Smart Turn v3 endpointing, English voice commands, the `"hey cadence"` wake word, and the cross-platform 4-bit GGUF engine host are all built and tested on macOS. Not done yet: running/measuring the Windows and Linux builds on real machines (including Wayland paste), collecting real-speaker dictation recordings, live `.app` end-to-end TextEdit runs (needs interactive Accessibility grant), and resuming the paused Phone Link / Meeting Notetaker work. Full decisions and measurements are in [`docs/plan.md`](docs/plan.md).
 
 ## Install
 
-Download the build for your computer from the [Releases page](https://github.com/happypeepo/Cadence/releases) and open it. Cadence lives in the menu bar (macOS) or the system tray (Windows, Linux). Hold **Alt+Space**, talk, and let go; the text appears in the app you're typing in. The first launch downloads the speech model.
+Download the build for your computer from the [Releases page](https://github.com/happypeepo/Cadence/releases) and open it (or build locally on Apple Silicon with `bash desktop/scripts/release.sh app`). Cadence lives in the menu bar (macOS) or the system tray (Windows, Linux). Hold **Alt+Space**, talk, and let go; the text appears in the app you're typing in. You can also turn on **wake word** in Settings to dictate hands-free with **"hey cadence"**. The first launch downloads the speech model (and ONNX voice-pipeline models when wake word is enabled).
 
 | Platform | Speech model | Runs on |
 |---|---|---|
 | macOS, Apple Silicon | Cohere Transcribe Nano, 4-bit (350 MB) | the GPU, through MLX |
-| Windows (x64), Linux (x64) | the same model, 8-bit GGUF (528 MB) | the CPU, through transcribe.cpp |
+| Windows (x64), Linux (x64) | the same model, 4-bit `Q4_K_M` GGUF (319 MB) | the CPU, through transcribe.cpp |
 
-All 14 languages work on every platform. The cross-platform builds aren't on the Releases page yet; today it has **Cadence for Mac (Swift)**, a separate native Mac app that uses Apple's built-in speech recognition (SpeechAnalyzer), so it needs no model download.
-
-On first use:
+All 14 languages work on every platform. On first use:
 - **macOS:** allow microphone access, and allow Cadence under System Settings → Privacy & Security → Accessibility so it can paste.
 - **Windows:** allow microphone access under Settings → Privacy & security → Microphone.
 - **Linux:** pasting presses Ctrl+V for you; it hasn't been tested on Wayland yet.
@@ -27,25 +25,25 @@ On first use:
 | Where speech is transcribed | **On your computer** | On your computer | Wispr's servers ("Transcription always occurs on the cloud") |
 | Works offline | **Yes** | Yes | No, needs an internet connection |
 | Price | **Free, no word limit** | Free, no word limit | Free with a weekly word limit; Pro $15/month ($12 billed yearly) |
-| Model download for 14 languages | **350 MB** on Apple Silicon (Nano, 4-bit); 528 MB elsewhere (8-bit) | ~1.8 GB (Cohere Transcribe); Parakeet V3 is ~478 MB but covers 9 of these 14 | None: cloud |
+| Model download for 14 languages | **350 MB** on Apple Silicon (Nano, 4-bit); **319 MB** elsewhere (`Q4_K_M` GGUF) | ~1.8 GB (Cohere Transcribe); Parakeet V3 is ~478 MB but covers 9 of these 14 | None: cloud |
 | Error rate, FLEURS, 14 languages (lower is better) | **6.41%** | 7.67% with Whisper large-v3-turbo; Parakeet V3 10.18% on its 9 languages (Cadence 6.67% on the same) | Not measured |
-| Engine time per 7–13 s clip, M4 MacBook Air | **114 ms** p50 (Windows and Linux not measured) | Not measured as Handy | Not measured |
+| Engine time per 7–13 s clip, M4 MacBook Air | **114 ms** p50 (GGUF CPU on M4: 352 ms p50; Windows/Linux not measured) | Not measured as Handy | Not measured |
 | Languages | 14 | 14 to 99+, depending on the model | 100+ |
 | Platforms | **macOS, Windows, Linux** | macOS, Windows, Linux | Mac, Windows, iPhone, Android |
 | Source code | **Open source (MIT)** | Open source (MIT) | Closed |
 | AI clean-up and rewriting | Rule-based | Optional, off by default; sends text to an LLM provider you choose, or Apple Intelligence on device | Yes: removes filler words and self-corrections; Command Mode rewrites selected text (paid plans) |
-| Hands-free start | Planned: wake word, voice commands | No | Hands-free mode; "Hey Flow" commands with Command Mode on |
+| Hands-free start & commands | **"hey cadence"** wake word + Silero/Smart Turn endpointing + local English voice commands | No | Hands-free mode; "Hey Flow" commands with Command Mode on |
 
 - **How the error rates were measured:** the Handy column is the open models Handy offers (Whisper large-v3-turbo, Parakeet V3), run through mlx-audio on the same 700 FLEURS clips as Cadence, not Handy's own runtime. Handy can also run Cohere Transcribe, the model family Cadence uses, so with that model the accuracy gap shrinks or closes. Wispr Flow wasn't tested.
 - **Sources for the other apps** (checked 2026-12-10): [handy.computer docs](https://handy.computer/docs/models), [Handy on GitHub](https://github.com/cjpais/Handy), [Wispr Flow pricing](https://wisprflow.ai/pricing), [Wispr Flow data controls](https://wisprflow.ai/data-controls), [Wispr Flow Command Mode](https://docs.wisprflow.ai/articles/4816967992-how-to-use-command-mode).
 
 ## Numbers
 
-All measured on an M4 MacBook Air (24 GB, fanless) on 2026-12-09 and 2026-12-10, unless marked otherwise. Nothing has been measured on Windows or Linux yet. Error rates are word error rate (character error rate for zh, ja and ko), with 95% bootstrap confidence intervals. Lower is better.
+All measured on an M4 MacBook Air (24 GB, fanless) on 2026-12-09 and 2026-12-10, unless marked otherwise. Nothing has been measured on real Windows or Linux machines yet. Error rates are word error rate (character error rate for zh, ja and ko), with 95% bootstrap confidence intervals. Lower is better.
 
 ### Quality
 
-Cadence uses one model, Cohere Transcribe Nano at 4-bit (`nano-q4`), for 14 languages. The other open models were run on the same clips through mlx-audio.
+Cadence uses one model, Cohere Transcribe Nano at 4-bit (`nano-q4` MLX on Apple Silicon; `nano-q4-gguf` `Q4_K_M` via transcribe.cpp elsewhere), for 14 languages. The other open models were run on the same clips through mlx-audio.
 
 | Test set | Cadence | Whisper large-v3-turbo | Parakeet v3 |
 |---|---|---|---|
@@ -53,21 +51,27 @@ Cadence uses one model, Cohere Transcribe Nano at 4-bit (`nano-q4`), for 14 lang
 | FLEURS, Parakeet's 9 languages, 450 clips | **6.67%** [5.72, 7.71] | 7.49% [6.53, 8.53] | 10.18% [9.21, 11.15] |
 | Dictation-style clips, synthetic voices, 70 clips | **22.6%** [16.9, 28.9] | 28.6% [21.4, 36.4] | 28.8% [22.5, 36.0] |
 
+- **GGUF CPU parity (`nano-q4-gguf` vs `nano-q4` MLX):** on 40 FLEURS clips (`en`, `de`, `es`, `ja`), GGUF CPU achieved **5.34%** mean error rate vs **5.42%** for MLX (`72.5%` identical transcripts).
+- **Voice commands (`bench/commands.py`):** **95.0%** overall accuracy on 80 synthetic clips (`nano-q4` clean mode) — **6/10 (60%)** command recall and **0/70 (0%)** false positives on non-command dictation.
+- **Wake word (`"hey cadence"`, `threshold=0.85, patience=2`):** **15.0% clean / 16.7% noisy** miss rate on held-out synthetic voices (`eponine`, `azelma`), **3/120** confusable false positives, and **1.74 false accepts/hour** (2 total, 0 on English and 12 other languages, 2 on Portuguese) across 1.15 hours of strictly held-out FLEURS across all 14 languages.
+- **Turn endpointing (`examples/endpoint_bench`):** **80/80** utterance ends detected on synthetic clips; **88.6%** (62/70) false cutoffs on artificial 400/800 ms mid-sentence pauses (Smart Turn v3 is trained on conversational turns rather than dictation pauses).
 - **Apple's on-device engine** (SpeechAnalyzer), English only: FLEURS 7.7% vs Cadence 5.7%, synthetic dictation 42% vs 23%. It covers 9 of the 14 languages.
 - **Where Cadence loses:** on clean (no-noise) synthetic dictation, 17.9% vs Parakeet's 15.8%. It wins overall on the noisy clips.
-- **Real speakers aren't measured yet.** The dictation clips are text-to-speech, which flatters every model.
+- **Real speakers aren't measured yet.** The dictation and wake-word clips are text-to-speech, which flatters every model.
 - **Per-language tables:** [`results/step2_report.md`](results/step2_report.md) and [`docs/step1_analysis.md`](docs/step1_analysis.md).
 
 ### Latency
 
 | What | p50 | Notes |
 |---|---|---|
-| Engine, 7–13 s clip, back to back | 114 ms (Rust host, 140 clips) | p95 164 ms in step 1 (Python host, same model) |
+| Engine, 7–13 s clip, back to back (MLX GPU) | 114 ms (Rust host, 140 clips) | p95 164 ms in step 1 (Python host, same model) |
+| Engine, CPU GGUF (`Q4_K_M`, M4 CPU, 40 clips) | 352 ms | p95 633 ms; vs MLX 129 ms / 194 ms on the same 40 clips |
 | Engine, first utterance after 8 s idle | 234 ms (p90 336 ms) | the GPU clocks down when idle; both hosts are ~2× slower |
-| Wait after release, long dictation (6 s+) | 25–50 ms (vs 98–141 ms) | audio is transcribed at pauses while you talk; costs +0.3 to +0.9 error points |
+| Wait after release, long dictation (6 s+) | 25–50 ms (vs 98–141 ms) | audio is segmented at 500 ms pauses and transcribed while you talk |
+| Hands-free turn endpointing (VAD + Smart Turn v3) | 338 ms past end of speech | p95 566 ms across 80 synthetic clips |
 | Resampling to 16 kHz | 3–6 ms per 5 s | release build |
 | Keep recording after release | 0 ms if you've stopped talking, ≤400 ms if not | stops cutting off the last word |
-| Hotkey release to text in your app | **not measured yet** | the first real tries overlapped a benchmark on the GPU |
+| Live `Cadence.app` hotkey-to-paste (E2E) | **not measured yet** | bundle built (`241 MB`); live run needs interactive Accessibility permission (`571 ms` p50 on Python stand-in) |
 
 - **Whisper large-v3-turbo:** 1744 ms engine time on the same FLEURS clips, against Cadence's 253 ms. Parakeet v3 is a tie at 267 ms. These three were measured while builds were running, so treat them as a ratio, not absolute times.
 
@@ -75,58 +79,66 @@ Cadence uses one model, Cohere Transcribe Nano at 4-bit (`nano-q4`), for 14 lang
 
 | What | Size |
 |---|---|
-| Model on disk (`nano-q4`) | 350 MB, all 14 languages |
-| Engine host binary (Rust) | 20 MB |
-| Model resident memory | 397 MB, peak GPU memory 506 MB (Python host, step 1; the Rust host isn't measured separately) |
-| Desktop app binary (release, macOS) | 7.2 MB |
-| Desktop app memory at idle | 20 MB footprint, one process, plus the engine host. The earlier Tauri + Svelte build used 81 MB across four processes (app and WebKit) |
-| App bundle | not measured: there's no packaged build yet |
+| ASR model on disk (`nano-q4` MLX / `nano-q4-gguf` `Q4_K_M`) | 350 MB / 319 MB, all 14 languages |
+| ONNX voice pipeline (`models/pipeline/`) | 13 MB total (Silero VAD 2.1 MB, Smart Turn v3.2 8.3 MB, openWakeWord mel/emb 2.3 MB, `hey_cadence` 393 KB) |
+| Engine host binaries (`cadence-engine-host` / `cadence-gguf-host`) | 20 MB / 9.8 MB |
+| Engine host resident memory | 348–358 MB (MLX Rust), 391–403 MB (GGUF CPU), 465–481 MB (Python); MLX swap returns RSS within baseline |
+| Desktop app binary (release, macOS, incl. static ONNX Runtime) | 37 MB |
+| Packaged `Cadence.app` bundle (macOS) | 241 MB (`cadence-desktop` + both hosts + `174 MB` `mlx.metallib` + `models.toml`) |
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    hotkey[Global hotkey<br/>hold or toggle] --> capture
-    mic[Microphone] --> capture[Capture<br/>cpal, mono]
-    capture -->|on release, after a quiet tail| resample[Resample to 16 kHz<br/>rubato]
-    capture -. mic level .-> notch[Notch indicator<br/>macOS]
-    resample -->|float32 audio over a local socket| host
+    mic[Microphone] --> bus[AudioBus<br/>cpal, 16 kHz, 1 s pre-roll]
+    hotkey[Global hotkey<br/>hold or toggle] --> bus
+    bus -->|standby| ww[Wake word<br/>openWakeWord + hey_cadence.onnx]
+    ww -->|triggered| vad[Silero VAD + Smart Turn v3<br/>ONNX Runtime]
+    bus -->|active speech| seg[Segmenter<br/>6 s / 500 ms pauses]
+    vad -->|end of turn| seg
+    bus -. mic level .-> ui_ind[Notch / floating pill]
+    seg -->|16 kHz f32 over socket / TCP| mgr[EngineManager<br/>health-check & hot-swap]
     subgraph host[Engine host process]
         frontend[Mel frontend] --> encoder[Conformer encoder] --> decoder[Decoder]
     end
-    host -->|transcript JSON| insert[Paste into focused app<br/>clipboard + ⌘V or Ctrl+V, clipboard restored]
-    host --> window[Window, cpui<br/>last text, timings, settings]
+    mgr <--> host
+    mgr -->|transcript JSON| cmd{Voice command?}
+    cmd -->|yes| action[Keystroke / setting action]
+    cmd -->|no| insert[Paste into focused app<br/>clipboard + ⌘V or Ctrl+V, restored]
+    mgr --> window[Window, cpui<br/>last text, timings, settings]
 ```
 
-- **Two processes.** The app (Rust, [cpui](https://github.com/DEEIX-AI/cpui), the same code on every platform) owns the hotkey, the mic, pasting and the UI. Speech recognition runs in a separate engine host. A crash or model swap there never takes the app down, and the host exits by itself if the app dies.
-- **Engines are plug-ins.** Every engine is an entry in [`models.toml`](models.toml) behind one socket protocol: a 4-byte length, a JSON header, then raw audio. Changing the default model means editing the manifest, not code.
+- **Two processes.** The app (Rust, [cpui](https://github.com/DEEIX-AI/cpui), the same code on every platform) owns the hotkey, the continuous audio bus, Silero VAD, Smart Turn v3, the wake word, pause segmentation, command parsing, pasting and the UI. Speech recognition runs in a separate engine host supervised by `EngineManager` (with startup health checks, zero-downtime hot-swapping, and automatic crash restart).
+- **Engines are plug-ins.** Every engine is an entry in [`models.toml`](models.toml) behind one socket protocol: a 4-byte length, a JSON header, then raw audio (Unix socket on macOS/Linux, loopback TCP on Windows). Missing models and pipeline ONNX files download automatically with SHA-256 verification.
 - **Engine hosts:**
   - **Rust, MLX** (`crates/cadence-nano`, the default on Apple Silicon): a port of the mlx-audio Nano model onto MLX through `mlx-rs`, so the app needs no Python.
-  - **Rust, GGUF** (`crates/cadence-gguf`, the default on Windows and Linux; not merged into `main` yet): the same model on transcribe.cpp, the runtime Handy uses. On Windows it talks over loopback TCP.
-  - **Python** (`cadence/host`, mlx-audio): kept as the reference. Both give the same text on 96.4% of 140 test clips, with the same error rate (6.37% vs 6.29%).
-- **Planned and not built yet:** the recording indicator on Windows and Linux (a floating pill; the notch indicator is macOS only), Silero VAD with Smart Turn v3 for hands-free endpointing, the wake word, voice commands, and transcribing at pauses inside the desktop app (it's built and measured for the phone link).
+  - **Rust, GGUF** (`crates/cadence-gguf`, the default on Windows and Linux): the same model (`Q4_K_M`) on transcribe.cpp.
+  - **Python** (`cadence/host`, mlx-audio): kept as the parity reference.
 
 ## Stack
 
 | Part | Built with |
 |---|---|
 | Desktop app | Rust; UI in cpui (native, drawn on the CPU, no web view; macOS, Windows, Linux), tray-icon, global-hotkey |
-| Audio | cpal (capture), rubato (resampling) |
-| Pasting | arboard (clipboard), enigo (keystrokes) |
-| Notch indicator (macOS) | objc2 `NSPanel` (`crates/cadence-notch`) |
-| Speech recognition | Cohere Transcribe Nano: 4-bit on MLX (Apple GPU, via mlx-rs); 8-bit GGUF on transcribe.cpp (CPU, Windows and Linux) |
+| Audio | cpal (dedicated capture thread + `AudioBus` hot-plug), rubato (streaming 16 kHz FFT resampling) |
+| VAD, Turn & Wake Word | ONNX Runtime (`ort`, statically linked): Silero VAD v6.3, Smart Turn v3.2 (`rustfft` Whisper mel), openWakeWord + `hey_cadence.onnx` |
+| Pasting & Commands | arboard (clipboard), enigo (keystrokes & deterministic English command grammar) |
+| Recording indicator | macOS: objc2 `NSPanel` with clickable stop button (`crates/cadence-notch`); Windows/Linux: cpui floating pill |
+| Speech recognition | Cohere Transcribe Nano: 4-bit on MLX (Apple GPU, via mlx-rs); 4-bit `Q4_K_M` GGUF on transcribe.cpp (CPU, Windows and Linux) |
+| Packaging | `cargo-packager` (`desktop/scripts/release.sh`, `.github/workflows/release.yml`) |
 | Reference host and benchmarks | Python 3 with uv, mlx-audio |
 | Phone app (future work) | Flutter, Android tested |
 
 ## Repo layout
 
 ```
-desktop/              the app (all platforms): src/lib.rs runs it, src/view.rs draws the terminal-style window
+desktop/              the app (all platforms): lib.rs, view.rs, capture.rs, engine.rs, segment.rs, vad.rs, wakeword.rs, commands.rs, insert.rs
 crates/cadence-nano/  Rust engine host: Nano model on MLX (Apple Silicon)
-crates/cadence-notch/ macOS notch recording indicator
+crates/cadence-gguf/  Rust engine host: Nano Q4_K_M GGUF on transcribe.cpp (Windows, Linux, macOS CPU)
+crates/cadence-notch/ macOS notch recording indicator with clickable stop button
 cadence/              Python: engine contract and adapters (asr/), engine host and manager (host/), phone receiver (phone/)
-bench/                benchmarks: step 1 models, step 2 scorecard, end-to-end driver, Rust/Python parity
-models.toml           engine manifest
+bench/                benchmarks: step 1/2 scorecards, E2E driver, Rust/Python/GGUF parity, command eval, wake-word trainer
+models.toml           engine manifest (pinned Hub revisions + SHA-256)
 phone/                Flutter phone app (future work)
 docs/                 plan, step 1 analysis, phone protocol
 tests/                Python tests

@@ -117,12 +117,12 @@ phone (future work) ─┘          │
 | Platform | Backend | Status |
 |---|---|---|
 | macOS (Apple Silicon) | MLX, in the Rust engine host (`crates/cadence-nano`); the Python host stays as the parity reference | default since 2026-12-10 |
-| Windows, Linux | GGUF on transcribe.cpp (CPU), in a Rust engine host (`crates/cadence-gguf`, Nano at Q8_0) | built on branch `claude/tauri-release-bddf2c`, not merged; not run on Windows or Linux yet |
+| Windows, Linux | GGUF on transcribe.cpp (CPU), in a Rust engine host (`crates/cadence-gguf`, Nano at `Q4_K_M`, 319 MB) | merged to `main` (2026-12-10); measured on M4 CPU (5.34% err, 351.5 ms p50); not run on Windows or Linux hardware yet |
 
 Each model's availability per backend becomes a column in the benchmark. Nano, Qwen3-ASR and Phonon have not been checked for ONNX or GGUF exports. Phonon's packed format may be MLX-only. The router engine is how a platform mixes backends, for example an ONNX English model with an MLX multilingual one.
 
 **Footprint.** Where the size goes:
-- **App shell:** a few MB in Rust and cpui (release binary 7.2 MB on macOS). It's not where the size goes.
+- **App shell:** 37 MB release binary on macOS (includes cpui, audio, hotkeys, and statically linked ONNX Runtime); `Cadence.app` bundle is 241 MB (`cadence-desktop`, both engine hosts, `174 MB` `mlx.metallib`, `models.toml`).
 - **Model weights.** Measured: 350 MB for Nano q4, 334 MB for Phonon, about 1–1.5 GB for Qwen.
 - **The ASR runtime.** Measured: importing Python, MLX and mlx-audio adds 87 MB of RSS before any model loads. Its size on disk is not measured; step 2 measures it.
 
@@ -173,15 +173,15 @@ Per language, Cadence is clearly ahead on el, vi and ar, and inside the CIs else
 
 End to end, harness check only (`--apps fake`: a Python stand-in that records from BlackHole and inserts with nano-q4 through AX; not the Cadence app): 40 clips, end of speech to inserted text p50 ~570 ms, release to text p50 ~440 ms, 0 timeouts. Inserted WER on the same clips matches offline (FLEURS en 7.3% vs 7.8%), so capture and insertion lose nothing measurable. The first run, before the pid pinning, lost TextEdit focus on 3 of 20 FLEURS clips and read another window's field.
 
-Not measured: the Cadence app (`desktop/` has no release bundle yet), real recordings, wake word and commands (n/a, Cadence only).
+**Update (2026-12-10):** `Cadence.app` bundle built (`241 MB`); live `.app` E2E still needs interactive Accessibility approval on macOS. Added GGUF CPU parity (`results/gguf_cpu/summary.json`), `bench/commands.py`, `bench/train_wakeword.py`, and `desktop/examples/endpoint_bench.rs`. Still not measured: real-speaker recordings (`data/dictation/real/`), live `.app` E2E, and Windows/Linux hardware runs.
 
 ## Step 3: dictation pipeline
 
 Built in this order. Each item has a test with recorded audio before it counts as done.
 
-1. **Engine host.** The Python side is done: socket protocol, registry, hot swap and health check (`cadence/host`, `cadence/asr`), tested with fake engines.
-   - Remaining: a test against a real MLX model checking that memory returns to baseline after a swap.
-   - Port `EngineManager` to Rust as the core's engine manager, keeping the same protocol and behaviour. Its tests reuse the Python fake engines (`tests/fakes_host.py`) as real host processes.
+1. **Engine host.**
+   - **Done (2026-12-10):** Python `EngineManager` + real-MLX memory-return swap test (`test_mlx_swap_returns_memory_to_baseline` passes in `tests/test_models_smoke.py`).
+   - **Done (2026-12-10):** `EngineManager` ported to Rust (`desktop/src/engine.rs`): unique temp dirs, `HealthCheck`, `EngineError::Died`, zero-downtime hot-swap with in-flight `Condvar` drain, automatic crash restart, and 4 integration tests against `tests/fakes_host.py`. Also merged `crates/cadence-gguf` (`nano-q4-gguf`) and SHA-256-verified model/pipeline downloaders.
 1b. **Desktop skeleton.** A desktop app with tray and menu-bar icon, global hotkey, settings (engine, language, wake word on or off) and a status view. It builds on macOS first, with CI builds for Windows and Linux from the start so nothing macOS-only creeps into the core.
 
    **Update (2026-12-10): the UI moved from Tauri + Svelte to [cpui](https://github.com/DEEIX-AI/cpui)**, a native Rust UI drawn on the CPU; the tray and global hotkey come from the `tray-icon` and `global-hotkey` crates. The window is terminal-styled: an ASCII wordmark, a status line and prompt, the last dictation with copy, and `key value` settings rows (shortcut recorder, hold/toggle, mic, language, engine). Measured: release binary 7.2 MB, 20 MB footprint at idle in one process (Tauri: 81 MB in four). Tested: 9 Rust tests; `examples/hotkey_e2e.rs` holds Alt+Space while `say` speaks into BlackHole and reads the text back from TextEdit, 4 of 5 runs pasted the transcript (the miss transcribed but TextEdit read back empty; not reproduced in 3 later runs); the window seen in dark mode by screenshot. Fixed on the way: enigo must press ⌘V on the main thread (it read the keyboard layout from a worker and crashed). Not checked: light mode by eye, the tray menu clicked, Windows and Linux.
@@ -192,17 +192,13 @@ Built in this order. Each item has a test with recorded audio before it counts a
    - States: starting (mic opening), recording (waveform), transcribing (spinner), and a brief result or error message. It shows on the screen with the focused window.
    - This is a native `NSPanel` created from the Rust side (objc2), since a cross-platform app window can't sit in the notch area; the waveform level comes from the capture ring buffer (item 2). On Windows and Linux it falls back to a small floating pill near the cursor or the top of the screen.
 
-   **Status (2026-12-10): built, compiled, not yet seen on screen.** `crates/cadence-notch` (objc2 `NSPanel`, no new dependencies: the same objc2 versions the desktop app already locks). The desktop app shows it on the hotkey: recording (five mic-level bars fed every 50 ms from the capture buffer, red dot), transcribing (spinner), hidden once the text is ready; mic, transcription and paste errors show as a 2.5 s message below the notch. Without a notch it is a pill centred at the top. Not done: the stop button (the panel ignores the mouse), the Windows/Linux pill (no-op there), live text while dictating (needs streaming transcription), and a check on a real notched screen and an external monitor.
+   **Status (2026-12-10): clickable macOS stop button + cross-platform floating pill built.** `crates/cadence-notch` adds a `CadenceNotchTarget` (`objc2::define_class!`) and transparent `NSButton` over the right wing during `Phase::Recording`, invoking `Msg::StopRecording` (tested in `stop_target_invokes_callback_on_click`). Windows and Linux open a frameless always-on-top `cpui` pill (`PILL_WINDOW`, `view::draw_pill`) showing live bars and a stop button. Still not checked by eye on Windows/Linux or on a physical notched + external monitor pair.
 2. **Capture and audio bus.** cpal capture in the Rust core, resampled to 16 kHz once, and a ring buffer that keeps 1 s before speech starts so the first syllable isn't clipped.
 
-   **Status (2026-12-10): capture built in the desktop app** (`desktop/src/capture.rs`). The hotkey opens the selected mic (settings; default = system default) through cpal, downmixes to mono, and on stop resamples to 16 kHz (rubato FFT; 3–6 ms per 5 s in release builds) and transcribes with the engine host; the window shows the text and timings. Tested: resampler unit test (48 kHz tone → 16 kHz, max error < 0.01); `examples/mic.rs` loops macOS `say` through BlackHole and through the built-in speakers into the built-in mic, both transcribed correctly; five real utterances through the app's hotkey, all transcribed (log lines `cadence_metric`). Latency not measured cleanly: the step 2 offline benchmark was using the GPU at the same time (engine 185–990 ms on 3–5 s clips). Not done: the 1 s pre-roll ring buffer (the stream opens on press, so the first ~50 ms can be lost) and device hot-plug handling.
+   **Status (2026-12-10): dedicated capture thread + `AudioBus` 1 s pre-roll built (`desktop/src/capture.rs`).** Removed `unsafe impl Send for Recording`; `cpal::Stream` lives on its own thread. Added incremental `StreamResampler` + `QuietTracker` (avoiding $O(N)$ callback lock scans) and continuous `AudioBus` (1 s `RingBuffer` pre-roll + automatic device hot-plug recovery) used when wake-word standby is enabled; PTT mode keeps the mic closed when idle so macOS's mic indicator stays off.
+3. **VAD and endpointing.** Silero VAD (v6.3 ONNX) gates speech; Smart Turn v3.2 (ONNX, 8 s `whisper_mel_80` window via `rustfft`) decides whether a 300 ms silence ends the turn or keeps listening up to a 2000 ms hard timeout (`desktop/src/vad.rs` via `ort`).
 
-   **Quiet tail (2026-12-10).** People release the hotkey before the last word ends (a real utterance came out as "…first test of Caden."). After release the app keeps recording until the last 100 ms are quiet (below 0.15 × the p90 20 ms frame level, the segmenter's rule), at most 400 ms; releasing in silence costs nothing. Measured with `examples/tail.rs` (BlackHole loopback, "This is the first test of Cadence", one run each): released 400 ms early, no tail → "…test or case.", tail 335 ms → "…test or cadence."; released ~150 ms early, no tail → "…first test or" (last word lost), tail 413 ms → "…test or cadence."; released 250 ms early, both correct (tail 252 ms). The wait adds to stop-to-text latency only when the user is still speaking; the app logs it as `tail_ms`.
-3. **VAD and endpointing.** Silero VAD (ONNX, in the Rust core) gates speech. When it reports silence, Smart Turn v3 (ONNX, 8 s window) decides whether the speaker has finished or paused mid-sentence:
-   - finished: end the utterance after a short wait (start around 300 ms);
-   - not finished: keep listening until a hard timeout (start around 2 s).
-
-   `mlx_audio.realtime_vad.TurnDetector` is the reference state machine to port. Tune on the dictation clips with pauses inserted. Metrics: cut-off rate (utterance ended early) and added latency. Both numbers are starting points to tune, not measured.
+   **Measured (2026-12-10, `examples/endpoint_bench` on 80 synthetic clips):** `80/80` utterance ends detected (`p50 338 ms`, `p95 566 ms` past `eos_s`), with `62/70` (`88.6%`) false cutoffs on artificial 400/800 ms mid-sentence pauses — confirming the risk that Smart Turn v3 (trained on conversational turns) often treats mid-sentence prosodic breaks as turn endings. Needs dictation-specific fine-tuning or a longer pause before Smart Turn if hands-free mid-sentence pauses cut off too early in real speech.
 
 3b. **Transcribe at pauses while the user talks.** Built for the phone receiver; measured 2026-12-10 (`bench/segmented.py`, Rust host, 20 FLEURS clips per language, back to back).** The encoder attends over the whole clip, so it can't be run incrementally without changing its output. Instead, `cadence/phone/segment.py` cuts the audio at pauses as it streams in; each finished segment is transcribed during speech, and at release only the last one is left.
 
@@ -214,7 +210,7 @@ Built in this order. Each item has a test with recorded audio before it counts a
 
 **Decided (2026-12-10): 6 s / 500 ms.** The receiver transcribes each segment during speech, sends the text so far to the phone as `partial` messages (shown in grey), and at release transcribes only the tail (`--whole` turns this off). Measured through the receiver (`bench/phone_link.py --ports 8765,8766`): 20 FLEURS en clips streamed in real time, alternating between a segmenting receiver and a `--whole` one, both on the Rust host: release-to-text p50 132 vs 191 ms, p90 238 vs 252 ms; 1.8 segments per clip; error 7.76 vs 7.53. The p90 barely moves because clips under ~7 s never reach a cut and still pay the full post-idle cost. Not measured: the Wi-Fi hop on the phone (still PIN-locked).
 
-   Reuse this in the desktop pipeline: `cadence/phone/segment.py` and the receiver's segment loop move into the Rust core with capture.
+   **Status (2026-12-10): ported to desktop (`desktop/src/segment.rs`).** Desktop push-to-talk and hands-free VAD sessions incrementally transcribe 6 s / 500 ms pause segments while speaking and join with `join_segments` (handling CJK no-space joining).
 
 4. **Text insertion.** Per OS, behind one Rust trait:
    - macOS: the AX API into the focused element first, then clipboard save, ⌘V and restore.
@@ -224,17 +220,9 @@ Built in this order. Each item has a test with recorded audio before it counts a
    Test against TextEdit, Safari, Chrome, VS Code, Slack, Terminal and Notes on macOS, then the equivalent apps per OS.
 
    **Status (2026-12-10): clipboard paste built** (`desktop/src/insert.rs`, arboard + enigo): copy the transcript, press ⌘V (Ctrl+V elsewhere), restore the user's text clipboard 300 ms later unless something else changed it. AX insertion first was skipped: it fails in Electron and browser fields, and Handy and VoiceInk both paste. Tested: `examples/insert.rs` pastes into a TextEdit document via the app's code, reads it back (accents intact) and checks the clipboard was restored. Not tested: the other apps in the list above; pasting while the hotkey's Alt is still physically held (enigo posts events independent of keyboard state, so it should be ⌘V, not ⌥⌘V). Limits: a non-text clipboard (image, files) is replaced, not restored; a bundled Cadence.app needs its own Accessibility permission (dev runs inherit the terminal's).
-5. **Wake word (English).** Not in mlx-audio. Candidates:
-   - openWakeWord: Apache 2.0, ONNX, small, trainable on synthetic positives. Its pretrained weights may carry a non-commercial license, which needs checking before we ship them.
-   - microWakeWord: TFLite, even smaller.
-
-   Both are cheap to run all the time; the ~100–200 ms figure for them is not measured. Train "hey cadence", or a phrase you pick, on synthetic positives generated with mlx-audio TTS across voices, speeds and noise, then test on real recordings. **Open question:** the wake phrase.
-6. **Voice commands (English).** A deterministic grammar over the transcript first, with no LLM:
-   - editing: "new line", "new paragraph", "delete that", "undo", "select last sentence", "capitalize that";
-   - control: "stop listening", "send", "switch to French".
-
-   Commands are recognized only as the whole utterance, or after a short prefix, so dictating the word "delete" mid-sentence never triggers one. When the engine supports hotwords, command words are passed as hints. Add an LLM-based intent layer only if command accuracy on the test set calls for it.
-7. **Close the gaps.** Rerun the step 2 harness. For each metric Cadence loses, decide whether to change the engine (the swap is free), tune endpointing, or adjust the insertion path. Repeat.
+5. **Wake word (English).** **Status (2026-12-10): built and wired (`desktop/src/wakeword.rs`, `bench/train_wakeword.py`).** Uses Apache-2.0 openWakeWord feature extractors (`melspectrogram.onnx`, `embedding_model.onnx`) + a compact MLP trained from scratch on Pocket TTS `"hey cadence"` positives, confusables, and FLEURS negatives (`models/pipeline/hey_cadence.onnx`, 393 KB, MIT). At `threshold = 0.85, patience = 2` (2 consecutive 80 ms frames) with 1.5 s cooldown: `15.0%` clean / `16.7%` noisy miss rate on held-out voices (`eponine`, `azelma`), `3/120` confusable FPs, and `2/350` false accepts (`1.74 FA/h`) across `1.15 h` held-out FLEURS (`0` on English and 12 other languages; `2` on Portuguese). Still needs real-speaker microphone evaluation.
+6. **Voice commands (English).** **Status (2026-12-10): built and wired (`desktop/src/commands.rs`, `desktop/src/insert.rs`, toggleable in Settings).** Deterministic whole-utterance / wake-prefixed grammar (`new line`, `new paragraph`, `delete that`, `undo`, `select last sentence`, `capitalize that`, `stop listening`, `send`, `switch to <lang>`). Measured with `bench/commands.py` on 80 synthetic clips (`nano-q4`, `clean` mode): `95.0%` overall accuracy (`6/10` command recall, `0/70` false positives on dictation).
+7. **Close the gaps.** Remaining before multi-OS release: test Windows/Linux binaries and Wayland paste on real hardware, grant Accessibility and run `bench/e2e/run.py --apps cadence` on the packaged `Cadence.app`, collect real-speaker dictation/wake-word recordings, and tune Smart Turn v3 for dictation pauses.
 
 **Exit criterion:** to be restated. It was "ahead of Handy and VoiceInk on most metrics"; no app is compared any more (decided 2026-12-10, see step 2).
 

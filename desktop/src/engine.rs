@@ -1,15 +1,15 @@
-//! Client for an engine host process (cadence/host/protocol.py): spawn it, wait for READY, then exchange
-//! messages over its socket. Wire format: 4-byte big-endian header length, JSON header, then
-//! header["payload_bytes"] raw bytes. The socket is a Unix socket, except on Windows, where Rust's std has
-//! none: there the host listens on a loopback TCP port (only the GGUF host builds there).
-//!
-//! shortcut: one host, no hot swap or health check yet; the full EngineManager port is step 3.1 in docs/plan.md.
+//! Engine host client and supervisor (`EngineManager`, ported from `cadence/host/manager.py`).
+//! Wire format: 4-byte big-endian header length, JSON header, then `header["payload_bytes"]` raw bytes.
+//! Uses Unix sockets on Unix and loopback TCP on Windows.
 
+use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -20,6 +20,39 @@ type Stream = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 type Stream = std::net::TcpStream;
 
+static HOST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug)]
+pub enum EngineError {
+    Died(String),
+    Remote { kind: String, message: String },
+    Other(anyhow::Error),
+}
+
+impl EngineError {
+    pub fn is_died(&self) -> bool {
+        matches!(self, EngineError::Died(_))
+    }
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EngineError::Died(msg) => write!(f, "engine died: {msg}"),
+            EngineError::Remote { kind, message } => write!(f, "{kind}: {message}"),
+            EngineError::Other(e) => write!(f, "{e:#}"),
+        }
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+impl From<anyhow::Error> for EngineError {
+    fn from(e: anyhow::Error) -> Self {
+        EngineError::Other(e)
+    }
+}
+
 pub struct EngineHost {
     child: Child,
     stream: Stream,
@@ -27,6 +60,7 @@ pub struct EngineHost {
 }
 
 /// One manifest entry, as the desktop app needs it.
+#[derive(Clone, Debug)]
 pub struct Entry {
     pub id: String,
     pub runtime: String,
@@ -58,53 +92,134 @@ impl Entry {
         Some(dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
     }
 
-    fn model_path(&self, root: &Path) -> PathBuf {
+    pub fn model_path(&self, root: &Path) -> PathBuf {
         if Path::new(&self.model).is_absolute() { PathBuf::from(&self.model) } else { root.join(&self.model) }
     }
 
     /// Downloads missing model files into `root`, checking each file's sha256; `progress(done, total)` in bytes.
     /// shortcut: no resume; an interrupted download starts that file again on the next start.
-    pub fn ensure_model(&self, root: &Path, mut progress: impl FnMut(u64, u64)) -> Result<()> {
+    pub fn ensure_model(&self, root: &Path, progress: impl FnMut(u64, u64)) -> Result<()> {
         let dir = self.model_path(root);
         let missing: Vec<_> = self.files.iter().filter(|(f, _)| !dir.join(f).exists()).collect();
         if missing.is_empty() {
             return Ok(());
         }
         let source = self.source.as_deref().ok_or_else(|| anyhow!("{} is missing and has no download source", dir.display()))?;
-        std::fs::create_dir_all(&dir)?;
-        let mut sizes = Vec::new();
-        for (f, _) in &missing {
-            let r = ureq::head(&format!("{source}/{f}")).call().with_context(|| format!("checking {f}"))?;
-            sizes.push(r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).unwrap_or(0));
-        }
-        let (total, mut done) = (sizes.iter().sum::<u64>(), 0u64);
-        for (f, sha) in missing {
-            let url = format!("{source}/{f}");
-            let mut body = ureq::get(&url).call().with_context(|| format!("downloading {url}"))?.into_body().into_reader();
-            let part = dir.join(format!("{f}.part"));
-            let mut out = std::fs::File::create(&part)?;
-            let mut hash = Sha256::new();
-            let mut buf = vec![0u8; 1 << 20];
-            loop {
-                let n = body.read(&mut buf).with_context(|| format!("downloading {f}"))?;
-                if n == 0 {
-                    break;
-                }
-                out.write_all(&buf[..n])?;
-                hash.update(&buf[..n]);
-                done += n as u64;
-                progress(done, total);
-            }
-            out.sync_all()?;
-            let got = format!("{:x}", hash.finalize());
-            if &got != sha {
-                let _ = std::fs::remove_file(&part);
-                bail!("{f}: checksum mismatch (got {got}, expected {sha})");
-            }
-            std::fs::rename(&part, dir.join(f))?; // only verified files get their final name
-        }
-        Ok(())
+        let specs: Vec<(String, String, &str)> = missing
+            .into_iter()
+            .map(|(f, sha)| (f.clone(), format!("{source}/{f}"), sha.as_str()))
+            .collect();
+        download_verified(&dir, &specs, progress)
     }
+}
+
+pub struct PipelinePaths {
+    pub silero_vad: PathBuf,
+    pub smart_turn: PathBuf,
+    pub mel: PathBuf,
+    pub emb: PathBuf,
+    pub wake_word: PathBuf,
+}
+
+const PIPELINE_FILES: [(&str, &str, &str); 4] = [
+    (
+        "silero_vad.onnx",
+        "https://raw.githubusercontent.com/snakers4/silero-vad/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx",
+        "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+    ),
+    (
+        "smart-turn-v3.2-cpu.onnx",
+        "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx",
+        "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f",
+    ),
+    (
+        "melspectrogram.onnx",
+        "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx",
+        "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f",
+    ),
+    (
+        "embedding_model.onnx",
+        "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx",
+        "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f",
+    ),
+];
+
+/// Ensures the 4 pinned ONNX pipeline models exist under `models_root/models/pipeline` and locates `hey_cadence.onnx`.
+pub fn ensure_pipeline_models(
+    models_root: &Path,
+    resource_dir: Option<&Path>,
+    progress: impl FnMut(u64, u64),
+) -> Result<PipelinePaths> {
+    let dir = models_root.join("models").join("pipeline");
+    let missing: Vec<(String, String, &str)> = PIPELINE_FILES
+        .iter()
+        .filter(|(name, _, _)| !dir.join(name).exists())
+        .map(|(name, url, sha)| ((*name).into(), (*url).into(), *sha))
+        .collect();
+    if !missing.is_empty() {
+        download_verified(&dir, &missing, progress)?;
+    }
+
+    let local_ww = dir.join("hey_cadence.onnx");
+    let wake_word = if local_ww.exists() {
+        local_ww
+    } else if let Some(res) = resource_dir {
+        let bundled = [res.join("models/pipeline/hey_cadence.onnx"), res.join("hey_cadence.onnx")];
+        bundled.into_iter().find(|p| p.exists()).ok_or_else(|| {
+            anyhow!(
+                "{} missing; run `uv run --with onnx --with onnxruntime --with onnxscript python -m bench.train_wakeword`",
+                local_ww.display()
+            )
+        })?
+    } else {
+        bail!(
+            "{} missing; run `uv run --with onnx --with onnxruntime --with onnxscript python -m bench.train_wakeword`",
+            local_ww.display()
+        );
+    };
+
+    Ok(PipelinePaths {
+        silero_vad: dir.join("silero_vad.onnx"),
+        smart_turn: dir.join("smart-turn-v3.2-cpu.onnx"),
+        mel: dir.join("melspectrogram.onnx"),
+        emb: dir.join("embedding_model.onnx"),
+        wake_word,
+    })
+}
+
+fn download_verified(dir: &Path, specs: &[(String, String, &str)], mut progress: impl FnMut(u64, u64)) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut sizes = Vec::with_capacity(specs.len());
+    for (f, url, _) in specs {
+        let r = ureq::head(url).call().with_context(|| format!("checking {f}"))?;
+        sizes.push(r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).unwrap_or(0));
+    }
+    let (total, mut done) = (sizes.iter().sum::<u64>(), 0u64);
+    for (f, url, sha) in specs {
+        let mut body = ureq::get(url).call().with_context(|| format!("downloading {url}"))?.into_body().into_reader();
+        let part = dir.join(format!("{f}.part"));
+        let mut out = std::fs::File::create(&part)?;
+        let mut hash = Sha256::new();
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = body.read(&mut buf).with_context(|| format!("downloading {f}"))?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])?;
+            hash.update(&buf[..n]);
+            done += n as u64;
+            progress(done, total);
+        }
+        out.sync_all()?;
+        let got = format!("{:x}", hash.finalize());
+        if &got != sha {
+            let _ = std::fs::remove_file(&part);
+            bail!("{f}: checksum mismatch (got {got}, expected {sha})");
+        }
+        std::fs::rename(&part, dir.join(f))?;
+    }
+    Ok(())
 }
 
 /// Engines in `models.toml`, in file order.
@@ -132,7 +247,8 @@ pub fn manifest(path: &Path) -> Result<Vec<Entry>> {
 /// A fresh address for the host to listen on.
 #[cfg(unix)]
 fn socket_address(dir: &Path, id: &str) -> Result<String> {
-    let sock = dir.join(format!("{id}.sock"));
+    let safe_id: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    let sock = dir.join(format!("{safe_id}.sock"));
     let _ = std::fs::remove_file(&sock);
     Ok(sock.to_string_lossy().into_owned())
 }
@@ -148,9 +264,6 @@ impl EngineHost {
     /// Starts the host for `entry`. Local model paths resolve against `root` (the repo in dev, which also
     /// holds models.toml for the Python host); `host_dir` holds the host binaries.
     pub fn start(entry: &Entry, root: &Path, host_dir: &Path, ready_timeout: Duration) -> Result<Self> {
-        let dir = std::env::temp_dir().join(format!("cad-desktop-{}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
-        let sock = socket_address(&dir, &entry.id)?;
         let mut cmd = if let Some(bin) = entry.host_binary(host_dir) {
             if !bin.exists() {
                 let krate = if entry.runtime == "rust" { "cadence-nano" } else { "cadence-gguf" };
@@ -165,9 +278,39 @@ impl EngineHost {
             c.args(["run", "python", "-m", "cadence.host.server", "--manifest"]).arg(root.join("models.toml"));
             c
         };
-        let mut child = cmd.arg("--socket").arg(&sock).arg("--engine-id").arg(&entry.id)
-            .current_dir(root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit())
-            .spawn().with_context(|| format!("starting the {} host", entry.runtime))?;
+        Self::start_command(&entry.id, &mut cmd, root, ready_timeout)
+    }
+
+    /// Starts an engine host from a pre-configured `Command` (used by `Entry` and tests with fake factories).
+    pub fn start_command(id: &str, cmd: &mut Command, root: &Path, ready_timeout: Duration) -> Result<Self> {
+        let seq = HOST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("cad-desktop-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let sock = match socket_address(&dir, id) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+        };
+        let mut child = match cmd
+            .arg("--socket")
+            .arg(&sock)
+            .arg("--engine-id")
+            .arg(id)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .context("starting engine host")
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+        };
 
         let (tx, rx) = mpsc::channel();
         let stdout = child.stdout.take().unwrap();
@@ -179,34 +322,58 @@ impl EngineHost {
             Ok(true) => {}
             Ok(false) => {
                 let code = child.wait().ok().and_then(|s| s.code());
+                let _ = std::fs::remove_dir_all(&dir);
                 bail!("host exited during startup (code {code:?})");
             }
             Err(_) => {
                 let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_dir_all(&dir);
                 bail!("host not ready within {ready_timeout:?}");
             }
         }
-        let stream = Stream::connect(&sock).context("connecting to the host")?;
+        let stream = match Stream::connect(&sock).context("connecting to the host") {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+        };
         Ok(Self { child, stream, dir })
     }
 
-    fn request(&mut self, header: Value, payload: &[u8]) -> Result<(Value, Vec<u8>)> {
+    fn request(&mut self, header: Value, payload: &[u8]) -> std::result::Result<(Value, Vec<u8>), EngineError> {
         let mut header = header;
         header["payload_bytes"] = json!(payload.len());
-        let raw = serde_json::to_vec(&header)?;
-        self.stream.write_all(&(raw.len() as u32).to_be_bytes())?;
-        self.stream.write_all(&raw)?;
-        self.stream.write_all(payload)?;
-        let mut n = [0u8; 4];
-        self.stream.read_exact(&mut n)?;
-        let mut raw = vec![0u8; u32::from_be_bytes(n) as usize];
-        self.stream.read_exact(&mut raw)?;
-        let header: Value = serde_json::from_slice(&raw)?;
-        let mut payload = vec![0u8; header["payload_bytes"].as_u64().unwrap_or(0) as usize];
-        self.stream.read_exact(&mut payload)?;
+        let raw = serde_json::to_vec(&header).map_err(|e| EngineError::Other(e.into()))?;
+        let mut send_all = || -> std::io::Result<()> {
+            self.stream.write_all(&(raw.len() as u32).to_be_bytes())?;
+            self.stream.write_all(&raw)?;
+            self.stream.write_all(payload)?;
+            Ok(())
+        };
+        if let Err(e) = send_all() {
+            return Err(EngineError::Died(e.to_string()));
+        }
+        let mut recv_all = || -> std::io::Result<(Value, Vec<u8>)> {
+            let mut n = [0u8; 4];
+            self.stream.read_exact(&mut n)?;
+            let mut raw = vec![0u8; u32::from_be_bytes(n) as usize];
+            self.stream.read_exact(&mut raw)?;
+            let header: Value = serde_json::from_slice(&raw).map_err(std::io::Error::other)?;
+            let mut payload = vec![0u8; header["payload_bytes"].as_u64().unwrap_or(0) as usize];
+            self.stream.read_exact(&mut payload)?;
+            Ok((header, payload))
+        };
+        let (header, payload) = recv_all().map_err(|e| EngineError::Died(e.to_string()))?;
         if header["ok"] == json!(false) {
             let e = &header["error"];
-            bail!("{}: {}", e["type"].as_str().unwrap_or("EngineError"), e["message"].as_str().unwrap_or(""));
+            return Err(EngineError::Remote {
+                kind: e["type"].as_str().unwrap_or("EngineError").to_string(),
+                message: e["message"].as_str().unwrap_or("").to_string(),
+            });
         }
         Ok((header, payload))
     }
@@ -218,10 +385,10 @@ impl EngineHost {
     }
 
     /// Transcribes mono 16 kHz audio; returns the Transcript JSON (text, latency_s, ...).
-    pub fn transcribe(&mut self, audio: &[f32], language: Option<&str>) -> Result<Value> {
+    pub fn transcribe(&mut self, audio: &[f32], language: Option<&str>) -> std::result::Result<Value, EngineError> {
         let payload: Vec<u8> = audio.iter().flat_map(|x| x.to_le_bytes()).collect();
         let (h, _) = self.request(json!({"op": "transcribe", "language": language, "hints": null}), &payload)?;
-        h.get("transcript").cloned().ok_or_else(|| anyhow!("transcribe reply without transcript"))
+        h.get("transcript").cloned().ok_or_else(|| EngineError::Other(anyhow!("transcribe reply without transcript")))
     }
 }
 
@@ -250,6 +417,180 @@ impl WaitTimeout for Child {
         }
         None
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct HealthCheck {
+    pub audio: Vec<f32>,
+    pub expected: String,
+    pub budget: Duration,
+    pub language: Option<String>,
+}
+
+#[derive(Clone)]
+enum HostSpec {
+    Entry { entry: Entry, root: PathBuf, host_dir: PathBuf },
+    #[cfg(test)]
+    Factory { id: String, root: PathBuf, factory: String },
+}
+
+struct HostSlot {
+    id: String,
+    host: Mutex<EngineHost>,
+    inflight: Mutex<usize>,
+    idle: Condvar,
+}
+
+struct InflightGuard(Arc<HostSlot>);
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        let mut n = self.0.inflight.lock().unwrap();
+        *n -= 1;
+        if *n == 0 {
+            self.0.idle.notify_all();
+        }
+    }
+}
+
+/// Supervises engine host processes: startup health checks, zero-downtime hot swap, and crash restart.
+pub struct EngineManager {
+    health: Option<HealthCheck>,
+    ready_timeout: Duration,
+    swap_lock: Mutex<()>,
+    current: Mutex<Option<Arc<HostSlot>>>,
+    last_spec: Mutex<Option<HostSpec>>,
+    retiring: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl EngineManager {
+    pub fn new(health: Option<HealthCheck>, ready_timeout: Duration) -> Self {
+        Self {
+            health,
+            ready_timeout,
+            swap_lock: Mutex::new(()),
+            current: Mutex::new(None),
+            last_spec: Mutex::new(None),
+            retiring: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn engine_id(&self) -> Option<String> {
+        self.current.lock().unwrap().as_ref().map(|s| s.id.clone())
+    }
+
+    /// Starts the initial engine host. Replaces any running host cleanly.
+    pub fn start(&self, entry: &Entry, root: &Path, host_dir: &Path) -> Result<Value> {
+        let spec = HostSpec::Entry { entry: entry.clone(), root: root.to_path_buf(), host_dir: host_dir.to_path_buf() };
+        self.install(spec)
+    }
+
+    /// Starts host B while host A keeps serving; swaps atomically once B passes `info` + health check.
+    /// If B fails, A remains active and untouched.
+    pub fn swap(&self, entry: &Entry, root: &Path, host_dir: &Path) -> Result<Value> {
+        let spec = HostSpec::Entry { entry: entry.clone(), root: root.to_path_buf(), host_dir: host_dir.to_path_buf() };
+        self.install(spec)
+    }
+
+    /// Re-launches the current/last started engine spec (e.g. after `EngineError::Died`).
+    pub fn restart(&self) -> Result<Value> {
+        let spec = self.last_spec.lock().unwrap().clone().ok_or_else(|| anyhow!("nothing to restart"))?;
+        self.install(spec)
+    }
+
+    #[cfg(test)]
+    fn start_factory(&self, id: &str, root: &Path, factory: &str) -> Result<Value> {
+        self.install(HostSpec::Factory { id: id.to_string(), root: root.to_path_buf(), factory: factory.to_string() })
+    }
+
+    fn install(&self, spec: HostSpec) -> Result<Value> {
+        let _guard = self.swap_lock.lock().unwrap();
+        let (mut host, id) = self.launch(&spec)?;
+        let info = host.info()?;
+        if let Some(h) = &self.health {
+            let t0 = Instant::now();
+            let tr = host.transcribe(&h.audio, h.language.as_deref())?;
+            let dt = t0.elapsed();
+            let text = tr["text"].as_str().unwrap_or_default();
+            if !text.to_lowercase().contains(&h.expected.to_lowercase()) {
+                bail!("health check: expected {:?} in {:?}", h.expected, text);
+            }
+            if dt > h.budget {
+                bail!("health check: {:.2}s over budget {:.2}s", dt.as_secs_f64(), h.budget.as_secs_f64());
+            }
+        }
+        let slot = Arc::new(HostSlot { id, host: Mutex::new(host), inflight: Mutex::new(0), idle: Condvar::new() });
+        let old = self.current.lock().unwrap().replace(slot);
+        *self.last_spec.lock().unwrap() = Some(spec);
+        if let Some(old) = old {
+            let t = std::thread::spawn(move || retire_slot(old));
+            self.retiring.lock().unwrap().push(t);
+        }
+        Ok(info)
+    }
+
+    fn launch(&self, spec: &HostSpec) -> Result<(EngineHost, String)> {
+        match spec {
+            HostSpec::Entry { entry, root, host_dir } => {
+                let host = EngineHost::start(entry, root, host_dir, self.ready_timeout)?;
+                Ok((host, entry.id.clone()))
+            }
+            #[cfg(test)]
+            HostSpec::Factory { id, root, factory } => {
+                let py = root.join(".venv/bin/python");
+                let mut cmd = if py.exists() { Command::new(py) } else { Command::new("python3") };
+                cmd.env("PYTHONPATH", root)
+                    .args(["-m", "cadence.host.server", "--factory", factory]);
+                let host = EngineHost::start_command(id, &mut cmd, root, self.ready_timeout)?;
+                Ok((host, id.clone()))
+            }
+        }
+    }
+
+    pub fn transcribe(&self, audio: &[f32], language: Option<&str>) -> std::result::Result<Value, EngineError> {
+        let slot = {
+            let cur = self.current.lock().unwrap();
+            let slot = cur.as_ref().ok_or_else(|| EngineError::Died("no engine running".into()))?.clone();
+            *slot.inflight.lock().unwrap() += 1;
+            slot
+        };
+        let _guard = InflightGuard(slot.clone());
+        let mut host = slot.host.lock().unwrap();
+        host.transcribe(audio, language)
+    }
+
+    /// Blocks until all retired hosts have finished in-flight calls and exited.
+    pub fn wait_retired(&self) {
+        let handles = std::mem::take(&mut *self.retiring.lock().unwrap());
+        for h in handles {
+            let _ = h.join();
+        }
+    }
+
+    pub fn close(&self) {
+        let _guard = self.swap_lock.lock().unwrap();
+        let old = self.current.lock().unwrap().take();
+        if let Some(slot) = old {
+            retire_slot(slot);
+        }
+        self.wait_retired();
+    }
+}
+
+impl Drop for EngineManager {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn retire_slot(slot: Arc<HostSlot>) {
+    {
+        let mut n = slot.inflight.lock().unwrap();
+        while *n > 0 {
+            n = slot.idle.wait(n).unwrap();
+        }
+    }
+    drop(slot);
 }
 
 #[cfg(test)]
@@ -293,5 +634,70 @@ mod tests {
             assert!(e.files.iter().all(|(_, h)| h.len() == 64), "{}", e.id);
             assert!(!e.source.as_deref().unwrap().contains("/resolve/main"), "{}", e.id);
         }
+    }
+
+    fn fake_health(expected: &str, budget: Duration) -> HealthCheck {
+        HealthCheck { audio: vec![0.0; 1600], expected: expected.into(), budget, language: Some("en".into()) }
+    }
+
+    #[test]
+    fn manager_health_check_pass_and_fail() {
+        let r = root();
+        let ok = EngineManager::new(Some(fake_health("SAMPLES", Duration::from_secs(5))), Duration::from_secs(20));
+        ok.start_factory("echo", &r, "tests.fakes_host:build").unwrap();
+        assert_eq!(ok.engine_id().as_deref(), Some("echo"));
+
+        let bad_text = EngineManager::new(Some(fake_health("nope", Duration::from_secs(5))), Duration::from_secs(20));
+        assert!(bad_text.start_factory("echo", &r, "tests.fakes_host:build").is_err());
+        assert!(bad_text.engine_id().is_none());
+
+        let slow = EngineManager::new(Some(fake_health("samples", Duration::from_millis(100))), Duration::from_secs(20));
+        assert!(slow.start_factory("slow:0.5", &r, "tests.fakes_host:build").is_err());
+        assert!(slow.engine_id().is_none());
+    }
+
+    #[test]
+    fn manager_hot_swap_drains_inflight() {
+        let r = root();
+        let mgr = Arc::new(EngineManager::new(Some(fake_health("samples", Duration::from_secs(5))), Duration::from_secs(20)));
+        mgr.start_factory("slow:1.0", &r, "tests.fakes_host:build").unwrap();
+
+        let mgr_c = mgr.clone();
+        let (tx, rx) = mpsc::channel();
+        let h = std::thread::spawn(move || {
+            let _ = tx.send(());
+            mgr_c.transcribe(&[0.0; 1600], Some("en")).unwrap()
+        });
+        rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+
+        mgr.start_factory("echo", &r, "tests.fakes_host:build").unwrap();
+        assert_eq!(mgr.transcribe(&[0.0; 1600], Some("en")).unwrap()["engine_id"], "echo");
+        assert_eq!(h.join().unwrap()["engine_id"], "slow:1.0");
+        mgr.wait_retired();
+    }
+
+    #[test]
+    fn manager_failed_swap_keeps_old_host() {
+        let r = root();
+        let mgr = EngineManager::new(Some(fake_health("samples", Duration::from_secs(5))), Duration::from_secs(20));
+        mgr.start_factory("echo", &r, "tests.fakes_host:build").unwrap();
+        for bad in ["fail-load", "fail-transcribe"] {
+            assert!(mgr.start_factory(bad, &r, "tests.fakes_host:build").is_err());
+        }
+        assert_eq!(mgr.engine_id().as_deref(), Some("echo"));
+        assert_eq!(mgr.transcribe(&[0.0; 1600], Some("en")).unwrap()["engine_id"], "echo");
+    }
+
+    #[test]
+    fn manager_crash_then_restart() {
+        let r = root();
+        let mgr = EngineManager::new(None, Duration::from_secs(20));
+        mgr.start_factory("crash", &r, "tests.fakes_host:build").unwrap();
+        assert_eq!(mgr.transcribe(&[0.0; 1600], Some("en")).unwrap()["engine_id"], "crash");
+        let err = mgr.transcribe(&[0.0; 1600], Some("en")).unwrap_err();
+        assert!(err.is_died(), "{err}");
+        mgr.restart().unwrap();
+        assert_eq!(mgr.transcribe(&[0.0; 1600], Some("en")).unwrap()["engine_id"], "crash");
     }
 }

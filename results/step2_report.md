@@ -14,8 +14,8 @@ Lower is better unless stated. Offline rows compare Cadence (nano-q4, Rust host)
 | Inserted-text WER % | 17.16 [10.14, 27.63] (stand-in) | n/a (no app) | n/a | Cadence n=40 |
 | RAM MB, phys_footprint app + helpers, median / peak | 843 / 1264 (stand-in) | n/a (no app) | n/a | Cadence n=40 |
 | Disk MB, bundle + models | n/a (stand-in) | n/a (no app) | not measured | Cadence n=40 |
-| Wake word false accepts / h, miss rate | not built yet | n/a (Cadence only) | n/a | not counted |
-| Voice command accuracy | not built yet | n/a (Cadence only) | n/a | not counted |
+| Wake word false accepts / h, miss rate | 1.74 FA/h (1.15 h FLEURS); 15.0% clean / 16.7% all miss | n/a (Cadence only) | n/a | threshold 0.85, patience 2, synthetic voices |
+| Voice command accuracy | 95.0% overall (6/10 TP, 0/70 FP) | n/a (Cadence only) | n/a | nano-q4 clean mode, 80 synthetic clips |
 
 Measured comparisons, vs Best other open model: tie 2, win 3. Rows not measured or n/a don't count.
 
@@ -51,6 +51,11 @@ Synthetic dictation clips by noise condition (WER %, written-form reference):
 | clean | 22 | 17.93 | 15.76 | 16.30 |
 | pink 10 dB | 24 | 29.12 | 44.51 | 57.69 |
 
-## End-to-end
+## End-to-end & Step 3 pipeline checks
 
 - Cadence stand-in (`fake`: Python, nano-q4 on the Rust host, AX insert; not the desktop app): 40 clips (synth,fleurs), end of speech to text p50 571 ms, p95 761 ms; release to text p50 453 ms; inserted WER 17.16 [10.21, 26.72]; timeouts 0; RAM median/peak 843 / 1264 MB; other load during run: node.
+- GGUF CPU parity (`CADENCE_GGUF_BACKEND=cpu uv run python -m bench.rust_parity --engines nano-q4 nano-q4-gguf --langs en de es ja --n 10 --out gguf_cpu`, 40 clips): `nano-q4-gguf` error rate mean 5.34% (p50 351.5 ms, p95 633.4 ms, RSS 391–403 MB) vs `nano-q4` MLX 5.42% (p50 128.5 ms, p95 194.0 ms, RSS 348–355 MB); 72.5% identical transcripts.
+- Endpointing (`cargo run --release -p cadence-desktop --example endpoint_bench`, 80 synthetic clips): 80/80 utterance ends detected (p50 338 ms, p95 566 ms past `eos_s`), 62/70 (88.6%) false cutoffs on artificial 400/800 ms mid-sentence pauses.
+- Voice commands (`uv run python -m bench.commands`, `results/step2/commands.json`): 6/10 command true positives, 0/70 dictation false positives, 95.0% overall accuracy.
+- Wake word (`uv run --with onnx --with onnxruntime python -m bench.train_wakeword --eval-only --patience 2 --threshold 0.85`, `results/step2/wakeword.json`): 15.0% clean / 16.7% all miss rate on held-out voices (`eponine`, `azelma`), 3/120 confusable FP, 2/350 false accepts (1.74 FA/h across 1.15 h held-out FLEURS; 0 on English).
+- Packaged macOS bundle (`bash desktop/scripts/release.sh app`): `target/release/packages/Cadence.app` is 241 MB (`cadence-desktop` 37 MB with static ONNX Runtime, `cadence-engine-host` 20 MB, `cadence-gguf-host` 9.8 MB, `mlx.metallib` 174 MB, `models.toml`). Live `.app` E2E (`bench/e2e/run.py --apps cadence`) still requires interactive macOS Accessibility approval for the bundle.

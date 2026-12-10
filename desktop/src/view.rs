@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use cadence_notch::{bar_heights, level_from_rms, Phase};
 use cpui::{BaseColor, Color, FontSpec, Options, Theme, Ui};
 
 use crate::hotkey::{self, Mode};
@@ -160,6 +161,12 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
                 cycle_row(ui, "engine", &mut next.engine, &engines);
             }
 
+            let toggles = [(true, "on".to_string()), (false, "off".to_string())];
+            cycle_row(ui, "commands", &mut next.commands, &toggles);
+
+            let wake_opts = [(false, "off".to_string()), (true, "on (hey cadence)".to_string())];
+            cycle_row(ui, "wake word", &mut next.wake_word, &wake_opts);
+
             if let Some(e) = &app.save_error {
                 ui.text(format_args!("  ✗ {e}")).text_color(bad);
             }
@@ -189,6 +196,8 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
                 (_, _, true, _) => (ok, "turning speech into text…".to_string()),
                 (EngineState::Starting, ..) => (t.border, "loading the speech model…".to_string()),
                 (EngineState::Failed(_), ..) => (t.border, "dictation is off until the engine runs".to_string()),
+                (_, _, _, Mode::Hold) if app.settings.wake_word => (t.border_strong, format!("say \"hey cadence\" or hold {keys_text}")),
+                (_, _, _, Mode::Toggle) if app.settings.wake_word => (t.border_strong, format!("say \"hey cadence\" or press {keys_text}")),
                 (_, _, _, Mode::Hold) => (t.border_strong, format!("hold {keys_text} and talk")),
                 (_, _, _, Mode::Toggle) => (t.border_strong, format!("press {keys_text} and talk")),
             };
@@ -288,8 +297,67 @@ fn step(i: usize, n: usize, forward: bool) -> usize {
     if forward { (i + 1) % n } else { (i + n - 1) % n }
 }
 
+/// Text displayed inside the cross-platform floating recording pill.
+pub fn pill_text(phase: &Phase) -> String {
+    match phase {
+        Phase::Recording => "listening".into(),
+        Phase::Transcribing => "transcribing…".into(),
+        Phase::Message(m) => m.clone(),
+    }
+}
+
+/// Floating recording/status pill for Windows and Linux (`cadence-notch` covers macOS).
+pub fn draw_pill(app: &mut Cadence, ui: &mut Ui<'_>) {
+    let t = ui.theme();
+    let (ok, bad) = (t.accent, t.danger);
+    let phase = app.indicator.clone().unwrap_or(Phase::Recording);
+    let bars = bar_heights(level_from_rms(app.indicator_level), 16.0, 3.0);
+
+    ui.row()
+        .w_fill()
+        .h_fill()
+        .bg_surface()
+        .border(1, t.border_strong)
+        .rounded(18)
+        .px(12)
+        .py(6)
+        .gap(10)
+        .items_center()
+        .children(|ui| match &phase {
+            Phase::Recording => {
+                ui.canvas(26.0, 18.0).paint(move |p| {
+                    for (i, h) in bars.iter().enumerate() {
+                        let y = (18.0 - *h as f32) / 2.0;
+                        p.rect(cpui::Rect::new(i as f32 * 5.0, y, 3.0, *h as f32), t.foreground);
+                    }
+                });
+                ui.text("listening").muted().text_sm();
+                ui.spacer();
+                if ui.button("stop").ghost().small().aria_label("Stop dictation").clicked() {
+                    app.stop_dictation();
+                }
+            }
+            Phase::Transcribing => {
+                ui.text("◐").text_color(ok).text_sm();
+                ui.text(pill_text(&phase)).text_sm();
+            }
+            Phase::Message(_) => {
+                ui.text("✗").text_color(bad).text_sm();
+                ui.text(pill_text(&phase)).text_color(bad).text_sm().truncate();
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pill_text_formats_all_phases() {
+        use cadence_notch::Phase;
+        assert_eq!(super::pill_text(&Phase::Recording), "listening");
+        assert_eq!(super::pill_text(&Phase::Transcribing), "transcribing…");
+        assert_eq!(super::pill_text(&Phase::Message("Engine not ready".into())), "Engine not ready");
+    }
+
     #[test]
     fn step_wraps_both_ways() {
         assert_eq!(super::step(0, 3, false), 2);

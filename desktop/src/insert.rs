@@ -11,6 +11,8 @@ use std::time::Duration;
 use anyhow::{anyhow, Result};
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 
+use crate::commands::{capitalize_first, Command};
+
 /// Apps read the clipboard asynchronously after the paste key; restoring sooner can paste the old text.
 const RESTORE_AFTER: Duration = Duration::from_millis(300);
 
@@ -68,3 +70,71 @@ pub fn restore(text: &str, saved: Saved) -> Result<()> {
 }
 
 pub const RESTORE_DELAY: Duration = RESTORE_AFTER;
+
+pub struct CommandOutcome {
+    pub updated_last_text: Option<String>,
+    pub clipboard_restore: Option<(String, Saved)>,
+}
+
+fn new_enigo() -> Result<Enigo> {
+    Enigo::new(&Settings::default())
+        .map_err(|e| anyhow!("can't send keystrokes ({e}); allow Cadence under Privacy & Security > Accessibility"))
+}
+
+fn send_combo(keys: &mut Enigo, modifier: Key, ch: char) -> Result<()> {
+    keys.key(modifier, Direction::Press)?;
+    let r = keys.key(Key::Unicode(ch), Direction::Click);
+    keys.key(modifier, Direction::Release)?;
+    r?;
+    Ok(())
+}
+
+/// Executes an editing or control voice command on the main thread via keystrokes.
+pub fn execute_command(cmd: &Command, last_text: Option<&str>) -> Result<CommandOutcome> {
+    let mut keys = new_enigo()?;
+    let mut outcome = CommandOutcome { updated_last_text: None, clipboard_restore: None };
+    match cmd {
+        Command::NewLine | Command::Send => keys.key(Key::Return, Direction::Click)?,
+        Command::NewParagraph => {
+            keys.key(Key::Return, Direction::Click)?;
+            keys.key(Key::Return, Direction::Click)?;
+        }
+        Command::Undo => send_combo(&mut keys, PASTE_MODIFIER, 'z')?,
+        Command::DeleteThat => {
+            if let Some(t) = last_text.filter(|t| !t.is_empty()) {
+                for _ in 0..t.chars().count() {
+                    keys.key(Key::Backspace, Direction::Click)?;
+                }
+                outcome.updated_last_text = Some(String::new());
+            } else {
+                send_combo(&mut keys, PASTE_MODIFIER, 'z')?;
+            }
+        }
+        Command::SelectLastSentence => {
+            if let Some(t) = last_text.filter(|t| !t.is_empty()) {
+                keys.key(Key::Shift, Direction::Press)?;
+                for _ in 0..t.chars().count() {
+                    if let Err(e) = keys.key(Key::LeftArrow, Direction::Click) {
+                        let _ = keys.key(Key::Shift, Direction::Release);
+                        return Err(e.into());
+                    }
+                }
+                keys.key(Key::Shift, Direction::Release)?;
+            }
+        }
+        Command::CapitalizeThat => {
+            if let Some(t) = last_text.filter(|t| !t.is_empty()) {
+                for _ in 0..t.chars().count() {
+                    keys.key(Key::Backspace, Direction::Click)?;
+                }
+                let cap = capitalize_first(t);
+                if let Some(saved) = paste(&cap)? {
+                    outcome.clipboard_restore = Some((cap.clone(), saved));
+                }
+                outcome.updated_last_text = Some(cap);
+            }
+        }
+        Command::StopListening | Command::SwitchLanguage(_) => {}
+    }
+    Ok(outcome)
+}
