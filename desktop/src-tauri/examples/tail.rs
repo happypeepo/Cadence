@@ -13,7 +13,7 @@ const TEXT: &str = "This is the first test of Cadence";
 fn main() -> anyhow::Result<()> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let entry = engine::manifest(&root.join("models.toml"))?.into_iter().find(|e| e.id == "nano-q4").unwrap();
-    let mut host = engine::EngineHost::start(&entry, &root, &root.join("target/release/cadence-engine-host"), Duration::from_secs(60))?;
+    let mut host = engine::EngineHost::start(&entry, &root, &root.join("target/release"), Duration::from_secs(60))?;
     Command::new("say").args(["-a", DEV, TEXT]).status()?; // warm up: the first run starts slowly
     let t = Instant::now();
     Command::new("say").args(["-a", DEV, TEXT]).status()?;

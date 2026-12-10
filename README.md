@@ -121,3 +121,34 @@ cargo test -p cadence-desktop -p cadence-nano -p cadence-notch
 ```bash
 uv run pytest -m "not models"
 ```
+
+## Cadence for macOS, Windows and Linux (Tauri)
+
+The menu-bar/tray app in [`desktop/`](desktop) (Tauri 2 + Svelte 5, Rust core). Hold **Alt+Space**, talk, let go: the audio is transcribed locally and pasted into the focused app. The same model, Cohere Transcribe 2 Nano (14 languages), runs on every platform; only the runtime differs.
+
+**Download (v0.1.0):** [Releases page](https://github.com/happypeepo/Cadence/releases/tag/v0.1.0)
+- macOS, Apple Silicon: [`Cadence_0.1.0_aarch64.dmg`](https://github.com/happypeepo/Cadence/releases/download/v0.1.0/Cadence_0.1.0_aarch64.dmg)
+- Windows x64: [`Cadence_0.1.0_x64-setup.exe`](https://github.com/happypeepo/Cadence/releases/download/v0.1.0/Cadence_0.1.0_x64-setup.exe)
+- Linux x64: [`Cadence_0.1.0_amd64.AppImage`](https://github.com/happypeepo/Cadence/releases/download/v0.1.0/Cadence_0.1.0_amd64.AppImage) or [`Cadence_0.1.0_amd64.deb`](https://github.com/happypeepo/Cadence/releases/download/v0.1.0/Cadence_0.1.0_amd64.deb)
+
+The builds are **unsigned**: on macOS right-click the app and choose Open the first time; on Windows choose More info → Run anyway. The model is not in the installer: it downloads on first start into the app's data folder (progress shows in the window) from a pinned Hugging Face revision, and every file is checked against its sha256 in [`models.toml`](models.toml).
+
+| Platform | Engine (`models.toml` id) | Runtime | Model download | Status |
+|---|---|---|---|---|
+| macOS, Apple Silicon | `nano-q4` (default) | MLX, Rust host [`crates/cadence-nano`](crates/cadence-nano), GPU | 365 MB | built in CI, run end to end on an M4 Mac |
+| macOS, Apple Silicon | `nano-q8-gguf` (selectable) | transcribe.cpp, Metal | 528 MB | built in CI |
+| Windows x64 | `nano-q8-gguf` | transcribe.cpp (GGUF on ggml), CPU | 528 MB | **built in CI only, not run** |
+| Linux x64 | `nano-q8-gguf` | transcribe.cpp, CPU | 528 MB | **built in CI only, not run** |
+
+`nano-q8-gguf` is the runtime Handy uses for this model: [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) with the Q8_0 GGUF from `handy-computer/cohere-transcribe-2.0-nano-gguf`, hosted by [`crates/cadence-gguf`](crates/cadence-gguf). Both hosts speak the same socket protocol; on Windows it runs over a loopback TCP port instead of a Unix socket. Intel Macs and Windows/Linux GPUs (Vulkan, CUDA) are not built.
+
+**Measured** (M4 MacBook Air, 2026-12-10; FLEURS, 50 clips per language, both hosts loaded, clips alternated, `bench/rust_parity.py`; GGUF forced onto the CPU with `CADENCE_GGUF_BACKEND=cpu`, as it runs on Windows/Linux). Error rate is WER (CER for ja); latency is engine time per clip, back to back:
+
+| | en | de | es | fr | ja | mean | p50 / p95 latency | host RSS |
+|---|---|---|---|---|---|---|---|---|
+| `nano-q4`, MLX, GPU | 5.69% | 4.19% | 4.37% | 6.63% | 5.63% | 5.30% | 130 / 214 ms | 355 MB |
+| `nano-q8-gguf`, transcribe.cpp, CPU | 5.69% | 4.28% | 4.21% | 6.41% | 5.71% | 5.26% | 335 / 654 ms | 567 MB |
+
+Same accuracy (83% of transcripts identical); the CPU path is about 2.6× slower at p50 on this Mac. Windows/Linux CPU latency depends on the machine and is **not measured**. Not measured either: the installers' sizes on disk after install, and the GGUF host on Metal.
+
+**Build it yourself:** `bash desktop/scripts/release.sh` builds the engine host(s), stages them as Tauri sidecars and runs `tauri build`. CI: [`.github/workflows/release.yml`](.github/workflows/release.yml) builds all three platforms on a `v*` tag and attaches the installers to a release.
