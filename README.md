@@ -2,23 +2,59 @@
 
 Free, open-source dictation for everyone, on macOS, Windows and Linux. Hold a hotkey, talk, release: the words are typed into whatever app you're in. Speech recognition runs on your own computer (the GPU on Apple Silicon Macs, the CPU elsewhere), so no audio or text leaves it and it works offline.
 
-**Status (2026-12-10): early.** The app records, transcribes and pastes. It has been run and measured on macOS only; the Windows and Linux builds haven't been tried on a real machine yet. Not built yet: voice-activity endpointing, the wake word and voice commands. The full plan with every decision and measurement is in [`docs/plan.md`](docs/plan.md).
+**Status (2026-12-10): early.** The app records, transcribes and pastes. It has been run and measured on macOS only; the Windows and Linux builds are built automatically but haven't been tried on a real machine yet. Not built yet: voice-activity endpointing, the wake word and voice commands. The full plan with every decision and measurement is in [`docs/plan.md`](docs/plan.md).
 
 ## Install
 
-Download the build for your computer from the [Releases page](https://github.com/happypeepo/Cadence/releases) and open it. Cadence lives in the menu bar (macOS) or the system tray (Windows, Linux). Hold **Alt+Space**, talk, and let go; the text appears in the app you're typing in. The first launch downloads the speech model.
+Download the build for your computer (links in [Cadence for macOS, Windows and Linux](#cadence-for-macos-windows-and-linux)) and open it. Cadence lives in the menu bar (macOS) or the system tray (Windows, Linux). Hold **Alt+Space**, talk, and let go; the text appears in the app you're typing in. The first launch downloads the speech model.
 
 | Platform | Speech model | Runs on |
 |---|---|---|
 | macOS, Apple Silicon | Cohere Transcribe Nano, 4-bit (350 MB) | the GPU, through MLX |
-| Windows (x64), Linux (x64) | the same model, 8-bit GGUF (528 MB) | the CPU, through transcribe.cpp |
+| Windows (x64), Linux (x64) | the same model, 4-bit GGUF (335 MB) | the CPU, through transcribe.cpp |
 
-All 14 languages work on every platform. The cross-platform builds aren't on the Releases page yet; today it has **Cadence for Mac (Swift)**, a separate native Mac app that uses Apple's built-in speech recognition (SpeechAnalyzer), so it needs no model download.
+All 14 languages work on every platform. The Releases page also has **Cadence for Mac (Swift)**, a separate native Mac app that uses Apple's built-in speech recognition (SpeechAnalyzer), so it needs no model download.
 
 On first use:
 - **macOS:** allow microphone access, and allow Cadence under System Settings → Privacy & Security → Accessibility so it can paste.
 - **Windows:** allow microphone access under Settings → Privacy & security → Microphone.
 - **Linux:** pasting presses Ctrl+V for you; it hasn't been tested on Wayland yet.
+
+## Cadence for macOS, Windows and Linux
+
+**Download (v0.1.0)** from the [release page](https://github.com/happypeepo/Cadence/releases/tag/v0.1.0):
+
+| Platform | File | Install |
+|---|---|---|
+| macOS, Apple Silicon | [`Cadence_0.1.0_aarch64.dmg`](https://github.com/happypeepo/Cadence/releases/download/v0.1.0/Cadence_0.1.0_aarch64.dmg) | Open the dmg and drag Cadence to Applications |
+| Windows x64 | [`cadence-desktop_0.1.0_x64-setup.exe`](https://github.com/happypeepo/Cadence/releases/download/v0.1.0/cadence-desktop_0.1.0_x64-setup.exe) | Run the installer (no admin rights needed) |
+| Linux x64, Debian/Ubuntu | [`cadence-desktop_0.1.0_amd64.deb`](https://github.com/happypeepo/Cadence/releases/download/v0.1.0/cadence-desktop_0.1.0_amd64.deb) | `sudo apt install ./cadence-desktop_0.1.0_amd64.deb` |
+| Linux x64, other | [`Cadence_0.1.0_x86_64-linux.tar.gz`](https://github.com/happypeepo/Cadence/releases/download/v0.1.0/Cadence_0.1.0_x86_64-linux.tar.gz) | Unpack anywhere and run `cadence-desktop` |
+
+**First start:**
+- **The builds aren't signed yet.** On macOS, right-click Cadence in Applications, choose Open, then Open again (or System Settings → Privacy & Security → Open Anyway). On Windows, SmartScreen says "Windows protected your PC": choose More info → Run anyway.
+- **The speech model downloads once** into Cadence's settings folder (365 MB on macOS, 335 MB on Windows and Linux); the window shows the progress. Each file is checked against a fixed checksum before it's used. After that, Cadence works offline.
+- **Permissions:** see "On first use" above (microphone everywhere; Accessibility on macOS so it can paste).
+- **Linux:** needs a desktop with X11 or Wayland libraries, ALSA, and `libxdo` (the .deb installs them). Pasting on Wayland hasn't been tested.
+
+**What runs where.** The same model (Cohere Transcribe 2 Nano, 14 languages) on every platform; only the runtime differs.
+
+| Platform | Engine | Runtime | Tested |
+|---|---|---|---|
+| macOS, Apple Silicon | `nano-q4`, MLX 4-bit (default) | GPU | Yes: the release dmg, hotkey to pasted text, 10 FLEURS clips |
+| Windows x64 | `nano-q4-gguf`, GGUF Q4_K_M | CPU (transcribe.cpp) | **Built automatically only, not run on Windows** |
+| Linux x64 | `nano-q4-gguf`, GGUF Q4_K_M | CPU (transcribe.cpp) | **Built automatically only, not run on Linux** |
+
+Intel Macs and GPU acceleration on Windows and Linux (Vulkan, CUDA) aren't built.
+
+**Measured on an M4 MacBook Air** (2026-12-10; FLEURS, 50 clips per language; both engines in turn on the same clips; the GGUF engine forced onto the CPU, as on Windows and Linux; engine time per clip):
+
+| Engine | en | de | es | fr | ja | Mean | Latency p50 / p95 | Memory |
+|---|---|---|---|---|---|---|---|---|
+| `nano-q4`, MLX, GPU | 5.69% | 4.19% | 4.37% | 6.63% | 5.63% | 5.30% | 131 / 238 ms | 355 MB |
+| `nano-q4-gguf`, CPU | 5.88% | 4.53% | 3.56% | 6.10% | 5.39% | 5.09% | 359 / 725 ms | 380 MB |
+
+Same accuracy; the CPU engine is about 2.7× slower on this Mac. Speed on Windows and Linux machines depends on their CPU and hasn't been measured. Error rate is word error rate (character error rate for ja); lower is better.
 
 ## Compared with Handy and Wispr Flow
 
@@ -27,9 +63,9 @@ On first use:
 | Where speech is transcribed | **On your computer** | On your computer | Wispr's servers ("Transcription always occurs on the cloud") |
 | Works offline | **Yes** | Yes | No, needs an internet connection |
 | Price | **Free, no word limit** | Free, no word limit | Free with a weekly word limit; Pro $15/month ($12 billed yearly) |
-| Model download for 14 languages | **350 MB** on Apple Silicon (Nano, 4-bit); 528 MB elsewhere (8-bit) | ~1.8 GB (Cohere Transcribe); Parakeet V3 is ~478 MB but covers 9 of these 14 | None: cloud |
+| Model download for 14 languages | **350 MB** on Apple Silicon (Nano, 4-bit MLX); 335 MB elsewhere (4-bit GGUF) | ~1.8 GB (Cohere Transcribe); Parakeet V3 is ~478 MB but covers 9 of these 14 | None: cloud |
 | Error rate, FLEURS, 14 languages (lower is better) | **6.41%** | 7.67% with Whisper large-v3-turbo; Parakeet V3 10.18% on its 9 languages (Cadence 6.67% on the same) | Not measured |
-| Engine time per 7–13 s clip, M4 MacBook Air | **114 ms** p50 (Windows and Linux not measured) | Not measured as Handy | Not measured |
+| Engine time per 7–13 s clip, M4 MacBook Air | **114 ms** p50; the Windows/Linux engine: 359 ms on this Mac's CPU, on FLEURS clips (Windows and Linux machines not measured) | Not measured as Handy | Not measured |
 | Languages | 14 | 14 to 99+, depending on the model | 100+ |
 | Platforms | **macOS, Windows, Linux** | macOS, Windows, Linux | Mac, Windows, iPhone, Android |
 | Source code | **Open source (MIT)** | Open source (MIT) | Closed |
@@ -41,7 +77,7 @@ On first use:
 
 ## Numbers
 
-All measured on an M4 MacBook Air (24 GB, fanless) on 2026-12-09 and 2026-12-10, unless marked otherwise. Nothing has been measured on Windows or Linux yet. Error rates are word error rate (character error rate for zh, ja and ko), with 95% bootstrap confidence intervals. Lower is better.
+All measured on an M4 MacBook Air (24 GB, fanless) on 2026-12-09 and 2026-12-10, unless marked otherwise. Nothing has been measured on Windows or Linux machines yet. Error rates are word error rate (character error rate for zh, ja and ko), with 95% bootstrap confidence intervals. Lower is better.
 
 ### Quality
 
@@ -80,7 +116,7 @@ Cadence uses one model, Cohere Transcribe Nano at 4-bit (`nano-q4`), for 14 lang
 | Model resident memory | 397 MB, peak GPU memory 506 MB (Python host, step 1; the Rust host isn't measured separately) |
 | Desktop app binary (release, macOS) | 7.2 MB |
 | Desktop app memory at idle | 20 MB footprint, one process, plus the engine host. The earlier Tauri + Svelte build used 81 MB across four processes (app and WebKit) |
-| App bundle | not measured: there's no packaged build yet |
+| Download (v0.1.0) | macOS dmg 50 MB (app 179 MB installed, most of it MLX's GPU kernels); Windows installer 5.7 MB; the model downloads on first start |
 
 ## How it works
 
@@ -102,7 +138,7 @@ flowchart LR
 - **Engines are plug-ins.** Every engine is an entry in [`models.toml`](models.toml) behind one socket protocol: a 4-byte length, a JSON header, then raw audio. Changing the default model means editing the manifest, not code.
 - **Engine hosts:**
   - **Rust, MLX** (`crates/cadence-nano`, the default on Apple Silicon): a port of the mlx-audio Nano model onto MLX through `mlx-rs`, so the app needs no Python.
-  - **Rust, GGUF** (`crates/cadence-gguf`, the default on Windows and Linux; not merged into `main` yet): the same model on transcribe.cpp, the runtime Handy uses. On Windows it talks over loopback TCP.
+  - **Rust, GGUF** (`crates/cadence-gguf`, the default on Windows and Linux): the same model at 4-bit (Q4_K_M GGUF) on transcribe.cpp, the runtime Handy uses. On Windows it talks over loopback TCP.
   - **Python** (`cadence/host`, mlx-audio): kept as the reference. Both give the same text on 96.4% of 140 test clips, with the same error rate (6.37% vs 6.29%).
 - **Planned and not built yet:** the recording indicator on Windows and Linux (a floating pill; the notch indicator is macOS only), Silero VAD with Smart Turn v3 for hands-free endpointing, the wake word, voice commands, and transcribing at pauses inside the desktop app (it's built and measured for the phone link).
 
@@ -114,7 +150,7 @@ flowchart LR
 | Audio | cpal (capture), rubato (resampling) |
 | Pasting | arboard (clipboard), enigo (keystrokes) |
 | Notch indicator (macOS) | objc2 `NSPanel` (`crates/cadence-notch`) |
-| Speech recognition | Cohere Transcribe Nano: 4-bit on MLX (Apple GPU, via mlx-rs); 8-bit GGUF on transcribe.cpp (CPU, Windows and Linux) |
+| Speech recognition | Cohere Transcribe Nano: 4-bit on MLX (Apple GPU, via mlx-rs); 4-bit GGUF on transcribe.cpp (CPU, Windows and Linux) |
 | Reference host and benchmarks | Python 3 with uv, mlx-audio |
 | Phone app (future work) | Flutter, Android tested |
 
@@ -123,6 +159,7 @@ flowchart LR
 ```
 desktop/              the app (all platforms): src/lib.rs runs it, src/view.rs draws the terminal-style window
 crates/cadence-nano/  Rust engine host: Nano model on MLX (Apple Silicon)
+crates/cadence-gguf/  Rust engine host: Nano model as GGUF on transcribe.cpp (Windows, Linux; any platform)
 crates/cadence-notch/ macOS notch recording indicator
 cadence/              Python: engine contract and adapters (asr/), engine host and manager (host/), phone receiver (phone/)
 bench/                benchmarks: step 1 models, step 2 scorecard, end-to-end driver, Rust/Python parity
