@@ -1,0 +1,21 @@
+# cargo-packager config, used by desktop/scripts/release.sh (which adds binaries-dir, out-dir and, on Apple
+# Silicon, the MLX host). Paths are relative to this file.
+name = "cadence-desktop" # set, or cargo-packager 0.11.8 fails on a --config file path
+product-name = "Cadence"
+identifier = "dev.cadence.desktop"
+description = "Local dictation: hold a hotkey, talk, and the text is typed into the app you're in."
+authors = ["Cadence"]
+category = "Utility"
+icons = ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"]
+binaries = [{ path = "cadence-desktop", main = true }]
+# Beside the executable on Windows, Contents/Resources on macOS, usr/lib/cadence-desktop on Linux; lib.rs
+# looks in all three. Models download on first start into the config dir.
+resources = ["../models.toml"]
+
+[macos]
+minimum-system-version = "13.0"
+info-plist-path = "Info.plist"
+
+[deb]
+package-name = "cadence"
+depends = ["libasound2", "libxdo3", "libx11-6", "libx11-xcb1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libwayland-client0", "fontconfig"]

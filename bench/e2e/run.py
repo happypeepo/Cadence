@@ -170,10 +170,12 @@ class FakeApp(App):
 
 
 class CadenceApp(App):
-    # The Tauri app in desktop/ (step 3). Hotkey and bundle path to be confirmed once it has a release build.
-    name, bundle, process = "cadence", str(ROOT / "target" / "release" / "bundle" / "macos" / "Cadence.app"), "cadence"
+    # The Tauri app in desktop/ (release build: `bash desktop/scripts/release.sh`, or CADENCE_APP=/path/Cadence.app
+    # for an installed one). Release builds keep downloaded models in the app data dir.
+    name, process = "cadence", "cadence-desktop"
+    bundle = os.environ.get("CADENCE_APP", str(ROOT / "target" / "release" / "bundle" / "macos" / "Cadence.app"))
     hotkey = "alt+space"
-    models = [str(ROOT / "models" / "nano-q4")]
+    models = [str(HOME / "Library" / "Application Support" / "dev.cadence.desktop" / "models")]
 
 
 APPS = {a.name: a for a in (FakeApp, CadenceApp)}

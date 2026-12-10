@@ -19,6 +19,8 @@ cpal = "0.18.2"
 rubato = "5.1.0"
 arboard = "3.7.0"
 enigo = "0.6.1"
+ureq = "3"
+sha2 = "0.10"
 cadence-notch = { path = "../crates/cadence-notch" }
 
 [target.'cfg(target_os = "macos")'.dependencies]

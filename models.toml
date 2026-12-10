@@ -2,13 +2,38 @@
 # Decided 2026-12-09 from step 1 (docs/step1_analysis.md): Nano q4 is the only engine.
 # Phonon and Qwen3-ASR were benchmarked in step 1 and removed; see git history to restore them.
 
-# Default (milestone 7, docs/plan.md "Rust runtime for Nano q4"): the Rust host, crates/cadence-nano.
+# `source` + `files`: release builds download missing files from `source` into the app data dir on first
+# start and check each sha256. Pinned revisions only. Dev builds read models/ in the repo.
+
+# Default on Apple Silicon (milestone 7, docs/plan.md "Rust runtime for Nano q4"): the MLX host, crates/cadence-nano.
 # Needs `cargo build --release -p cadence-nano`; without the binary it fails to start and says so.
+# The files are byte-identical to `bench/step1.sh`'s mlx_audio.convert output (checked by sha256, 2026-12-10).
 [nano-q4]
 family = "cohere"
 model = "models/nano-q4"
 license = "Apache-2.0"
 runtime = "rust"
+source = "https://huggingface.co/nativ-community/cohere-transcribe-2.0-nano-4bit/resolve/eca8f6ddd116824c1f1c1b98bbf8742d90f1c8df"
+[nano-q4.files]
+"config.json" = "1f7664bfb7724b11debe58b0c86530c4558277fe730589b21dbab198700e3406"
+"generation_config.json" = "66f1c7bee7c16a0ec29b660a9c178693aa3aebc527b5b49491eae5485f947bf4"
+"model.safetensors" = "280a3add69cea1d8596da278e4f58ee51547c573905b1931a84be564936cd9ae"
+"model.safetensors.index.json" = "37df342eb4e20eff386cd62c872a428d77a674e1f54d0d4fa25363b7a60dc49c"
+"processor_config.json" = "c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773"
+"special_tokens_map.json" = "d385b32b139031cd70ae6d5010b6ad47803e4e5e672418a8e2a10353eddb09bf"
+"tokenizer.json" = "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5"
+"tokenizer_config.json" = "9acb489676f6933e83f121cb0974d1f055b283dca5b7bf7c99cc647c7942abc3"
+
+# Default on Windows and Linux: the same model at 4-bit (Q4_K_M) on transcribe.cpp (GGUF/ggml), the runtime
+# Handy 0.10 uses. CPU there; Metal on Apple Silicon. Needs `cargo build --release -p cadence-gguf`.
+[nano-q4-gguf]
+family = "cohere"
+model = "models/nano-q4-gguf"
+license = "Apache-2.0"
+runtime = "gguf"
+source = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11"
+[nano-q4-gguf.files]
+"cohere-transcribe-2.0-nano-Q4_K_M.gguf" = "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81"
 
 # Same model on the Python host (mlx-audio): the reference for parity tests (bench/rust_parity.py).
 [nano-q4-python]

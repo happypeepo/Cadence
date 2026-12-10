@@ -40,6 +40,7 @@ fn language_name(code: &str) -> &'static str {
 fn engine_name(id: &str) -> String {
     match id {
         "nano-q4" => "nano (fast, default)".into(),
+        "nano-q4-gguf" => "nano (cpu, 4-bit)".into(),
         "nano-q4-python" => "nano (python, for testing)".into(),
         other => other.into(),
     }

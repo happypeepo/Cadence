@@ -32,10 +32,33 @@ use settings::Settings;
 
 pub const LANGUAGES: [&str; 14] = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"];
 
-/// shortcut: dev builds only; the repo root (models.toml, models/, the Rust host) is fixed at compile time.
-/// The release work moves these into the app bundle.
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+/// Where models.toml, the models and the engine hosts are.
+struct Paths {
+    manifest: PathBuf,
+    models: PathBuf,
+    hosts: PathBuf,
+}
+
+/// An installed package (desktop/Packager*.toml) ships models.toml beside the executable (Windows), in
+/// ../Resources (macOS .app) or in ../lib/<package> (Linux), and the hosts beside the executable; models
+/// download into the config dir. Anything else (cargo run, target/release) uses the repo.
+fn paths() -> Paths {
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)).unwrap_or_default();
+    let lib = std::fs::read_dir(exe_dir.join("../lib")).into_iter().flatten().filter_map(|e| e.ok()).map(|e| e.path());
+    let bundled = [exe_dir.clone(), exe_dir.join("../Resources")].into_iter().chain(lib)
+        .map(|d| d.join("models.toml")).find(|m| m.exists());
+    match bundled {
+        Some(manifest) => Paths { manifest, models: config_dir(), hosts: exe_dir },
+        None => {
+            let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+            Paths { manifest: repo.join("models.toml"), models: repo.clone(), hosts: repo.join("target/release") }
+        }
+    }
+}
+
+/// Engines this build can run, in manifest order.
+fn runnable_engines() -> Vec<engine::Entry> {
+    engine::manifest(&paths().manifest).map(|m| m.into_iter().filter(|e| e.runs_here()).collect()).unwrap_or_default()
 }
 
 /// Where settings.json lives; the same folder the Tauri build used on macOS, so settings carry over.
@@ -74,6 +97,8 @@ enum Msg {
     Hotkey(bool),
     Menu(String),
     Engine { id: String, result: Result<String, String> },
+    /// Engine start progress (the model download), shown as the note.
+    Note(Option<String>),
     Transcribed(Result<Last, String>),
     PasteFailed(String),
     Meter,
@@ -117,9 +142,7 @@ impl Cadence {
         Self {
             settings: Settings::load(&settings_path),
             settings_path,
-            engines: engine::manifest(&repo_root().join("models.toml"))
-                .map(|m| m.into_iter().map(|e| e.id).collect())
-                .unwrap_or_default(),
+            engines: runnable_engines().into_iter().map(|e| e.id).collect(),
             microphones: capture::devices(),
             engine: EngineState::Starting,
             listening: false,
@@ -166,8 +189,12 @@ impl Cadence {
         let menu = Menu::new();
         let _ = menu.append(&MenuItem::with_id("open", "Open Cadence", true, None));
         let _ = menu.append(&MenuItem::with_id("quit", "Quit Cadence", true, None));
-        self.tray = TrayIconBuilder::new()
-            .with_icon_templated(tray_glyph())
+        // Template icons (tinted for light/dark menu bars) exist only on macOS.
+        #[cfg(target_os = "macos")]
+        let tray = TrayIconBuilder::new().with_icon_templated(tray_glyph());
+        #[cfg(not(target_os = "macos"))]
+        let tray = TrayIconBuilder::new().with_icon(tray_glyph());
+        self.tray = tray
             .with_menu(Box::new(menu))
             .with_tooltip("Cadence")
             .build()
@@ -200,17 +227,22 @@ impl Cadence {
         self.engine = EngineState::Starting;
         let (id, host, send) = (self.settings.engine.clone(), self.host.clone(), self.send());
         std::thread::spawn(move || {
-            let root = repo_root();
-            let result = engine::manifest(&root.join("models.toml")).and_then(|m| {
-                let entry = m.into_iter().find(|e| e.id == id).ok_or_else(|| anyhow::anyhow!("unknown engine {id:?}"))?;
-                let bin = std::env::var_os("CADENCE_NANO_HOST")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| root.join("target/release/cadence-engine-host"));
-                let mut h = EngineHost::start(&entry, &root, &bin, Duration::from_secs(120))?;
+            let p = paths();
+            let result = (|| {
+                let entry = runnable_engines().into_iter().find(|e| e.id == id)
+                    .ok_or_else(|| anyhow::anyhow!("engine {id:?} is not available on this computer"))?;
+                let mut last = None;
+                entry.ensure_model(&p.models, |done, total| {
+                    let mb = |b: u64| b / 1_000_000;
+                    if last.replace(mb(done)) != Some(mb(done)) {
+                        send(Msg::Note(Some(format!("downloading the model: {} of {} MB", mb(done), mb(total)))));
+                    }
+                })?;
+                let mut h = EngineHost::start(&entry, &p.models, &p.hosts, Duration::from_secs(120))?;
                 let info = h.info()?;
                 *host.lock().unwrap() = Some(h);
-                Ok(info["id"].as_str().unwrap_or(&id).to_string())
-            });
+                anyhow::Ok(info["id"].as_str().unwrap_or(&id).to_string())
+            })();
             send(Msg::Engine { id, result: result.map_err(|e| format!("{e:#}")) });
         });
     }
@@ -307,8 +339,10 @@ impl Cadence {
                 #[cfg(target_os = "macos")]
                 bring_to_front();
             }
+            Msg::Note(note) => self.note = note,
             Msg::Engine { id, result } => {
                 if id == self.settings.engine {
+                    self.note = None;
                     // ignore a start that a newer engine choice replaced
                     self.engine = match result {
                         Ok(id) => EngineState::Ready(id),
@@ -431,7 +465,9 @@ fn tray_glyph() -> tray_icon::Icon {
         let x0 = 7 + i * 7;
         for y in (S - h) / 2..(S + h) / 2 {
             for x in x0..x0 + 4 {
-                px[(y * S + x) * 4 + 3] = 255; // black, opaque: macOS tints template images
+                // Black on macOS, which tints template images; mid grey elsewhere, readable on light and dark trays.
+                let grey = if cfg!(target_os = "macos") { 0 } else { 0x90 };
+                px[(y * S + x) * 4..][..4].copy_from_slice(&[grey, grey, grey, 255]);
             }
         }
     }

@@ -21,6 +21,7 @@ from cadence.host.client import EngineClient, EngineDied
 
 
 RUST_HOST = Path(__file__).resolve().parents[2] / "target" / "release" / "cadence-engine-host"
+GGUF_HOST = RUST_HOST.with_name("cadence-gguf-host")
 
 
 class StartFailed(Exception):
@@ -150,13 +151,17 @@ class EngineManager:
             raise StartFailed(f"{engine_id}: {type(e).__name__}: {e}") from e
 
     def _command(self, engine_id: str, sock: str) -> list[str]:
-        """Python host by default; the Rust Nano host (crates/cadence-nano) for manifest entries with runtime = "rust"."""
+        """Python host by default; the Rust Nano hosts for manifest entries with runtime = "rust" (MLX,
+        crates/cadence-nano) or "gguf" (transcribe.cpp, crates/cadence-gguf)."""
         entry = load_manifest(self._manifest).get(engine_id, {}) if self._manifest.exists() else {}
-        if entry.get("runtime") != "rust":  # unknown ids fail inside the Python host, as before
+        runtime = entry.get("runtime")
+        if runtime not in ("rust", "gguf"):  # unknown ids fail inside the Python host, as before
             return [sys.executable, "-m", "cadence.host.server", "--socket", sock, "--engine-id", engine_id, *self._extra]
-        binary = os.environ.get("CADENCE_NANO_HOST", str(RUST_HOST))
+        crate, env, default = (("cadence-nano", "CADENCE_NANO_HOST", RUST_HOST) if runtime == "rust"
+                               else ("cadence-gguf", "CADENCE_GGUF_HOST", GGUF_HOST))
+        binary = os.environ.get(env, str(default))
         if not os.path.exists(binary):
-            raise StartFailed(f"{engine_id}: {binary} not built (cargo build --release -p cadence-nano)")
+            raise StartFailed(f"{engine_id}: {binary} not built (cargo build --release -p {crate})")
         model = str(self._manifest.parent / entry["model"]) if is_local(entry["model"]) else entry["model"]
         return [binary, "--socket", sock, "--engine-id", engine_id, "--model", model, "--license", entry.get("license", "")]
 

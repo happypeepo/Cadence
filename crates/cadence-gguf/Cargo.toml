@@ -1,0 +1,21 @@
+[package]
+name = "cadence-gguf"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-platform engine host for Cohere Transcribe 2 Nano: GGUF on ggml via transcribe.cpp (as Handy does)"
+license = "Apache-2.0"
+
+[[bin]]
+name = "cadence-gguf-host"
+path = "src/bin/cadence-gguf-host.rs"
+
+[dependencies]
+serde_json = "1"
+anyhow = "1"
+
+# CPU everywhere; Metal on Apple Silicon. shortcut: no Vulkan/CUDA on Windows/Linux (needs the Vulkan SDK in CI
+# and ships extra DLLs); add the "vulkan" feature there if CPU latency is too slow.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+transcribe-cpp = { version = "0.6.0", default-features = false, features = ["metal"] }
+[target.'cfg(not(all(target_os = "macos", target_arch = "aarch64")))'.dependencies]
+transcribe-cpp = { version = "0.6.0", default-features = false }

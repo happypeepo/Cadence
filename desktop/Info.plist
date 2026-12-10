@@ -2,6 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <!-- Menu-bar app: no Dock icon (the app also sets the Accessory activation policy at runtime). -->
+  <key>LSUIElement</key>
+  <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>Cadence records your voice while you hold the dictation hotkey and transcribes it on this Mac.</string>
 </dict>

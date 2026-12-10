@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/cadence-nano", "crates/cadence-notch", "desktop"]
+members = ["crates/cadence-nano", "crates/cadence-gguf", "crates/cadence-notch", "desktop"]
 
 # Resampling (rubato's generic code is compiled into the app crate) takes ~250 ms per utterance unoptimized.
 [profile.dev.package.cadence-desktop]
