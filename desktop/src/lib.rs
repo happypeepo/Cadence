@@ -419,7 +419,7 @@ impl App for Cadence {
 }
 
 fn window_options() -> Options {
-    view::options(Options::new("Cadence").size(440, 470).resizable(false).centered())
+    view::options(Options::new("Cadence").size(520, 520).resizable(false).centered())
 }
 
 /// A 22 px template glyph for the menu bar: five sound bars, drawn here so no image decoder is needed.
@@ -438,22 +438,26 @@ fn tray_glyph() -> tray_icon::Icon {
     tray_icon::Icon::from_rgba(px, S as u32, S as u32).expect("valid icon")
 }
 
-/// No Dock icon when run unbundled (a bundle sets LSUIElement instead).
+/// No Dock icon. A bundle sets LSUIElement; an unbundled run (dev) switches at runtime, after winit has made
+/// it a regular app. That switch can leave the app hidden, so un-hide it straight away.
 #[cfg(target_os = "macos")]
 fn menu_bar_only() {
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
     if let Some(mtm) = objc2::MainThreadMarker::new() {
         NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     }
+    bring_to_front();
 }
 
-/// An accessory app's window doesn't come forward on its own.
+/// An accessory app's window doesn't come forward on its own, and may have been hidden.
 #[cfg(target_os = "macos")]
 fn bring_to_front() {
     use objc2_app_kit::NSApplication;
     if let Some(mtm) = objc2::MainThreadMarker::new() {
+        let app = NSApplication::sharedApplication(mtm);
+        app.unhide(None);
         #[allow(deprecated)]
-        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+        app.activateIgnoringOtherApps(true);
     }
 }
 

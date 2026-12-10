@@ -1,6 +1,6 @@
-//! The settings and status window: terminal-styled, monospace, square corners, one accent colour.
-//! Layout, top to bottom: ASCII wordmark, a status line and a prompt line, the last dictation, a few
-//! `key  value` settings rows, a one-line footer.
+//! The window, styled like a terminal coding agent: a bordered welcome banner, the last dictation shown
+//! as a call and its `⎿` result, a `/config`-like settings list, and a `>` prompt box with a status line
+//! under it. Monospace throughout, one green accent.
 
 use std::time::Duration;
 
@@ -9,22 +9,16 @@ use cpui::{BaseColor, Color, FontSpec, Options, Theme, Ui};
 use crate::hotkey::{self, Mode};
 use crate::{Cadence, EngineState, LANGUAGES};
 
-const WORDMARK: [&str; 3] = [
-    "┌─┐┌─┐┌┬┐┌─┐┌┐┌┌─┐┌─┐",
-    "│  ├─┤ ││├┤ ││││  ├┤ ",
-    "└─┘┴ ┴─┴┘└─┘┘└┘└─┘└─┘",
-];
-const KEY_WIDTH: f32 = 96.0;
+const KEY_WIDTH: f32 = 112.0;
+const VALUE_WIDTH: f32 = 230.0;
 const PAD: f32 = 20.0;
-/// Advance of one character at 12 px, rounded up so the rule never wraps (SF Mono ~0.62 em, Menlo 0.6 em).
-const CHAR_WIDTH: f32 = 7.6;
 
 /// Monospace everywhere, square corners, compact rows, green accent.
 pub fn options(o: Options) -> Options {
     let tune = |t: Theme, accent: u32| {
         t.with_base_color(BaseColor::Neutral)
             .with_accent(Color::hex(accent))
-            .with_font_size(12.0)
+            .with_font_size(13.0)
             .with_radius(0.0)
             .compact()
     };
@@ -45,18 +39,10 @@ fn language_name(code: &str) -> &'static str {
 
 fn engine_name(id: &str) -> String {
     match id {
-        "nano-q4" => "nano · gpu".into(),
-        "nano-q4-python" => "nano · python ref".into(),
+        "nano-q4" => "nano (fast, default)".into(),
+        "nano-q4-python" => "nano (python, for testing)".into(),
         other => other.into(),
     }
-}
-
-/// `── title ──────`, as wide as the content. Sized in characters (monospace) rather than truncated, so it
-/// ends on a full dash instead of an ellipsis.
-fn rule(ui: &mut Ui<'_>, title: &str) {
-    let chars = ((ui.window_size().0 - 2.0 * PAD) / CHAR_WIDTH).floor() as usize;
-    let fill = chars.saturating_sub(title.chars().count() + 4);
-    ui.text(format_args!("── {title} {}", "─".repeat(fill))).muted();
 }
 
 pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
@@ -80,138 +66,179 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
         }
     }
 
-    ui.column().w_fill().p(PAD).gap(14).children(|ui| {
-        // header
-        ui.row().w_fill().justify_between().children(|ui| {
-            ui.column().children(|ui| {
-                for line in WORDMARK {
-                    ui.text(line).text_color(t.foreground);
-                }
+    let keys: Vec<String> = hotkey::display(&app.settings.hotkey).split(' ').map(String::from).collect();
+    let keys_text = keys.join(" ");
+
+    ui.column().w_fill().h_fill().p(PAD).gap(16).children(|ui| {
+        // welcome box, like a terminal app's banner
+        ui.column().w_fill().px(16).py(12).gap(6).border(1, ok).rounded(8).children(|ui| {
+            ui.row().gap(8).children(|ui| {
+                ui.text("✦").text_color(ok);
+                ui.text("Welcome to Cadence").font_semibold();
             });
-            ui.text(format_args!("v{}", env!("CARGO_PKG_VERSION"))).muted().text_sm();
+            ui.text("  local dictation, on this computer").muted();
+            let engine = match &app.engine {
+                EngineState::Ready(id) => engine_name(id),
+                EngineState::Starting => "starting…".into(),
+                EngineState::Failed(_) => "stopped".into(),
+            };
+            ui.text(format_args!("  engine: {engine}")).muted();
         });
 
-        // status
-        ui.column().gap(2).children(|ui| {
-            let (dot, colour, state) = match (&app.engine, app.listening, app.transcribing) {
-                (EngineState::Failed(_), ..) => ("✗", bad, "engine stopped".to_string()),
-                (EngineState::Starting, ..) => ("◌", t.muted_foreground, "starting engine…".to_string()),
-                (_, true, _) => ("●", bad, "listening".to_string()),
-                (_, _, true) => ("◐", ok, "transcribing…".to_string()),
-                (EngineState::Ready(id), ..) => ("●", ok, format!("ready · {}", engine_name(id))),
-            };
-            ui.row().gap(8).children(|ui| {
-                ui.text(dot).text_color(colour);
-                ui.text(state);
-            });
-            let keys = hotkey::display(&app.settings.hotkey);
-            let prompt = match (&app.engine, app.listening, app.settings.mode) {
-                (EngineState::Failed(_), ..) => "fix the engine, then retry".to_string(),
-                (EngineState::Starting, ..) => "loading the model, a few seconds".to_string(),
-                (_, true, Mode::Hold) => format!("release {keys} to finish"),
-                (_, true, Mode::Toggle) => format!("press {keys} to finish"),
-                (_, false, Mode::Hold) => format!("hold {keys} and talk"),
-                (_, false, Mode::Toggle) => format!("press {keys} to start"),
-            };
-            ui.row().gap(8).children(|ui| {
-                ui.text(">").muted();
-                ui.text(format_args!("{prompt}_")).muted();
-            });
-            if let EngineState::Failed(e) = &app.engine {
-                ui.text(e).muted().text_sm();
-                if ui.button("[ retry ]").ghost().small().clicked() {
-                    app.start_engine();
-                }
-            }
-            if let Some(note) = &app.note {
-                ui.text(format_args!("! {note}")).text_color(bad).text_sm();
-            }
-        });
-
-        // last dictation
-        ui.column().w_fill().gap(6).children(|ui| {
-            rule(ui, "last");
-            match &app.last {
-                Some(last) => {
-                    let text = if last.text.is_empty() { "(no speech heard)" } else { last.text.as_str() };
-                    ui.text(text).selectable();
+        // the last dictation, shown like a tool call and its result
+        match &app.last {
+            Some(last) => {
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.row().gap(8).children(|ui| {
+                        ui.text("●").text_color(ok);
+                        let text = if last.text.is_empty() { "(no speech heard)" } else { last.text.as_str() };
+                        ui.text(text).selectable();
+                    });
                     let copied = app.copied_at.is_some_and(|at| at.elapsed() < Duration::from_millis(1500));
-                    ui.row().w_fill().justify_between().items_center().children(|ui| {
-                        ui.text(format_args!("{:.1}s spoken · text in {:.0}ms", last.audio_s, last.stop_to_text_ms))
-                            .muted()
-                            .text_sm();
-                        let label = if copied { "[ copied ]" } else { "[ copy ]" };
-                        if ui.button(label).ghost().small().clicked() {
+                    ui.row().gap(8).items_center().children(|ui| {
+                        ui.text("  ⎿").muted();
+                        ui.text(format_args!("{:.1} s of speech · pasted in {:.0} ms", last.audio_s, last.stop_to_text_ms))
+                            .muted();
+                        let label = if copied { "copied" } else { "copy" };
+                        if ui.button(label).ghost().small().aria_label("Copy the last dictation").clicked() {
                             ui.copy_text(&last.text);
                             app.copied_at = Some(std::time::Instant::now());
                             ui.request_repaint_after(Duration::from_millis(1600));
                         }
                     });
-                }
-                None => {
-                    ui.text("nothing yet. dictated text is typed where your cursor is.").muted();
-                }
+                });
             }
-        });
+            None => {
+                ui.column().gap(4).children(|ui| {
+                    ui.text("Tips for getting started:").muted();
+                    ui.text(format_args!(" 1. Click into any app where you type")).muted();
+                    ui.text(format_args!(" 2. Hold {keys_text} and talk, then let go")).muted();
+                    ui.text(" 3. Your words are typed in for you").muted();
+                });
+            }
+        }
 
-        // settings
-        ui.column().w_fill().gap(8).children(|ui| {
-            rule(ui, "settings");
+        // settings, like a /config list: click a value to change it
+        ui.column().w_fill().gap(2).children(|ui| {
+            ui.text("Settings").font_semibold();
             let mut next = app.settings.clone();
 
-            ui.row().items_center().children(|ui| {
-                ui.text("shortcut").muted().w(KEY_WIDTH);
-                let label = if app.capturing_hotkey {
-                    "[ press keys · esc ]".to_string()
+            ui.row().gap(4).items_center().children(|ui| {
+                ui.text("  shortcut").muted().w(KEY_WIDTH);
+                if app.capturing_hotkey {
+                    ui.text("press the new keys…").text_color(ok).w(VALUE_WIDTH);
+                    if ui.button("cancel").ghost().small().clicked() {
+                        app.capturing_hotkey = false;
+                    }
                 } else {
-                    format!("[ {} ]", hotkey::display(&app.settings.hotkey))
-                };
-                if ui.button(label).ghost().small().aria_label("Dictation shortcut. Change").clicked() {
-                    app.save_error = None;
-                    app.capturing_hotkey = !app.capturing_hotkey;
+                    ui.text(&keys_text).w(VALUE_WIDTH);
+                    if ui.button("change").ghost().small().aria_label("Change the dictation shortcut").clicked() {
+                        app.save_error = None;
+                        app.capturing_hotkey = true;
+                    }
                 }
             });
 
-            ui.row().items_center().children(|ui| {
-                ui.text("mode").muted().w(KEY_WIDTH);
-                ui.row().gap(16).children(|ui| {
-                    ui.radio(&mut next.mode, Mode::Hold, "hold");
-                    ui.radio(&mut next.mode, Mode::Toggle, "toggle");
-                });
-            });
+            let modes = [(Mode::Hold, "hold to talk".to_string()), (Mode::Toggle, "press to start and stop".to_string())];
+            cycle_row(ui, "mode", &mut next.mode, &modes);
 
             let mics: Vec<(Option<String>, String)> = std::iter::once((None, "system default".to_string()))
                 .chain(app.microphones.iter().map(|m| (Some(m.clone()), m.to_lowercase())))
                 .collect();
-            ui.row().items_center().children(|ui| {
-                ui.text("mic").muted().w(KEY_WIDTH);
-                ui.select(&mut next.microphone, &mics).w(240);
-            });
+            cycle_row(ui, "microphone", &mut next.microphone, &mics);
 
-            let langs: Vec<(Option<String>, &str)> = std::iter::once((None, "auto-detect"))
-                .chain(LANGUAGES.iter().map(|c| (Some(c.to_string()), language_name(c))))
+            let langs: Vec<(Option<String>, String)> = std::iter::once((None, "detect automatically".to_string()))
+                .chain(LANGUAGES.iter().map(|c| (Some(c.to_string()), language_name(c).to_string())))
                 .collect();
-            ui.row().items_center().children(|ui| {
-                ui.text("language").muted().w(KEY_WIDTH);
-                ui.select(&mut next.language, &langs).w(240);
-            });
+            cycle_row(ui, "language", &mut next.language, &langs);
 
             if app.engines.len() > 1 {
                 let engines: Vec<(String, String)> = app.engines.iter().map(|e| (e.clone(), engine_name(e))).collect();
-                ui.row().items_center().children(|ui| {
-                    ui.text("engine").muted().w(KEY_WIDTH);
-                    ui.select(&mut next.engine, &engines).w(240);
-                });
+                cycle_row(ui, "engine", &mut next.engine, &engines);
             }
 
             if let Some(e) = &app.save_error {
-                ui.text(format_args!("! {e}")).text_color(bad).text_sm();
+                ui.text(format_args!("  ✗ {e}")).text_color(bad);
             }
             if next != app.settings {
                 app.apply(next);
             }
         });
 
-        ui.text("runs on this computer · audio and text never leave it").muted().text_sm();
+        ui.spacer();
+
+        // the prompt box: what to do right now
+        ui.column().w_fill().gap(6).children(|ui| {
+            if let EngineState::Failed(e) = app.engine.clone() {
+                ui.row().gap(8).items_center().children(|ui| {
+                    ui.text(format_args!("✗ engine stopped: {e}")).text_color(bad).truncate();
+                    if ui.button("retry").ghost().small().clicked() {
+                        app.start_engine();
+                    }
+                });
+            }
+            if let Some(note) = &app.note {
+                ui.text(format_args!("✗ {note}")).text_color(bad);
+            }
+            let (border, prompt) = match (&app.engine, app.listening, app.transcribing, app.settings.mode) {
+                (_, true, _, Mode::Hold) => (bad, format!("listening… let go of {keys_text} to finish")),
+                (_, true, _, Mode::Toggle) => (bad, format!("listening… press {keys_text} to finish")),
+                (_, _, true, _) => (ok, "turning speech into text…".to_string()),
+                (EngineState::Starting, ..) => (t.border, "loading the speech model…".to_string()),
+                (EngineState::Failed(_), ..) => (t.border, "dictation is off until the engine runs".to_string()),
+                (_, _, _, Mode::Hold) => (t.border_strong, format!("hold {keys_text} and talk")),
+                (_, _, _, Mode::Toggle) => (t.border_strong, format!("press {keys_text} and talk")),
+            };
+            ui.row().w_fill().px(12).py(10).gap(8).border(1, border).rounded(8).children(|ui| {
+                ui.text(">").text_color(ok);
+                ui.text(prompt);
+            });
+            let (dot, colour, state) = match (&app.engine, app.listening, app.transcribing) {
+                (EngineState::Failed(_), ..) => ("✗", bad, "engine stopped"),
+                (EngineState::Starting, ..) => ("◌", t.muted_foreground, "starting"),
+                (_, true, _) => ("●", bad, "listening"),
+                (_, _, true) => ("◐", ok, "transcribing"),
+                (EngineState::Ready(_), ..) => ("●", ok, "ready"),
+            };
+            ui.row().w_fill().px(4).justify_between().children(|ui| {
+                ui.row().gap(6).children(|ui| {
+                    ui.text(dot).text_color(colour).text_sm();
+                    ui.text(state).muted().text_sm();
+                });
+                ui.text("nothing leaves this computer").muted().text_sm();
+            });
+        });
     });
+}
+
+/// `  key        value   ‹ ›`: the arrows step through `options`, wrapping around.
+fn cycle_row<V: Clone + PartialEq>(ui: &mut Ui<'_>, key: &str, value: &mut V, options: &[(V, String)]) {
+    let i = options.iter().position(|(v, _)| v == value).unwrap_or(0);
+    let n = options.len();
+    ui.row().gap(4).items_center().children(|ui| {
+        ui.text(format_args!("  {key}")).muted().w(KEY_WIDTH);
+        ui.text(&options[i].1).truncate().w(VALUE_WIDTH);
+        if ui.button("‹").ghost().small().aria_label(format!("Previous {key}")).clicked() {
+            *value = options[step(i, n, false)].0.clone();
+        }
+        if ui.button("›").ghost().small().aria_label(format!("Next {key}")).clicked() {
+            *value = options[step(i, n, true)].0.clone();
+        }
+    });
+}
+
+/// The next or previous index in a list of `n`, wrapping around.
+fn step(i: usize, n: usize, forward: bool) -> usize {
+    if forward { (i + 1) % n } else { (i + n - 1) % n }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn step_wraps_both_ways() {
+        assert_eq!(super::step(0, 3, false), 2);
+        assert_eq!(super::step(2, 3, true), 0);
+        assert_eq!(super::step(1, 3, true), 2);
+        assert_eq!(super::step(0, 1, true), 0);
+    }
 }
