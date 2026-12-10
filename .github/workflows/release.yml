@@ -19,7 +19,7 @@ jobs:
       matrix:
         include:
           - os: macos-15 # arm64
-            formats: dmg
+            formats: app,dmg # the .app is checked by release.sh; only the dmg is uploaded
             target_dir: target
             out: target/release/packages/*.dmg
           - os: windows-latest
