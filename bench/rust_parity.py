@@ -2,8 +2,11 @@
 
 uv run python -m bench.rust_parity [--n 50]   (cargo build --release -p cadence-nano first)
 
+Any two manifest engines, e.g. the GGUF host on the CPU against MLX:
+CADENCE_GGUF_BACKEND=cpu uv run python -m bench.rust_parity --engines nano-q4 nano-q4-gguf --langs en de es ja --out gguf_cpu
+
 Keeps both hosts loaded and alternates clips between them (one request at a time), and
-writes results/rust_parity/{rows.jsonl,summary.json}: identical-transcript rate, error rate per engine,
+writes results/<out>/{rows.jsonl,summary.json}: identical-transcript rate, error rate per engine,
 engine-side latency (excludes the socket), and each host process's RSS after warm-up and after the run.
 """
 
@@ -17,8 +20,7 @@ from bench.common import LANGS, RESULTS, ROOT, TRANSCRIPT_MODE, errors, load_fle
 from cadence.asr.base import Hints
 from cadence.host.manager import EngineManager
 
-RUST, PY = "nano-q4", "nano-q4-python"
-ENGINES = [RUST, PY]
+ENGINES = ["nano-q4", "nano-q4-python"]
 
 
 def run(clips):
@@ -48,30 +50,36 @@ def run(clips):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=50)
+    ap.add_argument("--engines", nargs=2, default=ENGINES)
+    ap.add_argument("--langs", nargs="+", default=LANGS)
+    ap.add_argument("--out", default="rust_parity")
     a = ap.parse_args()
-    clips = [(lang, i, c["audio"], c["ref"]) for lang in LANGS for i, c in enumerate(load_fleurs(lang, a.n))]
+    ENGINES[:] = a.engines
+    langs = a.langs
+    clips = [(lang, i, c["audio"], c["ref"]) for lang in langs for i, c in enumerate(load_fleurs(lang, a.n))]
     out, rss = run(clips)
 
+    A, B = ENGINES
     rows, summary = [], {"n_clips": len(clips), "engines": {}}
-    (rust, rust_rss), (py, py_rss) = (out[RUST], rss[RUST]), (out[PY], rss[PY])
     for lang, i, _, ref in clips:
-        r, p = rust[(lang, i)], py[(lang, i)]
-        rows.append({"lang": lang, "i": i, "ref": ref, "rust": r[0], "python": p[0], "identical": r[0] == p[0],
-                     "rust_s": r[1], "python_s": p[1]})
-    for e, res, rss in [(RUST, rust, rust_rss), (PY, py, py_rss)]:
+        r, p = out[A][(lang, i)], out[B][(lang, i)]
+        rows.append({"lang": lang, "i": i, "ref": ref, A: r[0], B: p[0], "identical": r[0] == p[0],
+                     f"{A}_s": r[1], f"{B}_s": p[1]})
+    for e in ENGINES:
+        res, rss_e = out[e], rss[e]
         lat = np.array([s for _, s in res.values()])
         per_lang = {}
-        for lang in LANGS:
+        for lang in langs:
             errs = [errors(ref, res[(lang, i)][0], lang) for l2, i, _, ref in clips if l2 == lang]
             per_lang[lang] = round(100 * sum(x for x, _ in errs) / sum(n for _, n in errs), 2)
         summary["engines"][e] = {"error_rate_mean": round(float(np.mean(list(per_lang.values()))), 2),
                                  "error_rate": per_lang, "p50_s": round(float(np.percentile(lat, 50)), 4),
-                                 "p95_s": round(float(np.percentile(lat, 95)), 4), "host_rss_mb_after_warmup": round(rss[0] / 2**20),
-                                 "host_rss_mb_after_run": round(rss[1] / 2**20)}
+                                 "p95_s": round(float(np.percentile(lat, 95)), 4), "host_rss_mb_after_warmup": round(rss_e[0] / 2**20),
+                                 "host_rss_mb_after_run": round(rss_e[1] / 2**20)}
     same = [r["identical"] for r in rows]
     summary["identical"] = round(sum(same) / len(same), 4)
-    summary["identical_by_lang"] = {l: round(np.mean([r["identical"] for r in rows if r["lang"] == l]), 3) for l in LANGS}
-    out = RESULTS / "rust_parity"
+    summary["identical_by_lang"] = {l: round(np.mean([r["identical"] for r in rows if r["lang"] == l]), 3) for l in langs}
+    out = RESULTS / a.out
     out.mkdir(parents=True, exist_ok=True)
     write_jsonl(out / "rows.jsonl", rows)
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
