@@ -184,7 +184,8 @@ Built in this order. Each item has a test with recorded audio before it counts a
    - Port `EngineManager` to Rust as the core's engine manager, keeping the same protocol and behaviour. Its tests reuse the Python fake engines (`tests/fakes_host.py`) as real host processes.
 1b. **Desktop skeleton.** A Tauri app with tray and menu-bar icon, global hotkey, settings (engine, language, wake word on or off) and a status view. It builds on macOS first, with CI builds for Windows and Linux from the start so nothing macOS-only creeps into the core.
 
-   **Status (2026-12-10): built on macOS** (`desktop/`, Tauri 2 + Svelte 5). Menu-bar only (no Dock icon); closing the window keeps it running. The global hotkey (default Alt+Space) supports hold-to-talk with tap-to-toggle, or toggle only. Settings (engine, language, hotkey, mode; wake word shown but disabled) are saved as JSON in the app config dir. On start it launches the selected engine host and checks it with `info`; the status view shows ready or the error. Tested: 6 Rust tests (hotkey logic, settings round trip, manifest order, real Rust host start/info/transcribe/error), `svelte-check`, the app launching under `npm run tauri dev` and spawning its host. Not tested: the window and tray by eye, the hotkey firing (both need someone at the screen). Not done: audio capture (item 2), so the hotkey only changes state; hot swap and health checks (the EngineManager port, item 1); Windows and Linux (the engine client uses Unix sockets); CI.
+   **Update (2026-12-10): the UI moved from Tauri + Svelte to [cpui](https://github.com/DEEIX-AI/cpui)**, a native Rust UI drawn on the CPU; the tray and global hotkey come from the `tray-icon` and `global-hotkey` crates. The window is terminal-styled: an ASCII wordmark, a status line and prompt, the last dictation with copy, and `key value` settings rows (shortcut recorder, hold/toggle, mic, language, engine). Measured: release binary 7.2 MB, 20 MB footprint at idle in one process (Tauri: 81 MB in four). Tested: 9 Rust tests; `examples/hotkey_e2e.rs` holds Alt+Space while `say` speaks into BlackHole and reads the text back from TextEdit, 4 of 5 runs pasted the transcript (the miss transcribed but TextEdit read back empty; not reproduced in 3 later runs); the window seen in dark mode by screenshot. Fixed on the way: enigo must press ⌘V on the main thread (it read the keyboard layout from a worker and crashed). Not checked: light mode by eye, the tray menu clicked, Windows and Linux.
+   Earlier status: built on macOS (`desktop/`, Tauri 2 + Svelte 5). Menu-bar only (no Dock icon); closing the window keeps it running. The global hotkey (default Alt+Space) supports hold-to-talk with tap-to-toggle, or toggle only. Settings (engine, language, hotkey, mode; wake word shown but disabled) are saved as JSON in the app config dir. On start it launches the selected engine host and checks it with `info`; the status view shows ready or the error. Tested: 6 Rust tests (hotkey logic, settings round trip, manifest order, real Rust host start/info/transcribe/error), `svelte-check`, the app launching under `npm run tauri dev` and spawning its host. Not tested: the window and tray by eye, the hotkey firing (both need someone at the screen). Not done: audio capture (item 2), so the hotkey only changes state; hot swap and health checks (the EngineManager port, item 1); Windows and Linux (the engine client uses Unix sockets); CI.
 1c. **Notch recording indicator (macOS).** Modelled on Megaphone's overlay (`Sources/RecordingOverlay.swift`, MIT): while dictating, a borderless, non-activating panel at screen-saver level sits around the camera notch so it never takes focus or covers content.
    - Notched displays: two "wings" flank the notch, a live waveform driven by the mic level on the left and a stop button on the right, with the middle left solid black so the cutout hides the seam. Width comes from `NSScreen.auxiliaryTopLeftArea` and `auxiliaryTopRightArea`; the height matches the menu bar, so nothing hangs below it.
    - Displays without a notch (external monitors, older Macs): the same content as a small pill centred under the menu bar.
@@ -341,7 +342,7 @@ cadence/
   asr/        engine contract, adapters, router, registry   (step 2.1)
   host/       engine host process and socket protocol       (step 3.1)
   pipeline/   VAD, endpointer, wake word, commands          (step 3)
-desktop/      Rust core + Tauri UI (macOS, Windows, Linux)   (step 3)
+desktop/      Rust core + cpui UI (macOS, Windows, Linux)   (step 3)
 crates/       Rust crates: cadence-nano (Nano q4 runtime + engine host)
 phone/        Flutter app (iOS + Android)                    (future work)
 bench/        harness (calls cadence.asr)
@@ -350,7 +351,7 @@ models.toml   installed engine manifest
 
 ## Decisions for the desktop prototype (2026-12-09)
 
-- **Tauri frontend:** Svelte with TypeScript.
+- **UI:** cpui (native Rust; replaced Tauri + Svelte on 2026-12-10).
 - **Global hotkey:** both modes. Hold to talk and release to send, or tap to start and tap again to stop, matching the phone app's button.
 - **Mac engine during the prototype:** the Rust core spawns the Rust engine host (`target/release/cadence-engine-host`) from the repo; the Python host is still reachable for `nano-q4-python`. Dev-only paths; packaging comes later.
 - **Cross-platform checks until a remote and CI exist:** `cargo check` for the Windows and Linux targets, run on the Mac, with OS-specific code behind `cfg` gates. This catches compile errors, not runtime behaviour.

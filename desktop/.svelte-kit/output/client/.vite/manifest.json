@@ -1,0 +1,85 @@
+{
+  ".svelte-kit/generated/client-optimized/app.js": {
+    "file": "_app/immutable/entry/app.Ba87WP_b.js",
+    "name": "entry/app",
+    "src": ".svelte-kit/generated/client-optimized/app.js",
+    "isEntry": true,
+    "imports": [
+      "_BeDYc0Wx.js",
+      "_CnIDGLQD.js"
+    ],
+    "dynamicImports": [
+      ".svelte-kit/generated/client-optimized/nodes/0.js",
+      ".svelte-kit/generated/client-optimized/nodes/1.js",
+      ".svelte-kit/generated/client-optimized/nodes/2.js",
+      ".svelte-kit/generated/shared/error-template.js"
+    ]
+  },
+  ".svelte-kit/generated/client-optimized/nodes/0.js": {
+    "file": "_app/immutable/nodes/0.C72xp6OT.js",
+    "name": "nodes/0",
+    "src": ".svelte-kit/generated/client-optimized/nodes/0.js",
+    "isEntry": true,
+    "imports": [
+      "_CnIDGLQD.js",
+      "_BeDYc0Wx.js"
+    ]
+  },
+  ".svelte-kit/generated/client-optimized/nodes/1.js": {
+    "file": "_app/immutable/nodes/1.lulnL522.js",
+    "name": "nodes/1",
+    "src": ".svelte-kit/generated/client-optimized/nodes/1.js",
+    "isEntry": true,
+    "imports": [
+      "_CnIDGLQD.js",
+      "_BeDYc0Wx.js",
+      "_Cu-p8REH.js"
+    ]
+  },
+  ".svelte-kit/generated/client-optimized/nodes/2.js": {
+    "file": "_app/immutable/nodes/2.iktWLVvw.js",
+    "name": "nodes/2",
+    "src": ".svelte-kit/generated/client-optimized/nodes/2.js",
+    "isEntry": true,
+    "imports": [
+      "_CnIDGLQD.js",
+      "_BeDYc0Wx.js"
+    ],
+    "css": [
+      "_app/immutable/assets/2.4JJzgSgG.css"
+    ]
+  },
+  ".svelte-kit/generated/shared/error-template.js": {
+    "file": "_app/immutable/chunks/Bjy-W4x2.js",
+    "name": "error-template",
+    "src": ".svelte-kit/generated/shared/error-template.js",
+    "isDynamicEntry": true
+  },
+  "_BeDYc0Wx.js": {
+    "file": "_app/immutable/chunks/BeDYc0Wx.js",
+    "name": "index-client"
+  },
+  "_CnIDGLQD.js": {
+    "file": "_app/immutable/chunks/CnIDGLQD.js",
+    "name": "disclose-version",
+    "imports": [
+      "_BeDYc0Wx.js"
+    ]
+  },
+  "_Cu-p8REH.js": {
+    "file": "_app/immutable/chunks/Cu-p8REH.js",
+    "name": "client",
+    "imports": [
+      "_BeDYc0Wx.js"
+    ]
+  },
+  "node_modules/@sveltejs/kit/src/runtime/client/entry.js": {
+    "file": "_app/immutable/entry/start.VPsu2VEl.js",
+    "name": "entry/start",
+    "src": "node_modules/@sveltejs/kit/src/runtime/client/entry.js",
+    "isEntry": true,
+    "imports": [
+      "_Cu-p8REH.js"
+    ]
+  }
+}

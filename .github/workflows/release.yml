@@ -1,5 +1,6 @@
 # Builds the desktop app for macOS (Apple Silicon), Windows x64 and Linux x64 on a version tag and attaches
-# the installers to a draft GitHub release. Unsigned: macOS Gatekeeper and Windows SmartScreen will warn.
+# the packages to a draft GitHub release. Packaging: cargo-packager via desktop/scripts/release.sh.
+# Unsigned: macOS Gatekeeper and Windows SmartScreen will warn.
 name: release
 
 on:
@@ -18,43 +19,41 @@ jobs:
       matrix:
         include:
           - os: macos-15 # arm64
-            bundles: app,dmg
+            formats: dmg
             target_dir: target
-            out: target/release/bundle/dmg/*.dmg
+            out: target/release/packages/*.dmg
           - os: windows-latest
-            bundles: nsis
+            formats: nsis
             # transcribe.cpp's CMake tree is deep; MSVC fails past 260-character paths.
             target_dir: C:/t
-            out: C:/t/release/bundle/nsis/*.exe
-          - os: ubuntu-22.04 # older glibc, so the AppImage runs on more distributions
-            bundles: appimage,deb
+            out: C:/t/release/packages/*.exe
+          - os: ubuntu-22.04 # older glibc, so the packages run on more distributions
+            formats: appimage,deb
             target_dir: target
             out: |
-              target/release/bundle/appimage/*.AppImage
-              target/release/bundle/deb/*.deb
+              target/release/packages/*.AppImage
+              target/release/packages/*.deb
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TARGET_DIR: ${{ matrix.target_dir }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ". -> ${{ env.CARGO_TARGET_DIR }}"
+          workspaces: ". -> ${{ matrix.target_dir }}"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager@0.11.8
       - name: Linux packages
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
-            libasound2-dev libxdo-dev
-      - name: Build
+          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libasound2-dev \
+            libx11-dev libxkbcommon-dev libfuse2
+      - name: Build and package
         shell: bash
-        run: bash desktop/scripts/release.sh --bundles ${{ matrix.bundles }}
+        run: bash desktop/scripts/release.sh ${{ matrix.formats }}
       - uses: actions/upload-artifact@v4
         with:
           name: cadence-${{ runner.os }}
@@ -74,7 +73,3 @@ jobs:
         with:
           draft: true
           files: dist/*
-          body: |
-            Cadence desktop (Tauri). Unsigned builds: on macOS right-click the app > Open the first time;
-            on Windows choose "More info > Run anyway". The model (~365 MB on macOS, ~528 MB elsewhere)
-            downloads on first start.

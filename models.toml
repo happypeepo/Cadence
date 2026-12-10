@@ -24,16 +24,16 @@ source = "https://huggingface.co/nativ-community/cohere-transcribe-2.0-nano-4bit
 "tokenizer.json" = "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5"
 "tokenizer_config.json" = "9acb489676f6933e83f121cb0974d1f055b283dca5b7bf7c99cc647c7942abc3"
 
-# Default on Windows and Linux: the same model at Q8_0 on transcribe.cpp (GGUF/ggml), as Handy 0.10 runs it.
-# CPU there; Metal on Apple Silicon. Needs `cargo build --release -p cadence-gguf`.
-[nano-q8-gguf]
+# Default on Windows and Linux: the same model at 4-bit (Q4_K_M) on transcribe.cpp (GGUF/ggml), the runtime
+# Handy 0.10 uses. CPU there; Metal on Apple Silicon. Needs `cargo build --release -p cadence-gguf`.
+[nano-q4-gguf]
 family = "cohere"
-model = "models/nano-q8-gguf"
+model = "models/nano-q4-gguf"
 license = "Apache-2.0"
 runtime = "gguf"
 source = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11"
-[nano-q8-gguf.files]
-"cohere-transcribe-2.0-nano-Q8_0.gguf" = "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89"
+[nano-q4-gguf.files]
+"cohere-transcribe-2.0-nano-Q4_K_M.gguf" = "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81"
 
 # Same model on the Python host (mlx-audio): the reference for parity tests (bench/rust_parity.py).
 [nano-q4-python]

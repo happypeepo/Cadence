@@ -2,7 +2,36 @@
 
 Local dictation for macOS on Apple Silicon. Hold a hotkey, talk, release: the words are typed into whatever app you're in. Speech recognition runs on the Mac's GPU. No audio or text leaves the machine.
 
-**Status (2026-12-10): a working prototype, not a release.** The menu-bar app records, transcribes and pastes. Not built yet: the voice-activity endpointing, the wake word, voice commands, packaging, Windows and Linux. The full plan with every decision and measurement is in [`docs/plan.md`](docs/plan.md).
+**Status (2026-12-10): early.** The menu-bar app records, transcribes and pastes. Not built yet: voice-activity endpointing, the wake word and voice commands. The full plan with every decision and measurement is in [`docs/plan.md`](docs/plan.md).
+
+## Install
+
+Download the latest release from the [Releases page](https://github.com/happypeepo/Cadence/releases), open it, and it's ready: Cadence lives in the menu bar. Hold **Alt+Space**, talk, and let go; the text appears in the app you're typing in.
+
+Two versions:
+- **Cadence:** macOS (Apple Silicon), Windows and Linux. It uses the Nano model described below, with all 14 languages.
+- **Cadence for Mac (Swift):** a native Mac app that uses Apple's built-in speech recognition (SpeechAnalyzer) instead, so there's no model download.
+
+On first use, allow microphone access, and allow Cadence under System Settings → Privacy & Security → Accessibility so it can paste. Per-platform details are in each version's section below.
+
+## Compared with Handy and Wispr Flow
+
+| | Cadence | Handy | Wispr Flow |
+|---|---|---|---|
+| Where speech is transcribed | **On your Mac** | On your computer | Wispr's servers ("Transcription always occurs on the cloud") |
+| Works offline | **Yes** | Yes | No, needs an internet connection |
+| Price | **Free, no word limit** | Free, no word limit | Free with a weekly word limit; Pro $15/month ($12 billed yearly) |
+| Model download for 14 languages | **350 MB** (Nano, 4-bit) | ~1.8 GB (Cohere Transcribe); Parakeet V3 is ~478 MB but covers 9 of these 14 | None: cloud |
+| Error rate, FLEURS, 14 languages (lower is better) | **6.41%** | 7.67% with Whisper large-v3-turbo; Parakeet V3 10.18% on its 9 languages (Cadence 6.67% on the same) | Not measured |
+| Engine time per 7–13 s clip, M4 MacBook Air | **114 ms** p50 | Not measured as Handy | Not measured |
+| Languages | 14 | 14 to 99+, depending on the model | 100+ |
+| Platforms | macOS, Apple Silicon | macOS, Windows, Linux | Mac, Windows, iPhone, Android |
+| Source code | **Open source (MIT)** | Open source (MIT) | Closed |
+| AI clean-up and rewriting | No | Optional, off by default; sends text to an LLM provider you choose, or Apple Intelligence on device | Yes: removes filler words and self-corrections; Command Mode rewrites selected text (paid plans) |
+| Hands-free start | Planned: wake word, voice commands | No | Hands-free mode; "Hey Flow" commands with Command Mode on |
+
+- **How the error rates were measured:** the Handy column is the open models Handy offers (Whisper large-v3-turbo, Parakeet V3), run through mlx-audio on the same 700 FLEURS clips as Cadence, not Handy's own runtime. Handy can also run Cohere Transcribe, the model family Cadence uses, so with that model the accuracy gap shrinks or closes. Wispr Flow wasn't tested.
+- **Sources for the other apps** (checked 2026-12-10): [handy.computer docs](https://handy.computer/docs/models), [Handy on GitHub](https://github.com/cjpais/Handy), [Wispr Flow pricing](https://wisprflow.ai/pricing), [Wispr Flow data controls](https://wisprflow.ai/data-controls), [Wispr Flow Command Mode](https://docs.wisprflow.ai/articles/4816967992-how-to-use-command-mode).
 
 ## Numbers
 
@@ -43,6 +72,8 @@ Cadence uses one model, Cohere Transcribe Nano at 4-bit (`nano-q4`), for 14 lang
 | Model on disk (`nano-q4`) | 350 MB, all 14 languages |
 | Engine host binary (Rust) | 20 MB |
 | Model resident memory | 397 MB, peak GPU memory 506 MB (Python host, step 1; the Rust host isn't measured separately) |
+| Desktop app binary (release, macOS) | 7.2 MB |
+| Desktop app memory at idle | 20 MB footprint, one process, plus the engine host. The earlier Tauri + Svelte build used 81 MB across four processes (app and WebKit) |
 | App bundle | not measured: there's no packaged build yet |
 
 ## How it works
@@ -58,10 +89,10 @@ flowchart LR
         frontend[Mel frontend] --> encoder[Conformer encoder] --> decoder[Decoder]
     end
     host -->|transcript JSON| insert[Paste into focused app<br/>clipboard + ⌘V, clipboard restored]
-    host --> window[Menu-bar window<br/>last text, timings, settings]
+    host --> window[Menu-bar window, cpui<br/>last text, timings, settings]
 ```
 
-- **Two processes.** The menu-bar app (Rust, Tauri) owns the hotkey, the mic, pasting and the UI. Speech recognition runs in a separate engine host. A crash or model swap there never takes the app down, and the host exits by itself if the app dies.
+- **Two processes.** The menu-bar app (Rust, [cpui](https://github.com/DEEIX-AI/cpui)) owns the hotkey, the mic, pasting and the UI. Speech recognition runs in a separate engine host. A crash or model swap there never takes the app down, and the host exits by itself if the app dies.
 - **Engines are plug-ins.** Every engine is an entry in [`models.toml`](models.toml) behind one socket protocol: a 4-byte length, a JSON header, then raw audio. Changing the default model means editing the manifest, not code.
 - **Two engine hosts:**
   - **Rust** (`crates/cadence-nano`, the default): a port of the mlx-audio Nano model onto MLX through `mlx-rs`, so the Mac app needs no Python.
@@ -72,7 +103,7 @@ flowchart LR
 
 | Part | Built with |
 |---|---|
-| Desktop app | Rust, Tauri 2, Svelte 5 + TypeScript (SvelteKit, static) |
+| Desktop app | Rust; UI in cpui (native, drawn on the CPU, no web view), tray-icon, global-hotkey |
 | Audio | cpal (capture), rubato (resampling) |
 | Pasting | arboard (clipboard), enigo (keystrokes) |
 | Notch indicator | objc2 `NSPanel` (`crates/cadence-notch`) |
@@ -83,7 +114,7 @@ flowchart LR
 ## Repo layout
 
 ```
-desktop/              menu-bar app (Tauri): src-tauri/ is the Rust side, src/ the Svelte window
+desktop/              menu-bar app: src/lib.rs runs it, src/view.rs draws the terminal-style window
 crates/cadence-nano/  Rust engine host: Nano model on MLX
 crates/cadence-notch/ macOS notch recording indicator
 cadence/              Python: engine contract and adapters (asr/), engine host and manager (host/), phone receiver (phone/)
@@ -94,61 +125,6 @@ docs/                 plan, step 1 analysis, phone protocol
 tests/                Python tests
 ```
 
-## Run it
+## License
 
-Needs an Apple Silicon Mac, Rust, Node 22 and [uv](https://docs.astral.sh/uv/).
-
-```bash
-uv sync
-```
-
-```bash
-cargo build --release -p cadence-nano
-```
-
-```bash
-cd desktop && npm install && npm run tauri dev
-```
-
-The model goes in `models/nano-q4`. `bench/step1.sh` converts it from the Hub weights. The default hotkey is Alt+Space. Pasting needs Accessibility permission (System Settings → Privacy & Security → Accessibility).
-
-Tests:
-
-```bash
-cargo test -p cadence-desktop -p cadence-nano -p cadence-notch
-```
-
-```bash
-uv run pytest -m "not models"
-```
-
-## Cadence for macOS, Windows and Linux (Tauri)
-
-The menu-bar/tray app in [`desktop/`](desktop) (Tauri 2 + Svelte 5, Rust core). Hold **Alt+Space**, talk, let go: the audio is transcribed locally and pasted into the focused app. The same model, Cohere Transcribe 2 Nano (14 languages), runs on every platform; only the runtime differs.
-
-**Download (v0.1.0):** [Releases page](https://github.com/happypeepo/Cadence/releases/tag/v0.1.0)
-- macOS, Apple Silicon: [`Cadence_0.1.0_aarch64.dmg`](https://github.com/happypeepo/Cadence/releases/download/v0.1.0/Cadence_0.1.0_aarch64.dmg)
-- Windows x64: [`Cadence_0.1.0_x64-setup.exe`](https://github.com/happypeepo/Cadence/releases/download/v0.1.0/Cadence_0.1.0_x64-setup.exe)
-- Linux x64: [`Cadence_0.1.0_amd64.AppImage`](https://github.com/happypeepo/Cadence/releases/download/v0.1.0/Cadence_0.1.0_amd64.AppImage) or [`Cadence_0.1.0_amd64.deb`](https://github.com/happypeepo/Cadence/releases/download/v0.1.0/Cadence_0.1.0_amd64.deb)
-
-The builds are **unsigned**: on macOS right-click the app and choose Open the first time; on Windows choose More info → Run anyway. The model is not in the installer: it downloads on first start into the app's data folder (progress shows in the window) from a pinned Hugging Face revision, and every file is checked against its sha256 in [`models.toml`](models.toml).
-
-| Platform | Engine (`models.toml` id) | Runtime | Model download | Status |
-|---|---|---|---|---|
-| macOS, Apple Silicon | `nano-q4` (default) | MLX, Rust host [`crates/cadence-nano`](crates/cadence-nano), GPU | 365 MB | built in CI, run end to end on an M4 Mac |
-| macOS, Apple Silicon | `nano-q8-gguf` (selectable) | transcribe.cpp, Metal | 528 MB | built in CI |
-| Windows x64 | `nano-q8-gguf` | transcribe.cpp (GGUF on ggml), CPU | 528 MB | **built in CI only, not run** |
-| Linux x64 | `nano-q8-gguf` | transcribe.cpp, CPU | 528 MB | **built in CI only, not run** |
-
-`nano-q8-gguf` is the runtime Handy uses for this model: [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) with the Q8_0 GGUF from `handy-computer/cohere-transcribe-2.0-nano-gguf`, hosted by [`crates/cadence-gguf`](crates/cadence-gguf). Both hosts speak the same socket protocol; on Windows it runs over a loopback TCP port instead of a Unix socket. Intel Macs and Windows/Linux GPUs (Vulkan, CUDA) are not built.
-
-**Measured** (M4 MacBook Air, 2026-12-10; FLEURS, 50 clips per language, both hosts loaded, clips alternated, `bench/rust_parity.py`; GGUF forced onto the CPU with `CADENCE_GGUF_BACKEND=cpu`, as it runs on Windows/Linux). Error rate is WER (CER for ja); latency is engine time per clip, back to back:
-
-| | en | de | es | fr | ja | mean | p50 / p95 latency | host RSS |
-|---|---|---|---|---|---|---|---|---|
-| `nano-q4`, MLX, GPU | 5.69% | 4.19% | 4.37% | 6.63% | 5.63% | 5.30% | 130 / 214 ms | 355 MB |
-| `nano-q8-gguf`, transcribe.cpp, CPU | 5.69% | 4.28% | 4.21% | 6.41% | 5.71% | 5.26% | 335 / 654 ms | 567 MB |
-
-Same accuracy (83% of transcripts identical); the CPU path is about 2.6× slower at p50 on this Mac. Windows/Linux CPU latency depends on the machine and is **not measured**. Not measured either: the installers' sizes on disk after install, and the GGUF host on Metal.
-
-**Build it yourself:** `bash desktop/scripts/release.sh` builds the engine host(s), stages them as Tauri sidecars and runs `tauri build`. CI: [`.github/workflows/release.yml`](.github/workflows/release.yml) builds all three platforms on a `v*` tag and attaches the installers to a release.
+MIT, see [`LICENSE`](LICENSE). Model weights keep their own licenses (listed in [`models.toml`](models.toml) and [`docs/plan.md`](docs/plan.md)).

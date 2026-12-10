@@ -1,8 +1,0 @@
-{
-  "$schema": "https://schema.tauri.app/config/2",
-  "bundle": {
-    "externalBin": ["binaries/cadence-engine-host", "binaries/cadence-gguf-host"],
-    "resources": { "../../models.toml": "models.toml" },
-    "macOS": { "files": { "MacOS/mlx.metallib": "binaries/mlx.metallib" } }
-  }
-}
