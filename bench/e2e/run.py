@@ -177,6 +177,16 @@ class CadenceApp(App):
     hotkey = "alt+space"
     models = [str(HOME / "Library" / "Application Support" / "dev.cadence.desktop" / "models")]
 
+    def start(self):
+        # A child of this process, so it inherits this terminal's microphone and Accessibility grants; an unsigned
+        # app started with `open` would need its own, given by hand in System Settings.
+        self.proc = subprocess.Popen([str(Path(self.bundle) / "Contents" / "MacOS" / self.process)],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(8)  # engine start; the model must already be downloaded
+
+    def stop(self):
+        self.proc.terminate()
+
 
 APPS = {a.name: a for a in (FakeApp, CadenceApp)}
 
@@ -352,12 +362,12 @@ def main():
                     print(f"{x.name:8} {clip['set']}/{clip['id']}: skipped, TextEdit lost focus", flush=True)
                     skipped += 1
                     continue
-            if skipped > 5:
-                print("TextEdit keeps losing focus; stopping so no app types into another window", flush=True)
-                break
                 rows[x.name].append(r)
                 print(f"{x.name:8} {clip['set']}/{clip['id']}: {r['eos_to_final_ms']} ms  {r['errors']}/{r['words']}  {r['hyp'][:60]!r}",
                       flush=True)
+            if skipped > 5:
+                print("TextEdit keeps losing focus; stopping so no app types into another window", flush=True)
+                break
             if k % 10 == 0:
                 load.setdefault("during", set()).update(other_load())
     finally:
