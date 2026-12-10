@@ -153,6 +153,14 @@ fn main() -> Result<()> {
             std::process::exit(0);
         }
     });
+    // Bundled macOS .app stores mlx.metallib in Contents/Resources/ (Contents/MacOS/ may only hold Mach-O binaries).
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(metallib) = exe.parent().map(|d| d.join("../Resources/mlx.metallib")).filter(|p| p.exists()) {
+            if let Some(s) = metallib.to_str() {
+                let _ = mlx_rs::metal::set_metallib_path(s);
+            }
+        }
+    }
     // A load failure exits non-zero with the error on stderr, before READY.
     let nano = Nano::load(&a.model).with_context(|| format!("loading {}", a.model))?;
     let listener = UnixListener::bind(&a.socket).with_context(|| format!("binding {}", a.socket))?;

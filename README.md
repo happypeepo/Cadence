@@ -33,7 +33,7 @@ On first use:
 | Linux x64, other | [`Cadence_0.1.0_x86_64-linux.tar.gz`](https://github.com/happypeepo/Cadence/releases/download/v0.1.0/Cadence_0.1.0_x86_64-linux.tar.gz) | Unpack anywhere and run `cadence-desktop` |
 
 **First start:**
-- **The builds aren't signed yet.** On macOS, right-click Cadence in Applications, choose Open, then Open again (or System Settings → Privacy & Security → Open Anyway). On Windows, SmartScreen says "Windows protected your PC": choose More info → Run anyway.
+- **The builds aren't notarized yet.** On macOS, downloaded builds are ad-hoc signed, so macOS shows an "Apple could not verify 'Cadence'" warning — click **Done**, then open **System Settings → Privacy & Security → Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/Cadence.app`). On Windows, SmartScreen says "Windows protected your PC": choose More info → Run anyway.
 - **The speech model downloads once** into Cadence's settings folder: on macOS only if you pick Nano (350 MB), on Windows and Linux on first start (335 MB). The prompt box shows the progress. Each file is checked against a fixed checksum before it's used. After that, Cadence works offline.
 - **Permissions:** see "On first use" above (microphone everywhere; Accessibility on macOS so it can paste).
 - **Linux:** needs a desktop with X11 or Wayland libraries, ALSA, and `libxdo` (the .deb installs them). Pasting on Wayland hasn't been tested.
