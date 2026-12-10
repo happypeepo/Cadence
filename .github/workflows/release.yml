@@ -26,7 +26,7 @@ jobs:
             # transcribe.cpp's CMake tree is deep; MSVC fails past 260-character paths.
             target_dir: C:/t
             out: C:/t/release/packages/*.exe
-          - os: ubuntu-22.04 # older glibc, so the packages run on more distributions
+          - os: ubuntu-24.04 # glibc 2.39 / GCC 13 required by ort's prebuilt Linux static binaries
             formats: deb # plus a portable tar.gz from release.sh
             target_dir: target
             out: |
