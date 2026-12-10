@@ -21,7 +21,7 @@ if [[ $triple == aarch64-apple-darwin ]]; then
   cp "$target/release/cadence-engine-host" "$bin/cadence-engine-host-$triple"
   # MLX loads mlx.metallib from next to its binary first (mlx/backend/metal/device.cpp).
   # Built under mlx-sys's out dir; where exactly depends on the CMake version, so search for it.
-  metallib=$(find "$target"/release/build/mlx-sys-*/out "$HOME/.mlx" -name mlx.metallib 2>/dev/null | head -1)
+  metallib=$(find "$target"/release/build/mlx-sys-*/out "$HOME/.mlx" -name mlx.metallib 2>/dev/null | head -1 || true)
   [[ -n $metallib ]] || { echo "mlx.metallib not found" >&2; exit 1; }
   cp "$metallib" "$bin/mlx.metallib"
   config=desktop/src-tauri/tauri.release.macos.conf.json
