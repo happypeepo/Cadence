@@ -71,13 +71,15 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
     let keys_text = keys.join(" ");
 
     ui.column().w_fill().h_fill().p(PAD).gap(16).children(|ui| {
+        wordmark(ui, ok);
+
         // welcome box, like a terminal app's banner
         ui.column().w_fill().px(16).py(12).gap(6).border(1, ok).rounded(8).children(|ui| {
             ui.row().gap(8).children(|ui| {
                 ui.text("✦").text_color(ok);
                 ui.text("Welcome to Cadence").font_semibold();
             });
-            ui.text("  local dictation, on this computer").muted();
+            ui.text(format_args!("  hold {keys_text} in any app to dictate")).muted();
             let engine = match &app.engine {
                 EngineState::Ready(id) => engine_name(id),
                 EngineState::Starting => "starting…".into(),
@@ -212,6 +214,59 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
     });
 }
 
+/// CADENCE in 5-row block letters: `#` is a filled cell.
+const LETTERS: [[&str; 5]; 7] = [
+    ["####", "#...", "#...", "#...", "####"], // C
+    ["####", "#..#", "####", "#..#", "#..#"], // A
+    ["###.", "#..#", "#..#", "#..#", "###."], // D
+    ["####", "#...", "###.", "#...", "####"], // E
+    ["#..#", "##.#", "#.##", "#..#", "#..#"], // N
+    ["####", "#...", "#...", "#...", "####"], // C
+    ["####", "#...", "###.", "#...", "####"], // E
+];
+
+/// The filled cells of the wordmark as (column, row), letters one empty column apart.
+fn wordmark_cells() -> Vec<(usize, usize)> {
+    let mut cells = Vec::new();
+    for (l, rows) in LETTERS.iter().enumerate() {
+        for (y, row) in rows.iter().enumerate() {
+            for (x, c) in row.chars().enumerate() {
+                if c == '#' {
+                    cells.push((l * 5 + x, y));
+                }
+            }
+        }
+    }
+    cells
+}
+
+/// Block letters with a doubled outline offset down and right, like a terminal app's ASCII banner.
+fn wordmark(ui: &mut Ui<'_>, color: Color) {
+    const CELL: f32 = 13.0;
+    let cells = wordmark_cells();
+    let filled = |x: isize, y: isize| x >= 0 && y >= 0 && cells.contains(&(x as usize, y as usize));
+    let width = (LETTERS.len() * 5 - 1) as f32 * CELL + CELL;
+    ui.canvas(width, 5.0 * CELL + CELL).paint(|p| {
+        // the outline of the whole shape, drawn twice, behind the blocks
+        for (offset, alpha) in [(0.6 * CELL, 0.45), (0.35 * CELL, 0.8)] {
+            let line = color.alpha(alpha);
+            for &(cx, cy) in &cells {
+                let (x, y) = (cx as f32 * CELL + offset, cy as f32 * CELL + offset);
+                let (ix, iy) = (cx as isize, cy as isize);
+                if !filled(ix, iy - 1) { p.line((x, y), (x + CELL, y), 1.0, line); }
+                if !filled(ix, iy + 1) { p.line((x, y + CELL), (x + CELL, y + CELL), 1.0, line); }
+                if !filled(ix - 1, iy) { p.line((x, y), (x, y + CELL), 1.0, line); }
+                if !filled(ix + 1, iy) { p.line((x + CELL, y), (x + CELL, y + CELL), 1.0, line); }
+            }
+        }
+        // the blocks: cells in a row join into bars, rows sit a hairline apart
+        for &(cx, cy) in &cells {
+            let w = if filled(cx as isize + 1, cy as isize) { CELL } else { CELL - 1.5 };
+            p.rect(cpui::Rect::new(cx as f32 * CELL, cy as f32 * CELL, w, CELL - 2.0), color);
+        }
+    });
+}
+
 /// `  key        value   ‹ ›`: the arrows step through `options`, wrapping around.
 fn cycle_row<V: Clone + PartialEq>(ui: &mut Ui<'_>, key: &str, value: &mut V, options: &[(V, String)]) {
     let i = options.iter().position(|(v, _)| v == value).unwrap_or(0);
@@ -241,5 +296,15 @@ mod tests {
         assert_eq!(super::step(2, 3, true), 0);
         assert_eq!(super::step(1, 3, true), 2);
         assert_eq!(super::step(0, 1, true), 0);
+    }
+
+    #[test]
+    fn wordmark_letters_are_four_by_five() {
+        for rows in super::LETTERS {
+            assert!(rows.iter().all(|r| r.len() == 4), "{rows:?}");
+        }
+        let cells = super::wordmark_cells();
+        assert!(cells.contains(&(0, 0)) && cells.contains(&(5, 2))); // C's corner, A's bar
+        assert!(cells.iter().all(|&(x, y)| x < 34 && y < 5));
     }
 }
