@@ -44,6 +44,7 @@ impl Entry {
         match self.runtime.as_str() {
             "rust" => cfg!(all(target_os = "macos", target_arch = "aarch64")),
             "gguf" => true,
+            "apple" => apple_speech_available(),
             _ => cfg!(debug_assertions),
         }
     }
@@ -53,6 +54,7 @@ impl Entry {
         let name = match self.runtime.as_str() {
             "rust" => "cadence-engine-host",
             "gguf" => "cadence-gguf-host",
+            "apple" => "cadence-apple-host",
             _ => return None,
         };
         Some(dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
@@ -107,6 +109,19 @@ impl Entry {
     }
 }
 
+/// Apple's SpeechAnalyzer (the apple-speech engine) needs macOS 26 on Apple Silicon.
+pub fn apple_speech_available() -> bool {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return false;
+    }
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        Command::new("sw_vers").arg("-productVersion").output().ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok()?.trim().split('.').next()?.parse::<u32>().ok())
+            .is_some_and(|major| major >= 26)
+    })
+}
+
 /// Engines in `models.toml`, in file order.
 pub fn manifest(path: &Path) -> Result<Vec<Entry>> {
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
@@ -153,11 +168,18 @@ impl EngineHost {
         let sock = socket_address(&dir, &entry.id)?;
         let mut cmd = if let Some(bin) = entry.host_binary(host_dir) {
             if !bin.exists() {
-                let krate = if entry.runtime == "rust" { "cadence-nano" } else { "cadence-gguf" };
-                bail!("{} not built (cargo build --release -p {krate})", bin.display());
+                let build = match entry.runtime.as_str() {
+                    "rust" => "cargo build --release -p cadence-nano",
+                    "apple" => "swift build -c release --package-path apple --product cadence-apple-host",
+                    _ => "cargo build --release -p cadence-gguf",
+                };
+                bail!("{} not built ({build})", bin.display());
             }
             let mut c = Command::new(bin);
-            c.arg("--model").arg(entry.model_path(root)).arg("--license").arg(&entry.license);
+            if entry.runtime != "apple" { // SpeechAnalyzer brings its own model
+                c.arg("--model").arg(entry.model_path(root));
+            }
+            c.arg("--license").arg(&entry.license);
             c
         } else {
             // Dev only (docs/plan.md, "Decisions for the desktop prototype"): the repo's uv environment.

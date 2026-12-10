@@ -196,9 +196,10 @@ def test_repo_manifest_parses_and_builds_without_loading():
 
     p = Path(__file__).resolve().parent.parent / "models.toml"
     manifest = load_manifest(p)
-    assert list(manifest) == ["nano-q4", "nano-q4-gguf", "nano-q4-python"]  # MLX (default), GGUF (Windows/Linux), Python reference
+    # Apple SpeechAnalyzer (macOS 26 default), MLX, GGUF (Windows/Linux), Python reference
+    assert list(manifest) == ["apple-speech", "nano-q4", "nano-q4-gguf", "nano-q4-python"]
     for id, e in manifest.items():
-        if e["family"] == "router":
+        if e["family"] in ("router", "apple"):
             continue
         if is_local(e["model"]) and not (p.parent / e["model"]).exists():
             with pytest.raises(ValueError, match="does not exist"):  # weights are not checked in

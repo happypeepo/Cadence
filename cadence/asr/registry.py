@@ -30,6 +30,9 @@ def load_manifest(path="models.toml") -> dict[str, dict]:
                     raise ValueError(f"{id}: router references itself")
                 if ref not in manifest:
                     raise ValueError(f"{id}: router references unknown engine {ref!r}")
+        elif family == "apple":  # Apple SpeechAnalyzer: host only (apple/, cadence-apple-host), no Python engine
+            if e.get("runtime") != "apple":
+                raise ValueError(f"{id}: family 'apple' needs runtime = \"apple\"")
         elif family in FAMILIES:
             if not e.get("model"):
                 raise ValueError(f"{id}: missing `model`")
@@ -37,7 +40,7 @@ def load_manifest(path="models.toml") -> dict[str, dict]:
             if runtime not in ("python", "rust", "gguf") or (runtime != "python" and family != "cohere"):
                 raise ValueError(f"{id}: runtime {runtime!r} not available for family {family!r}")
         else:
-            raise ValueError(f"{id}: unknown family {family!r} (expected one of {[*FAMILIES, 'router']})")
+            raise ValueError(f"{id}: unknown family {family!r} (expected one of {[*FAMILIES, 'apple', 'router']})")
     return manifest
 
 

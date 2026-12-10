@@ -39,11 +39,26 @@ fn language_name(code: &str) -> &'static str {
 
 fn engine_name(id: &str) -> String {
     match id {
-        "nano-q4" => "nano (fast, default)".into(),
-        "nano-q4-gguf" => "nano (cpu, 4-bit)".into(),
+        "apple-speech" => "apple speech".into(),
+        "nano-q4" => "nano".into(),
+        "nano-q4-gguf" => "nano (cpu)".into(),
         "nano-q4-python" => "nano (python, for testing)".into(),
         other => other.into(),
     }
+}
+
+/// What an engine costs, for the picker. Measured: README "Measured", results/apple_host_report.md.
+fn engine_cost(id: &str) -> Option<(&'static str, &'static str)> {
+    // (on the row, under the row)
+    Some(match id {
+        "apple-speech" => ("no download · ~100 MB memory",
+            "built into macOS 26 · ~100 MB memory while dictating · 7.7% word errors (FLEURS en)"),
+        "nano-q4" => ("350 MB download · ~360 MB memory",
+            "downloads 350 MB once · ~360 MB memory while running · 5.7% word errors (FLEURS en)"),
+        "nano-q4-gguf" => ("335 MB download · ~380 MB memory",
+            "downloads 335 MB once · ~380 MB memory while running · 5.9% word errors (FLEURS en)"),
+        _ => return None,
+    })
 }
 
 pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
@@ -156,8 +171,14 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
             cycle_row(ui, "language", &mut next.language, &langs);
 
             if app.engines.len() > 1 {
-                let engines: Vec<(String, String)> = app.engines.iter().map(|e| (e.clone(), engine_name(e))).collect();
+                let engines: Vec<(String, String)> = app.engines.iter().map(|e| match engine_cost(e) {
+                    Some((cost, _)) => (e.clone(), format!("{} · {cost}", engine_name(e))),
+                    None => (e.clone(), engine_name(e)),
+                }).collect();
                 cycle_row(ui, "engine", &mut next.engine, &engines);
+                if let Some((_, detail)) = engine_cost(&next.engine) {
+                    ui.text(format_args!("  {detail}")).muted();
+                }
             }
 
             if let Some(e) = &app.save_error {
@@ -180,14 +201,16 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
                     }
                 });
             }
-            if let Some(note) = &app.note {
+            let starting = matches!(app.engine, EngineState::Starting);
+            if let Some(note) = app.note.as_ref().filter(|_| !starting) {
                 ui.text(format_args!("✗ {note}")).text_color(bad);
             }
             let (border, prompt) = match (&app.engine, app.listening, app.transcribing, app.settings.mode) {
                 (_, true, _, Mode::Hold) => (bad, format!("listening… let go of {keys_text} to finish")),
                 (_, true, _, Mode::Toggle) => (bad, format!("listening… press {keys_text} to finish")),
                 (_, _, true, _) => (ok, "turning speech into text…".to_string()),
-                (EngineState::Starting, ..) => (t.border, "loading the speech model…".to_string()),
+                // the note is the model download's progress while it lasts
+                (EngineState::Starting, ..) => (t.border, app.note.clone().unwrap_or_else(|| "loading the speech model…".into())),
                 (EngineState::Failed(_), ..) => (t.border, "dictation is off until the engine runs".to_string()),
                 (_, _, _, Mode::Hold) => (t.border_strong, format!("hold {keys_text} and talk")),
                 (_, _, _, Mode::Toggle) => (t.border_strong, format!("press {keys_text} and talk")),

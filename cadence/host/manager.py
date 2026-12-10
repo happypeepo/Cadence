@@ -22,6 +22,7 @@ from cadence.host.client import EngineClient, EngineDied
 
 RUST_HOST = Path(__file__).resolve().parents[2] / "target" / "release" / "cadence-engine-host"
 GGUF_HOST = RUST_HOST.with_name("cadence-gguf-host")
+APPLE_HOST = Path(__file__).resolve().parents[2] / "apple" / ".build" / "release" / "cadence-apple-host"
 
 
 class StartFailed(Exception):
@@ -155,6 +156,11 @@ class EngineManager:
         crates/cadence-nano) or "gguf" (transcribe.cpp, crates/cadence-gguf)."""
         entry = load_manifest(self._manifest).get(engine_id, {}) if self._manifest.exists() else {}
         runtime = entry.get("runtime")
+        if runtime == "apple":  # SpeechAnalyzer brings its own model (macOS 26)
+            binary = os.environ.get("CADENCE_APPLE_HOST", str(APPLE_HOST))
+            if not os.path.exists(binary):
+                raise StartFailed(f"{engine_id}: {binary} not built (swift build -c release --package-path apple --product cadence-apple-host)")
+            return [binary, "--socket", sock, "--engine-id", engine_id, "--license", entry.get("license", "")]
         if runtime not in ("rust", "gguf"):  # unknown ids fail inside the Python host, as before
             return [sys.executable, "-m", "cadence.host.server", "--socket", sock, "--engine-id", engine_id, *self._extra]
         crate, env, default = (("cadence-nano", "CADENCE_NANO_HOST", RUST_HOST) if runtime == "rust"

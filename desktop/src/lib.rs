@@ -97,8 +97,8 @@ enum Msg {
     Hotkey(bool),
     Menu(String),
     Engine { id: String, result: Result<String, String> },
-    /// Engine start progress (the model download), shown as the note.
-    Note(Option<String>),
+    /// Model download progress for engine `id`.
+    Download { id: String, text: String },
     Transcribed(Result<Last, String>),
     PasteFailed(String),
     Meter,
@@ -122,6 +122,8 @@ pub struct Cadence {
     pub copied_at: Option<Instant>,
 
     host: Arc<Mutex<Option<EngineHost>>>,
+    /// Counts engine starts; a start that a newer one replaced (say, mid-download) drops its host.
+    starts: Arc<std::sync::atomic::AtomicU64>,
     recording: Option<capture::Recording>,
     metering: Arc<AtomicBool>,
     pressed_at: Option<Instant>,
@@ -153,6 +155,7 @@ impl Cadence {
             capturing_hotkey: false,
             copied_at: None,
             host: Arc::default(),
+            starts: Arc::default(),
             recording: None,
             metering: Arc::default(),
             pressed_at: None,
@@ -226,6 +229,7 @@ impl Cadence {
         *self.host.lock().unwrap() = None; // drops (shuts down) the old host first
         self.engine = EngineState::Starting;
         let (id, host, send) = (self.settings.engine.clone(), self.host.clone(), self.send());
+        let (starts, me) = (self.starts.clone(), self.starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1);
         std::thread::spawn(move || {
             let p = paths();
             let result = (|| {
@@ -235,12 +239,16 @@ impl Cadence {
                 entry.ensure_model(&p.models, |done, total| {
                     let mb = |b: u64| b / 1_000_000;
                     if last.replace(mb(done)) != Some(mb(done)) {
-                        send(Msg::Note(Some(format!("downloading the model: {} of {} MB", mb(done), mb(total)))));
+                        let text = format!("downloading the model: {} of {} MB", mb(done), mb(total));
+                        send(Msg::Download { id: id.clone(), text });
                     }
                 })?;
                 let mut h = EngineHost::start(&entry, &p.models, &p.hosts, Duration::from_secs(120))?;
                 let info = h.info()?;
-                *host.lock().unwrap() = Some(h);
+                let mut slot = host.lock().unwrap();
+                if starts.load(std::sync::atomic::Ordering::SeqCst) == me {
+                    *slot = Some(h);
+                }
                 anyhow::Ok(info["id"].as_str().unwrap_or(&id).to_string())
             })();
             send(Msg::Engine { id, result: result.map_err(|e| format!("{e:#}")) });
@@ -339,7 +347,8 @@ impl Cadence {
                 #[cfg(target_os = "macos")]
                 bring_to_front();
             }
-            Msg::Note(note) => self.note = note,
+            // a download for an engine the user has since switched away from keeps going but stays quiet
+            Msg::Download { id, text } => if id == self.settings.engine { self.note = Some(text) },
             Msg::Engine { id, result } => {
                 if id == self.settings.engine {
                     self.note = None;
