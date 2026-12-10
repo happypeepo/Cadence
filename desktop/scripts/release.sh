@@ -54,3 +54,12 @@ if [[ $triple == *linux* ]]; then
   cp "$target/release/cadence-desktop" "$target/release/cadence-gguf-host" models.toml "$stage/"
   tar -czf "$target/release/packages/$name.tar.gz" -C "$target/release/packages" "$name"
 fi
+
+# Fail if a package lacks the engine host or models.toml (the app can't transcribe without them).
+pkgs="$target/release/packages"
+check() { for f in cadence-gguf-host models.toml; do grep -q "$f" <<<"$1" || { echo "$2 lacks $f" >&2; exit 1; }; done; echo "$2: host and models.toml present"; }
+case $triple in
+  *windows*) check "$(cat "$pkgs"/.cargo-packager/nsis/*/installer.nsi 2>/dev/null || find "$pkgs/.cargo-packager" -name '*.nsi' -exec cat {} +)" "NSIS installer" ;;
+  *linux*) for d in "$pkgs"/*.deb; do check "$(dpkg-deb -c "$d")" "$(basename "$d")"; done ;;
+  *apple*) check "$(ls "$pkgs/Cadence.app/Contents/MacOS" "$pkgs/Cadence.app/Contents/Resources")" "Cadence.app" ;;
+esac
