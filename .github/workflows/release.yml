@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15 # arm64
+          - os: macos-26 # arm64; Xcode 26 for SpeechAnalyzer (cadence-apple-host)
             formats: app,dmg # the .app is checked by release.sh; only the dmg is uploaded
             target_dir: target
             out: target/release/packages/*.dmg

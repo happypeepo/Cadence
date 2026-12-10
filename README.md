@@ -6,14 +6,15 @@ Free, open-source dictation for everyone, on macOS, Windows and Linux. Hold a ho
 
 ## Install
 
-Download the build for your computer (links in [Cadence for macOS, Windows and Linux](#cadence-for-macos-windows-and-linux)) and open it. Cadence lives in the menu bar (macOS) or the system tray (Windows, Linux). Hold **Alt+Space**, talk, and let go; the text appears in the app you're typing in. The first launch downloads the speech model.
+Download the build for your computer (links in [Cadence for macOS, Windows and Linux](#cadence-for-macos-windows-and-linux)) and open it. Cadence lives in the menu bar (macOS) or the system tray (Windows, Linux). Hold **Alt+Space**, talk, and let go; the text appears in the app you're typing in. One release covers all three platforms.
 
-| Platform | Speech model | Runs on |
-|---|---|---|
-| macOS, Apple Silicon | Cohere Transcribe Nano, 4-bit (350 MB) | the GPU, through MLX |
-| Windows (x64), Linux (x64) | the same model, 4-bit GGUF (335 MB) | the CPU, through transcribe.cpp |
+| Platform | Speech engine | Download | Memory while running |
+|---|---|---|---|
+| macOS 26, Apple Silicon (default) | Apple speech recognition (SpeechAnalyzer), built into macOS | none | ~100 MB |
+| macOS, Apple Silicon (your choice; the default before macOS 26) | Cohere Transcribe Nano, 4-bit, on the GPU (MLX) | 350 MB, once | ~360 MB |
+| Windows (x64), Linux (x64) | the same Nano model, 4-bit GGUF, on the CPU (transcribe.cpp) | 335 MB, once | ~380 MB |
 
-All 14 languages work on every platform. The Releases page also has **Cadence for Mac (Swift)**, a separate native Mac app that uses Apple's built-in speech recognition (SpeechAnalyzer), so it needs no model download.
+**On a Mac you choose the engine** under settings → engine. Apple's is ready at once and uses less memory; Nano is more accurate (FLEURS English: 5.7% word errors vs 7.7% for Apple; synthetic dictation: 23% vs 42%) and covers all 14 languages, Apple 9 of them (no Dutch, Polish, Vietnamese, Arabic or Greek, and no automatic language detection: it uses your Mac's language unless you pick one). Nano downloads only if you choose it. All 14 languages work with Nano on every platform.
 
 On first use:
 - **macOS:** allow microphone access, and allow Cadence under System Settings → Privacy & Security → Accessibility so it can paste.
@@ -33,15 +34,16 @@ On first use:
 
 **First start:**
 - **The builds aren't signed yet.** On macOS, right-click Cadence in Applications, choose Open, then Open again (or System Settings → Privacy & Security → Open Anyway). On Windows, SmartScreen says "Windows protected your PC": choose More info → Run anyway.
-- **The speech model downloads once** into Cadence's settings folder (365 MB on macOS, 335 MB on Windows and Linux); the window shows the progress. Each file is checked against a fixed checksum before it's used. After that, Cadence works offline.
+- **The speech model downloads once** into Cadence's settings folder: on macOS only if you pick Nano (350 MB), on Windows and Linux on first start (335 MB). The prompt box shows the progress. Each file is checked against a fixed checksum before it's used. After that, Cadence works offline.
 - **Permissions:** see "On first use" above (microphone everywhere; Accessibility on macOS so it can paste).
 - **Linux:** needs a desktop with X11 or Wayland libraries, ALSA, and `libxdo` (the .deb installs them). Pasting on Wayland hasn't been tested.
 
-**What runs where.** The same model (Cohere Transcribe 2 Nano, 14 languages) on every platform; only the runtime differs.
+**What runs where.** Nano (Cohere Transcribe 2 Nano, 14 languages) on every platform; on macOS 26 also Apple's own engine.
 
 | Platform | Engine | Runtime | Tested |
 |---|---|---|---|
-| macOS, Apple Silicon | `nano-q4`, MLX 4-bit (default) | GPU | Yes: the release dmg, hotkey to pasted text, 10 FLEURS clips |
+| macOS 26, Apple Silicon | `apple-speech`, Apple SpeechAnalyzer (default) | Apple's on-device model | Engine host tested over its socket on macOS 26.6 |
+| macOS, Apple Silicon | `nano-q4`, MLX 4-bit | GPU | Yes: the release dmg, hotkey to pasted text, 10 FLEURS clips |
 | Windows x64 | `nano-q4-gguf`, GGUF Q4_K_M | CPU (transcribe.cpp) | **Built automatically only, not run on Windows** |
 | Linux x64 | `nano-q4-gguf`, GGUF Q4_K_M | CPU (transcribe.cpp) | **Built automatically only, not run on Linux** |
 
@@ -89,7 +91,7 @@ Cadence uses one model, Cohere Transcribe Nano at 4-bit (`nano-q4`), for 14 lang
 | FLEURS, Parakeet's 9 languages, 450 clips | **6.67%** [5.72, 7.71] | 7.49% [6.53, 8.53] | 10.18% [9.21, 11.15] |
 | Dictation-style clips, synthetic voices, 70 clips | **22.6%** [16.9, 28.9] | 28.6% [21.4, 36.4] | 28.8% [22.5, 36.0] |
 
-- **Apple's on-device engine** (SpeechAnalyzer), English only: FLEURS 7.7% vs Cadence 5.7%, synthetic dictation 42% vs 23%. It covers 9 of the 14 languages.
+- **Apple's on-device engine** (SpeechAnalyzer, the Mac default), English only: FLEURS 7.7% vs Nano 5.7%, synthetic dictation 42% vs 23%. It covers 9 of the 14 languages. Through Cadence's engine host: 9.4% on 20 FLEURS English clips, median 110 ms per utterance ([`results/apple_host_report.md`](results/apple_host_report.md)).
 - **Where Cadence loses:** on clean (no-noise) synthetic dictation, 17.9% vs Parakeet's 15.8%. It wins overall on the noisy clips.
 - **Real speakers aren't measured yet.** The dictation clips are text-to-speech, which flatters every model.
 - **Per-language tables:** [`results/step2_report.md`](results/step2_report.md) and [`docs/step1_analysis.md`](docs/step1_analysis.md).

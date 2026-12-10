@@ -285,16 +285,16 @@ mod tests {
     #[test]
     fn reads_the_repo_manifest_in_file_order() {
         let ids: Vec<String> = manifest(&root().join("models.toml")).unwrap().into_iter().map(|e| e.id).collect();
-        assert_eq!(ids, ["nano-q4", "nano-q4-gguf", "nano-q4-python"]);
+        assert_eq!(ids, ["apple-speech", "nano-q4", "nano-q4-gguf", "nano-q4-python"]);
     }
 
     /// Needs the release host binaries and the models; skips each engine otherwise.
     #[test]
     fn rust_hosts_start_answers_info_and_transcribes_silence() {
         let root = root();
-        for id in ["nano-q4", "nano-q4-gguf"] {
+        for id in ["apple-speech", "nano-q4", "nano-q4-gguf"] {
             let entry = manifest(&root.join("models.toml")).unwrap().into_iter().find(|e| e.id == id).unwrap();
-            let bin_dir = root.join("target/release");
+            let bin_dir = if id == "apple-speech" { root.join("apple/.build/release") } else { root.join("target/release") };
             if !entry.runs_here() || !entry.host_binary(&bin_dir).unwrap().exists() || entry.files.iter().any(|(f, _)| !entry.model_path(&root).join(f).exists()) {
                 eprintln!("skipping {id}: build its host and fetch its model first");
                 continue;
