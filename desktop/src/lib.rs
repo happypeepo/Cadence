@@ -465,7 +465,9 @@ fn tray_glyph() -> tray_icon::Icon {
         let x0 = 7 + i * 7;
         for y in (S - h) / 2..(S + h) / 2 {
             for x in x0..x0 + 4 {
-                px[(y * S + x) * 4 + 3] = 255; // black, opaque: macOS tints template images
+                // Black on macOS, which tints template images; mid grey elsewhere, readable on light and dark trays.
+                let grey = if cfg!(target_os = "macos") { 0 } else { 0x90 };
+                px[(y * S + x) * 4..][..4].copy_from_slice(&[grey, grey, grey, 255]);
             }
         }
     }
