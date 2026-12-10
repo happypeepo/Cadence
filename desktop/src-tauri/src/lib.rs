@@ -8,6 +8,7 @@ pub mod insert;
 mod hotkey;
 mod settings;
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -19,6 +20,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
+use cadence_notch::{Notch, Phase};
 use engine::EngineHost;
 use hotkey::Action;
 use settings::Settings;
@@ -91,6 +93,53 @@ fn publish(app: &AppHandle, status: &Status) {
     }
 }
 
+thread_local! {
+    /// AppKit objects live on the main thread only; created on first use.
+    static NOTCH: RefCell<Option<Notch>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` on the recording indicator, on the main thread.
+fn notch(app: &AppHandle, f: impl FnOnce(&mut Notch) + Send + 'static) {
+    let _ = app.run_on_main_thread(move || {
+        NOTCH.with_borrow_mut(|n| {
+            if n.is_none() {
+                *n = Notch::new();
+            }
+            n.as_mut().map(f);
+        })
+    });
+}
+
+/// Shows a message in the indicator for a few seconds.
+fn notch_message(app: &AppHandle, text: String) {
+    notch(app, |n| n.show(Phase::Message(text)));
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(2500));
+        notch(&app, |n| {
+            if matches!(n.phase(), Some(Phase::Message(_))) {
+                n.hide()
+            }
+        });
+    });
+}
+
+/// Feeds the mic level to the indicator until recording stops.
+fn meter(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(50));
+        let rms = {
+            let core = app.state::<Shared>();
+            let c = core.lock().unwrap();
+            match (&c.recording, c.status.listening) {
+                (Some(r), true) => r.rms(),
+                _ => return,
+            }
+        };
+        notch(&app, move |n| n.set_level(cadence_notch::level_from_rms(rms)));
+    });
+}
+
 /// Starts (or restarts) the engine host in the background; status goes "starting" -> "ready" | "error".
 fn start_engine(app: AppHandle) {
     let id = {
@@ -144,14 +193,20 @@ fn on_hotkey(app: &AppHandle, pressed: bool) {
                 c.status.note = Some(format!("Recording from {}", rec.device));
                 c.recording = Some(rec);
                 c.status.listening = true;
+                notch(app, |n| n.show(Phase::Recording));
+                meter(app.clone());
             }
-            Err(e) => c.status.note = Some(format!("Microphone: {e:#}")),
+            Err(e) => {
+                c.status.note = Some(format!("Microphone: {e:#}"));
+                notch_message(app, "Microphone unavailable".into());
+            }
         },
         Some(Action::Stop) => {
             c.status.listening = false;
             if let Some(rec) = c.recording.take() {
                 c.status.transcribing = true;
                 c.status.note = None;
+                notch(app, |n| n.show(Phase::Transcribing));
                 let language = c.settings.language.clone();
                 let app = app.clone();
                 std::thread::spawn(move || finish(app, rec, language));
@@ -189,10 +244,12 @@ fn finish(app: AppHandle, rec: capture::Recording, language: Option<String>) {
                 eprintln!("cadence_metric {}", serde_json::to_string(&last).unwrap_or_default());
                 let text = last.text.clone();
                 c.status.last = Some(last);
+                notch(&app, |n| n.hide());
                 Some(text)
             }
             Err(e) => {
                 c.status.note = Some(format!("Transcription failed: {e:#}"));
+                notch_message(&app, "Transcription failed".into());
                 None
             }
         };
@@ -202,6 +259,7 @@ fn finish(app: AppHandle, rec: capture::Recording, language: Option<String>) {
     if let Some(Err(e)) = text.map(|t| insert::insert(&t)) {
         let mut c = core.lock().unwrap();
         c.status.note = Some(format!("Couldn't paste: {e:#}"));
+        notch_message(&app, "Couldn't paste the text".into());
         publish(&app, &c.status);
     }
 }
