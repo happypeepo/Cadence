@@ -43,3 +43,14 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
   echo "external-binaries = [$external]"
   cat desktop/packager.toml; } > "$config"
 cargo packager --config "$config" ${formats:+--formats "$formats"}
+
+# Linux: also a portable tar.gz (app, GGUF host and models.toml in one folder; lib.rs finds models.toml beside
+# the executable). shortcut: no AppImage: cargo-packager 0.11.8 writes AppRun as 0744, which current appimagetool
+# rejects; add it back once cargo-packager fixes that.
+if [[ $triple == *linux* ]]; then
+  name="Cadence_${version}_x86_64-linux"
+  stage="$target/release/packages/$name"
+  rm -rf "$stage" && mkdir -p "$stage"
+  cp "$target/release/cadence-desktop" "$target/release/cadence-gguf-host" models.toml "$stage/"
+  tar -czf "$target/release/packages/$name.tar.gz" -C "$target/release/packages" "$name"
+fi
