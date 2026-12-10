@@ -1,0 +1,26 @@
+[package]
+name = "cadence-desktop"
+version = "0.1.0"
+description = "Cadence: local dictation"
+edition = "2021"
+
+[lib]
+name = "cadence_desktop_lib"
+
+[dependencies]
+cpui = "0.2.0"
+tray-icon = "0.28.0"
+global-hotkey = "0.11.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+toml = "0.8"
+cpal = "0.18.2"
+rubato = "5.1.0"
+arboard = "3.7.0"
+enigo = "0.6.1"
+cadence-notch = { path = "../crates/cadence-notch" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }

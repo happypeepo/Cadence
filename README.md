@@ -9,7 +9,7 @@ Local dictation for macOS on Apple Silicon. Hold a hotkey, talk, release: the wo
 Download the latest release from the [Releases page](https://github.com/happypeepo/Cadence-/releases), open it, and it's ready: Cadence lives in the menu bar. Hold **Alt+Space**, talk, and let go; the text appears in the app you're typing in.
 
 Two versions:
-- **Cadence (Tauri):** macOS (Apple Silicon), Windows and Linux. It uses the Nano model described below, with all 14 languages.
+- **Cadence:** macOS (Apple Silicon), Windows and Linux. It uses the Nano model described below, with all 14 languages.
 - **Cadence for Mac (Swift):** a native Mac app that uses Apple's built-in speech recognition (SpeechAnalyzer) instead, so there's no model download.
 
 On first use, allow microphone access, and allow Cadence under System Settings → Privacy & Security → Accessibility so it can paste. Per-platform details are in each version's section below.
@@ -72,6 +72,8 @@ Cadence uses one model, Cohere Transcribe Nano at 4-bit (`nano-q4`), for 14 lang
 | Model on disk (`nano-q4`) | 350 MB, all 14 languages |
 | Engine host binary (Rust) | 20 MB |
 | Model resident memory | 397 MB, peak GPU memory 506 MB (Python host, step 1; the Rust host isn't measured separately) |
+| Desktop app binary (release, macOS) | 7.2 MB |
+| Desktop app memory at idle | 20 MB footprint, one process, plus the engine host. The earlier Tauri + Svelte build used 81 MB across four processes (app and WebKit) |
 | App bundle | not measured: there's no packaged build yet |
 
 ## How it works
@@ -87,10 +89,10 @@ flowchart LR
         frontend[Mel frontend] --> encoder[Conformer encoder] --> decoder[Decoder]
     end
     host -->|transcript JSON| insert[Paste into focused app<br/>clipboard + ⌘V, clipboard restored]
-    host --> window[Menu-bar window<br/>last text, timings, settings]
+    host --> window[Menu-bar window, cpui<br/>last text, timings, settings]
 ```
 
-- **Two processes.** The menu-bar app (Rust, Tauri) owns the hotkey, the mic, pasting and the UI. Speech recognition runs in a separate engine host. A crash or model swap there never takes the app down, and the host exits by itself if the app dies.
+- **Two processes.** The menu-bar app (Rust, [cpui](https://github.com/DEEIX-AI/cpui)) owns the hotkey, the mic, pasting and the UI. Speech recognition runs in a separate engine host. A crash or model swap there never takes the app down, and the host exits by itself if the app dies.
 - **Engines are plug-ins.** Every engine is an entry in [`models.toml`](models.toml) behind one socket protocol: a 4-byte length, a JSON header, then raw audio. Changing the default model means editing the manifest, not code.
 - **Two engine hosts:**
   - **Rust** (`crates/cadence-nano`, the default): a port of the mlx-audio Nano model onto MLX through `mlx-rs`, so the Mac app needs no Python.
@@ -101,7 +103,7 @@ flowchart LR
 
 | Part | Built with |
 |---|---|
-| Desktop app | Rust, Tauri 2, Svelte 5 + TypeScript (SvelteKit, static) |
+| Desktop app | Rust; UI in cpui (native, drawn on the CPU, no web view), tray-icon, global-hotkey |
 | Audio | cpal (capture), rubato (resampling) |
 | Pasting | arboard (clipboard), enigo (keystrokes) |
 | Notch indicator | objc2 `NSPanel` (`crates/cadence-notch`) |
@@ -112,7 +114,7 @@ flowchart LR
 ## Repo layout
 
 ```
-desktop/              menu-bar app (Tauri): src-tauri/ is the Rust side, src/ the Svelte window
+desktop/              menu-bar app: src/lib.rs runs it, src/view.rs draws the terminal-style window
 crates/cadence-nano/  Rust engine host: Nano model on MLX
 crates/cadence-notch/ macOS notch recording indicator
 cadence/              Python: engine contract and adapters (asr/), engine host and manager (host/), phone receiver (phone/)

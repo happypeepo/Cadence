@@ -19,9 +19,25 @@ const PASTE_MODIFIER: Key = Key::Meta;
 #[cfg(not(target_os = "macos"))]
 const PASTE_MODIFIER: Key = Key::Control;
 
+/// Pastes `text` into the focused app and restores the clipboard 300 ms later. Blocks for that long.
+/// Call on the main thread (see `paste`).
 pub fn insert(text: &str) -> Result<()> {
+    if let Some(saved) = paste(text)? {
+        sleep(RESTORE_AFTER);
+        restore(text, saved)?;
+    }
+    Ok(())
+}
+
+/// The user's clipboard before a paste, to put back with `restore`.
+pub struct Saved(Option<String>);
+
+/// Copies `text` and presses the paste shortcut. Returns the user's previous clipboard (None for empty text).
+/// macOS: must run on the main thread; enigo reads the keyboard layout to find "V", and the system asserts
+/// that happens on the main queue (it crashed the app from a worker thread).
+pub fn paste(text: &str) -> Result<Option<Saved>> {
     if text.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     // On macOS this fails until the app has Accessibility permission (System Settings > Privacy & Security
     // > Accessibility); the first failure opens that prompt.
@@ -35,13 +51,20 @@ pub fn insert(text: &str) -> Result<()> {
     let pasted = keys.key(Key::Unicode('v'), Direction::Click);
     keys.key(PASTE_MODIFIER, Direction::Release)?;
     pasted?;
-    sleep(RESTORE_AFTER);
-    // Only restore if nothing else changed the clipboard meanwhile.
+    Ok(Some(Saved(saved)))
+}
+
+/// Puts the user's clipboard back after `RESTORE_AFTER`, unless something else changed it meanwhile.
+/// Any thread.
+pub fn restore(text: &str, saved: Saved) -> Result<()> {
+    let mut clipboard = arboard::Clipboard::new()?;
     if clipboard.get_text().ok().as_deref() == Some(text) {
-        match saved {
+        match saved.0 {
             Some(s) => clipboard.set_text(s)?,
             None => clipboard.clear()?,
         }
     }
     Ok(())
 }
+
+pub const RESTORE_DELAY: Duration = RESTORE_AFTER;
