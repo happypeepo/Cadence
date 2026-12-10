@@ -419,7 +419,7 @@ impl App for Cadence {
 }
 
 fn window_options() -> Options {
-    view::options(Options::new("Cadence").size(520, 520).resizable(false).centered())
+    view::options(Options::new("Cadence").size(520, 620).resizable(false).centered())
 }
 
 /// A 22 px template glyph for the menu bar: five sound bars, drawn here so no image decoder is needed.
