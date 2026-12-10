@@ -6,7 +6,7 @@ Local dictation for macOS on Apple Silicon. Hold a hotkey, talk, release: the wo
 
 ## Install
 
-Download the latest release from the [Releases page](https://github.com/happypeepo/Cadence-/releases), open it, and it's ready: Cadence lives in the menu bar. Hold **Alt+Space**, talk, and let go; the text appears in the app you're typing in.
+Download the latest release from the [Releases page](https://github.com/happypeepo/Cadence/releases), open it, and it's ready: Cadence lives in the menu bar. Hold **Alt+Space**, talk, and let go; the text appears in the app you're typing in.
 
 Two versions:
 - **Cadence:** macOS (Apple Silicon), Windows and Linux. It uses the Nano model described below, with all 14 languages.
