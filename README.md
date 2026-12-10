@@ -2,7 +2,17 @@
 
 Local dictation for macOS on Apple Silicon. Hold a hotkey, talk, release: the words are typed into whatever app you're in. Speech recognition runs on the Mac's GPU. No audio or text leaves the machine.
 
-**Status (2026-12-10): a working prototype, not a release.** The menu-bar app records, transcribes and pastes. Not built yet: the voice-activity endpointing, the wake word, voice commands, packaging, Windows and Linux. The full plan with every decision and measurement is in [`docs/plan.md`](docs/plan.md).
+**Status (2026-12-10): early.** The menu-bar app records, transcribes and pastes. Not built yet: voice-activity endpointing, the wake word and voice commands. The full plan with every decision and measurement is in [`docs/plan.md`](docs/plan.md).
+
+## Install
+
+Download the latest release from the [Releases page](https://github.com/happypeepo/Cadence-/releases), open it, and it's ready: Cadence lives in the menu bar. Hold **Alt+Space**, talk, and let go; the text appears in the app you're typing in.
+
+Two versions:
+- **Cadence (Tauri):** macOS (Apple Silicon), Windows and Linux. It uses the Nano model described below, with all 14 languages.
+- **Cadence for Mac (Swift):** a native Mac app that uses Apple's built-in speech recognition (SpeechAnalyzer) instead, so there's no model download.
+
+On first use, allow microphone access, and allow Cadence under System Settings → Privacy & Security → Accessibility so it can paste. Per-platform details are in each version's section below.
 
 ## Numbers
 
@@ -92,32 +102,4 @@ models.toml           engine manifest
 phone/                Flutter phone app (future work)
 docs/                 plan, step 1 analysis, phone protocol
 tests/                Python tests
-```
-
-## Run it
-
-Needs an Apple Silicon Mac, Rust, Node 22 and [uv](https://docs.astral.sh/uv/).
-
-```bash
-uv sync
-```
-
-```bash
-cargo build --release -p cadence-nano
-```
-
-```bash
-cd desktop && npm install && npm run tauri dev
-```
-
-The model goes in `models/nano-q4`. `bench/step1.sh` converts it from the Hub weights. The default hotkey is Alt+Space. Pasting needs Accessibility permission (System Settings → Privacy & Security → Accessibility).
-
-Tests:
-
-```bash
-cargo test -p cadence-desktop -p cadence-nano -p cadence-notch
-```
-
-```bash
-uv run pytest -m "not models"
 ```
