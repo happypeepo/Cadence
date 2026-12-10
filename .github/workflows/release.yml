@@ -19,19 +19,22 @@ jobs:
         include:
           - os: macos-15 # arm64
             bundles: app,dmg
+            target_dir: target
             out: target/release/bundle/dmg/*.dmg
           - os: windows-latest
             bundles: nsis
+            # transcribe.cpp's CMake tree is deep; MSVC fails past 260-character paths.
+            target_dir: C:/t
             out: C:/t/release/bundle/nsis/*.exe
           - os: ubuntu-22.04 # older glibc, so the AppImage runs on more distributions
             bundles: appimage,deb
+            target_dir: target
             out: |
               target/release/bundle/appimage/*.AppImage
               target/release/bundle/deb/*.deb
     runs-on: ${{ matrix.os }}
     env:
-      # transcribe.cpp's CMake tree is deep; MSVC fails past 260-character paths.
-      CARGO_TARGET_DIR: ${{ runner.os == 'Windows' && 'C:/t' || 'target' }}
+      CARGO_TARGET_DIR: ${{ matrix.target_dir }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
