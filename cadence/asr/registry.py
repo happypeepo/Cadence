@@ -34,7 +34,7 @@ def load_manifest(path="models.toml") -> dict[str, dict]:
             if not e.get("model"):
                 raise ValueError(f"{id}: missing `model`")
             runtime = e.get("runtime", "python")
-            if runtime not in ("python", "rust") or (runtime == "rust" and family != "cohere"):
+            if runtime not in ("python", "rust", "gguf") or (runtime != "python" and family != "cohere"):
                 raise ValueError(f"{id}: runtime {runtime!r} not available for family {family!r}")
         else:
             raise ValueError(f"{id}: unknown family {family!r} (expected one of {[*FAMILIES, 'router']})")

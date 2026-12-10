@@ -24,7 +24,9 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { engine: "nano-q4".into(), language: None, microphone: None, hotkey: "Alt+Space".into(), mode: Mode::Hold, wake_word: false }
+        // MLX on Apple Silicon; the GGUF host everywhere else (models.toml).
+        let engine = if cfg!(all(target_os = "macos", target_arch = "aarch64")) { "nano-q4" } else { "nano-q8-gguf" };
+        Self { engine: engine.into(), language: None, microphone: None, hotkey: "Alt+Space".into(), mode: Mode::Hold, wake_word: false }
     }
 }
 

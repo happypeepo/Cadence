@@ -27,10 +27,31 @@ use settings::Settings;
 
 const LANGUAGES: [&str; 14] = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"];
 
-/// shortcut: dev builds only; the repo root (models.toml, models/, the Rust host) is fixed at compile time.
-/// Packaging (step 2 measures its size) will move these into the app bundle.
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+/// Where models.toml, the models and the host binaries are. Dev builds use the repo (fixed at compile time);
+/// release builds use models.toml bundled as a resource, models downloaded into the app data dir and the
+/// hosts bundled as sidecars next to the app's executable.
+struct Paths {
+    manifest: PathBuf,
+    models: PathBuf,
+    hosts: PathBuf,
+}
+
+fn paths(app: &AppHandle) -> Paths {
+    if cfg!(debug_assertions) {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        return Paths { manifest: repo.join("models.toml"), models: repo.clone(), hosts: repo.join("target/release") };
+    }
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)).unwrap_or_default();
+    Paths {
+        manifest: app.path().resource_dir().unwrap_or_else(|_| exe_dir.clone()).join("models.toml"),
+        models: app.path().app_data_dir().unwrap_or_else(|_| exe_dir.clone()),
+        hosts: exe_dir,
+    }
+}
+
+/// Engines this build can run, in manifest order.
+fn engines(app: &AppHandle) -> Vec<engine::Entry> {
+    engine::manifest(&paths(app).manifest).map(|m| m.into_iter().filter(|e| e.runs_here()).collect()).unwrap_or_default()
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -151,15 +172,25 @@ fn start_engine(app: AppHandle) {
         c.settings.engine.clone()
     };
     std::thread::spawn(move || {
-        let root = repo_root();
-        let result = engine::manifest(&root.join("models.toml")).and_then(|m| {
-            let entry = m.into_iter().find(|e| e.id == id).ok_or_else(|| anyhow::anyhow!("unknown engine {id:?}"))?;
-            let bin = std::env::var_os("CADENCE_NANO_HOST").map(PathBuf::from)
-                .unwrap_or_else(|| root.join("target/release/cadence-engine-host"));
-            let mut host = EngineHost::start(&entry, &root, &bin, Duration::from_secs(120))?;
+        let p = paths(&app);
+        let result = (|| {
+            let entry = engines(&app).into_iter().find(|e| e.id == id)
+                .ok_or_else(|| anyhow::anyhow!("engine {id:?} is not available on this computer"))?;
+            let mut last = None;
+            entry.ensure_model(&p.models, |done, total| {
+                let mb = |b: u64| b / 1_000_000;
+                if last.replace(mb(done)) == Some(mb(done)) {
+                    return; // one update per MB
+                }
+                let core = app.state::<Shared>();
+                let mut c = core.lock().unwrap();
+                c.status.note = Some(format!("Downloading the model: {} of {} MB", mb(done), mb(total)));
+                publish(&app, &c.status);
+            })?;
+            let mut host = EngineHost::start(&entry, &p.models, &p.hosts, Duration::from_secs(120))?;
             let info = host.info()?;
-            Ok((host, info))
-        });
+            anyhow::Ok((host, info))
+        })();
         let core = app.state::<Shared>();
         let mut c = core.lock().unwrap();
         if c.settings.engine != id {
@@ -168,6 +199,7 @@ fn start_engine(app: AppHandle) {
         match result {
             Ok((host, info)) => {
                 *app.state::<Host>().lock().unwrap() = Some(host);
+                c.status.note = None;
                 c.status.engine = "ready".into();
                 c.status.engine_info = Some(info);
             }
@@ -271,11 +303,9 @@ fn register_hotkey(app: &AppHandle, accelerator: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_state(core: State<Shared>) -> Snapshot {
+fn get_state(app: AppHandle, core: State<Shared>) -> Snapshot {
+    let engines = engines(&app).into_iter().map(|e| e.id).collect();
     let c = core.lock().unwrap();
-    let engines = engine::manifest(&repo_root().join("models.toml"))
-        .map(|m| m.into_iter().map(|e| e.id).collect())
-        .unwrap_or_default();
     Snapshot { settings: c.settings.clone(), status: c.status.clone(), engines, microphones: capture::devices(), languages: LANGUAGES.to_vec() }
 }
 
