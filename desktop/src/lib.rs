@@ -189,8 +189,12 @@ impl Cadence {
         let menu = Menu::new();
         let _ = menu.append(&MenuItem::with_id("open", "Open Cadence", true, None));
         let _ = menu.append(&MenuItem::with_id("quit", "Quit Cadence", true, None));
-        self.tray = TrayIconBuilder::new()
-            .with_icon_templated(tray_glyph())
+        // Template icons (tinted for light/dark menu bars) exist only on macOS.
+        #[cfg(target_os = "macos")]
+        let tray = TrayIconBuilder::new().with_icon_templated(tray_glyph());
+        #[cfg(not(target_os = "macos"))]
+        let tray = TrayIconBuilder::new().with_icon(tray_glyph());
+        self.tray = tray
             .with_menu(Box::new(menu))
             .with_tooltip("Cadence")
             .build()

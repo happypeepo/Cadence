@@ -22,7 +22,13 @@ if [[ $triple == aarch64-apple-darwin ]]; then
   cp "$target/release/cadence-engine-host" "$bin/cadence-engine-host-$triple"
   # MLX loads mlx.metallib from next to its binary first (mlx/backend/metal/device.cpp). Shipped as an
   # "external binary" because that's how cargo-packager puts a file into Contents/MacOS.
-  metallib=$(find "$target"/release/build/mlx-sys-*/out "$HOME/.mlx" -name mlx.metallib 2>/dev/null | head -1 || true)
+  find_metallib() { find "$target"/release/build/mlx-sys-*/out "$HOME/.mlx" -name mlx.metallib 2>/dev/null | head -1 || true; }
+  metallib=$(find_metallib)
+  if [[ -z $metallib ]]; then # a restored CI cache can keep mlx-sys built without its out dir
+    cargo clean --release -p mlx-sys
+    cargo build --release -p cadence-nano --bin cadence-engine-host
+    metallib=$(find_metallib)
+  fi
   [[ -n $metallib ]] || { echo "mlx.metallib not found" >&2; exit 1; }
   cp "$metallib" "$bin/mlx.metallib-$triple"
   external="$external, \"$bin/cadence-engine-host\", \"$bin/mlx.metallib\""
