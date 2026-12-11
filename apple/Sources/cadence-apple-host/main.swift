@@ -7,13 +7,14 @@
 //   cadence-apple-host --install LOCALE    download Apple's model for LOCALE; prints "progress <0..1>" lines
 //
 // Wire format: 4-byte big-endian header length, UTF-8 JSON header, then header["payload_bytes"] bytes.
-// Ops: info, transcribe (payload: little-endian f32 PCM, 16 kHz mono; optional "language"), shutdown.
+// Ops: info, warm, transcribe (payload: little-endian f32 PCM, 16 kHz mono; optional "language"), shutdown.
 // `language` is an ISO 639-1 code ("en") or a locale ("en-GB"). Without one, the Mac's own language is used:
 // Apple's transcriber has no language detection.
-import AVFoundation
+@preconcurrency import AVFoundation
 import CadenceCore
 import Foundation
-import Speech
+import os
+@preconcurrency import Speech
 
 setvbuf(stdout, nil, _IOLBF, 0)
 let args = CommandLine.arguments
@@ -21,16 +22,26 @@ func arg(_ name: String) -> String? {
     args.firstIndex(of: name).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
 }
 
+private let maxHeader = 1 << 20
+private let maxPayload = 64 << 20
+
+private struct SendableBox<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
+}
+
 /// Runs async work from a plain thread.
-func blocking<T>(_ work: @escaping @Sendable () async throws -> T) throws -> T {
+@Sendable func blocking<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) throws -> T {
     let done = DispatchSemaphore(value: 0)
-    nonisolated(unsafe) var result: Result<T, Error>!
+    let result = OSAllocatedUnfairLock<Result<T, Error>?>(initialState: nil)
     Task {
-        do { result = .success(try await work()) } catch { result = .failure(error) }
+        let r: Result<T, Error>
+        do { r = .success(try await work()) } catch { r = .failure(error) }
+        result.withLock { $0 = r }
         done.signal()
     }
     done.wait()
-    return try result.get()
+    return try result.withLock { $0! }.get()
 }
 
 func fail(_ message: String) -> Never {
@@ -44,7 +55,7 @@ func fail(_ message: String) -> Never {
 let preferred = ["en": "en-US", "fr": "fr-FR", "de": "de-DE", "it": "it-IT", "es": "es-ES", "pt": "pt-BR",
                  "zh": "zh-CN", "ja": "ja-JP", "ko": "ko-KR"]
 
-func locale(for language: String?) async -> Locale? {
+@Sendable func resolveLocale(for language: String?) async -> Locale? {
     let requested = language.map { Locale(identifier: preferred[$0] ?? $0) } ?? .current
     return await AppleSpeech.supported(requested)
 }
@@ -62,22 +73,31 @@ if args.contains("--status") {
         return ["supported": supported, "installed": installed]
     }
     print(String(decoding: try JSONSerialization.data(withJSONObject: out), as: UTF8.self))
+    fflush(stdout)
     exit(0)
 }
 
 if let id = arg("--install") {
     do {
         try blocking {
-            guard let loc = await locale(for: id) else { throw EngineError(type: "UnsupportedLanguage", message: "Apple's transcriber does not support \(id)") }
+            guard let loc = await resolveLocale(for: id) else {
+                throw EngineError(type: "UnsupportedLanguage", message: "Apple's transcriber does not support \(id)")
+            }
+            let pollTask = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+            defer { pollTask.withLock { $0?.cancel() } }
             try await AppleSpeech.install(loc) { progress in
-                Thread.detachNewThread {
-                    while !progress.isFinished {
-                        print("progress \(progress.fractionCompleted)")
-                        Thread.sleep(forTimeInterval: 0.5)
+                let box = SendableBox(progress)
+                let task = Task {
+                    while !Task.isCancelled && !box.value.isFinished {
+                        print("progress \(box.value.fractionCompleted)")
+                        fflush(stdout)
+                        try? await Task.sleep(for: .milliseconds(500))
                     }
                 }
+                pollTask.withLock { $0 = task }
             }
             print("installed \(loc.identifier(.bcp47))")
+            fflush(stdout)
         }
         exit(0)
     } catch let e as EngineError {
@@ -103,59 +123,67 @@ Thread.detachNewThread {
     }
 }
 
-/// Analyzer audio formats by locale; fetching one takes a round trip to the speech service.
-nonisolated(unsafe) var formats: [String: AVAudioFormat] = [:]
+struct HostConfig: Sendable {
+    let engineID: String
+    let license: String
+    let socketPath: String
+}
 
-func info() throws -> [String: Any] {
+@Sendable func info(_ cfg: HostConfig) throws -> [String: Any] {
     let languages = try blocking {
         Set(await AppleSpeech.supportedLocales().compactMap { $0.language.languageCode?.identifier }).sorted()
     }
-    return ["id": engineID, "family": "apple", "model": "SpeechTranscriber", "license": license,
+    return ["id": cfg.engineID, "family": "apple", "model": "SpeechTranscriber", "license": cfg.license,
             "disk_bytes": NSNull(),
             "capabilities": ["languages": languages, "auto_language": false, "hotwords": false,
                              "streaming": false, "word_timestamps": false]]
 }
 
-func transcribe(_ header: [String: Any], _ payload: Data) throws -> [String: Any] {
+@Sendable func transcribe(_ cfg: HostConfig, _ header: [String: Any], _ payload: Data) throws -> [String: Any] {
     let language = header["language"] as? String
-    guard payload.count % 4 == 0 else { throw EngineError(type: "ValueError", message: "audio payload is not whole float32 samples") }
+    guard payload.count % 4 == 0 else {
+        throw EngineError(type: "ValueError", message: "audio payload is not whole float32 samples")
+    }
     let samples = payload.withUnsafeBytes { raw in
         (0..<payload.count / 4).map { Float(bitPattern: UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: $0 * 4, as: UInt32.self))) }
     }
     func transcript(_ text: String, _ latency: Double) -> [String: Any] {
-        ["text": text, "language": language ?? NSNull(), "engine_id": engineID, "latency_s": latency,
+        ["text": text, "language": language ?? NSNull(), "engine_id": cfg.engineID, "latency_s": latency,
          "words": NSNull(), "hints_used": [String]()]
     }
     if samples.isEmpty { return transcript("", 0) }
     let start = Date()
+    let engineID = cfg.engineID
     let text = try blocking { () async throws -> String in
-        guard let loc = await locale(for: language) else {
+        guard let loc = await resolveLocale(for: language) else {
             throw EngineError(type: "UnsupportedLanguage", message: "\(engineID) does not support \(language ?? Locale.current.identifier)")
         }
         let id = loc.identifier(.bcp47)
         if await AppleSpeech.status(loc) != .installed {
+            await AppleSpeech.invalidateCache(for: loc)
             throw EngineError(type: "ModelNotInstalled",
                               message: "Apple's speech model for \(id) isn't installed; run cadence-apple-host --install \(id)")
         }
-        let format: AVAudioFormat
-        if let f = formats[id] {
-            format = f
-        } else if let f = await AppleSpeech.audioFormat(loc) {
-            formats[id] = f
-            format = f
-        } else {
+        guard let format = await AppleSpeech.audioFormat(loc) else {
+            await AppleSpeech.invalidateCache(for: loc)
             throw EngineError(type: "RuntimeError", message: "no audio format for \(id)")
         }
-        return try await AppleSpeech.transcribe(samples: samples, sampleRate: 16000, locale: loc, format: format)
+        do {
+            return try await AppleSpeech.transcribe(samples: samples, sampleRate: 16000, locale: loc, format: format)
+        } catch {
+            await AppleSpeech.invalidateCache(for: loc)
+            throw error
+        }
     }
     return transcript(text, Date().timeIntervalSince(start))
 }
 
-func handle(_ header: [String: Any], _ payload: Data) -> [String: Any] {
+@Sendable func handle(_ cfg: HostConfig, _ header: [String: Any], _ payload: Data) -> [String: Any] {
     do {
         switch header["op"] as? String {
-        case "info": return ["ok": true, "info": try info()]
-        case "transcribe": return ["ok": true, "transcript": try transcribe(header, payload)]
+        case "info": return ["ok": true, "info": try info(cfg)]
+        case "warm": return ["ok": true, "warmed": false, "latency_s": 0.0]
+        case "transcribe": return ["ok": true, "transcript": try transcribe(cfg, header, payload)]
         case let op: throw EngineError(type: "ValueError", message: "unknown op \(op ?? "nil")")
         }
     } catch let e as EngineError {
@@ -167,38 +195,60 @@ func handle(_ header: [String: Any], _ payload: Data) -> [String: Any] {
 
 // MARK: Socket
 
-func readExact(_ fd: Int32, _ n: Int) -> Data? {
+@Sendable func readExact(_ fd: Int32, _ n: Int) -> Data? {
+    if n == 0 { return Data() }
     var data = Data(count: n)
     var got = 0
     while got < n {
         let r = data.withUnsafeMutableBytes { read(fd, $0.baseAddress! + got, n - got) }
-        if r <= 0 { return nil }
+        if r < 0 {
+            if errno == EINTR { continue }
+            return nil
+        }
+        if r == 0 { return nil }
         got += r
     }
     return data
 }
 
-func writeAll(_ fd: Int32, _ data: Data) -> Bool {
+@Sendable func writeAll(_ fd: Int32, _ data: Data) -> Bool {
     var sent = 0
     while sent < data.count {
         let r = data.withUnsafeBytes { write(fd, $0.baseAddress! + sent, data.count - sent) }
-        if r <= 0 { return false }
+        if r < 0 {
+            if errno == EINTR { continue }
+            return false
+        }
+        if r == 0 { return false }
         sent += r
     }
     return true
 }
 
-func recv(_ fd: Int32) -> ([String: Any], Data)? {
+@Sendable func recv(_ fd: Int32) -> ([String: Any], Data)? {
     guard let n = readExact(fd, 4) else { return nil }
     let len = Int(n.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self)) })
-    guard len <= 1 << 20, let raw = readExact(fd, len),
+    guard len <= maxHeader, let raw = readExact(fd, len),
           let header = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else { return nil }
-    let size = (header["payload_bytes"] as? Int) ?? 0
+    let size: Int
+    if let rawSize = header["payload_bytes"] {
+        if rawSize is NSNull {
+            size = 0
+        } else if let num = rawSize as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+            let n = num.intValue
+            guard n >= 0, n <= maxPayload else { return nil }
+            size = n
+        } else {
+            return nil
+        }
+    } else {
+        size = 0
+    }
     guard let payload = size == 0 ? Data() : readExact(fd, size) else { return nil }
     return (header, payload)
 }
 
-func send(_ fd: Int32, _ header: [String: Any]) -> Bool {
+@Sendable func send(_ fd: Int32, _ header: [String: Any]) -> Bool {
     var h = header
     h["payload_bytes"] = 0
     guard let raw = try? JSONSerialization.data(withJSONObject: h) else { return false }
@@ -217,31 +267,40 @@ func listen(at path: String) -> Int32 {
     let ok = withUnsafePointer(to: &addr) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
     }
-    guard ok == 0, Darwin.listen(fd, 4) == 0 else { fail("binding \(socketPath): \(String(cString: strerror(errno)))") }
+    guard ok == 0, Darwin.listen(fd, 4) == 0 else { fail("binding \(path): \(String(cString: strerror(errno)))") }
     return fd
 }
 
 /// Serves one client at a time until a shutdown request.
-func serve(_ listener: Int32) {
+@Sendable func serve(_ listener: Int32, _ cfg: HostConfig) {
     while true {
         let conn = accept(listener, nil, nil)
-        if conn < 0 { continue }
+        if conn < 0 {
+            if errno == EINTR { continue }
+            continue
+        }
         while let (header, payload) = recv(conn) {
             if header["op"] as? String == "shutdown" {
                 _ = send(conn, ["ok": true])
                 close(conn)
-                unlink(socketPath)
+                unlink(cfg.socketPath)
                 exit(0)
             }
-            if !send(conn, handle(header, payload)) { break }
+            if !send(conn, handle(cfg, header, payload)) { break }
         }
         close(conn) // client went away
     }
 }
 
+let cfg = HostConfig(engineID: engineID, license: license, socketPath: socketPath)
 let listener = listen(at: socketPath)
-// Ready once the speech service answers: warm up the Mac's own language if Apple supports it.
-_ = try? blocking { if let loc = await locale(for: nil) { _ = await AppleSpeech.status(loc) } }
+// Ready once the speech service answers: warm up the Mac's own language and cache its audio format if installed.
+_ = try? blocking {
+    if let loc = await resolveLocale(for: nil), await AppleSpeech.status(loc) == .installed {
+        _ = await AppleSpeech.audioFormat(loc)
+    }
+}
 print("READY")
-Thread.detachNewThread { serve(listener) }
+fflush(stdout)
+Thread.detachNewThread { serve(listener, cfg) }
 dispatchMain()
