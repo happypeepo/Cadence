@@ -18,4 +18,4 @@ info-plist-path = "Info.plist"
 
 [deb]
 package-name = "cadence"
-depends = ["libasound2", "libxdo3", "libx11-6", "libx11-xcb1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libwayland-client0", "fontconfig"]
+depends = ["libasound2", "libxdo3", "libx11-6", "libx11-xcb1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libwayland-client0", "fontconfig", "libssl3"]

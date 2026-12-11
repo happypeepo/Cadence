@@ -19,9 +19,10 @@ cargo build --release -p cadence-desktop -p cadence-gguf
 cp "$target/release/cadence-gguf-host$ext" "$bin/cadence-gguf-host-$triple$ext"
 external="\"$bin/cadence-gguf-host\""
 if [[ $triple == aarch64-apple-darwin ]]; then
+  export MLX_RS_METAL_PATH="$target/release/mlx-metal-jit"
   cargo build --release -p cadence-nano --bin cadence-engine-host
   cp "$target/release/cadence-engine-host" "$bin/cadence-engine-host-$triple"
-  find_metallib() { find "$target"/release/build/mlx-sys-*/out "$HOME/.mlx" -name mlx.metallib 2>/dev/null | head -1 || true; }
+  find_metallib() { find "$MLX_RS_METAL_PATH" "$target"/release/build/mlx-sys-*/out -name mlx.metallib 2>/dev/null | head -1 || true; }
   metallib=$(find_metallib)
   if [[ -z $metallib ]]; then # a restored CI cache can keep mlx-sys built without its out dir
     cargo clean --release -p mlx-sys
@@ -31,12 +32,14 @@ if [[ $triple == aarch64-apple-darwin ]]; then
   [[ -n $metallib ]] || { echo "mlx.metallib not found" >&2; exit 1; }
   swift build -c release --package-path apple --product cadence-apple-host
   cp apple/.build/release/cadence-apple-host "$bin/cadence-apple-host-$triple"
+  strip -x "$bin/cadence-apple-host-$triple"
   # Contents/MacOS/ may only hold Mach-O binaries for valid macOS codesigning; mlx.metallib goes in Contents/Resources.
   external="$external, \"$bin/cadence-engine-host\", \"$bin/cadence-apple-host\""
 fi
 
 # Top-level keys first: appended after packager.toml they would land in its last [table].
 config=desktop/packager.gen.toml
+trap 'rm -f "$config"' EXIT
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
 { echo "version = \"$version\""
   echo "binaries-dir = \"$target/release\""
