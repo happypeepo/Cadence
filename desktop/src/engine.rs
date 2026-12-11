@@ -185,8 +185,14 @@ const MAX_HEADER_BYTES: usize = 1 << 20;
 const MAX_PAYLOAD_BYTES: usize = 64 << 20;
 
 fn http_agent() -> ureq::Agent {
-    // TODO(1.4): configure TlsConfig::builder().provider(TlsProvider::NativeTls) once desktop/Cargo.toml enables ureq native-tls.
-    ureq::Agent::new_with_defaults()
+    ureq::Agent::config_builder()
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .build(),
+        )
+        .build()
+        .into()
 }
 
 fn download_verified(dir: &Path, specs: &[(String, String, &str)], mut progress: impl FnMut(u64, u64)) -> Result<()> {
@@ -859,6 +865,12 @@ mod tests {
         assert!(err.is_died(), "{err}");
         mgr.restart().unwrap();
         assert_eq!(mgr.transcribe(&[0.0; 1600], Some("en")).unwrap()["engine_id"], "crash");
+    }
+
+    #[test]
+    fn http_agent_uses_native_tls() {
+        let agent = http_agent();
+        assert_eq!(agent.config().tls_config().provider(), ureq::tls::TlsProvider::NativeTls);
     }
 
     #[test]

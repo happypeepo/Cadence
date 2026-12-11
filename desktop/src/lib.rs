@@ -309,26 +309,10 @@ mod mac_timer {
     use std::cell::RefCell;
     use std::ffi::c_void;
     use std::rc::{Rc, Weak};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
 
     use cadence_notch::Notch;
-
-    use crate::capture;
-
-    #[derive(Clone)]
-    pub enum MeterTarget {
-        Reader(capture::AudioReader),
-        Bus(Arc<capture::AudioBus>),
-    }
-
-    impl MeterTarget {
-        fn rms(&self) -> f32 {
-            match self {
-                MeterTarget::Reader(r) => r.rms(),
-                MeterTarget::Bus(b) => b.rms(),
-            }
-        }
-    }
 
     type CFRunLoopRef = *mut c_void;
     type CFRunLoopTimerRef = *mut c_void;
@@ -376,13 +360,14 @@ mod mac_timer {
     }
 
     impl MeterTimer {
-        pub fn start(notch: &Rc<RefCell<Option<Notch>>>, target: MeterTarget) -> Option<Self> {
+        pub fn start(notch: &Rc<RefCell<Option<Notch>>>, rms_bits: Arc<AtomicU32>) -> Option<Self> {
             let weak: Weak<RefCell<Option<Notch>>> = Rc::downgrade(notch);
             let cb: Box<dyn FnMut()> = Box::new(move || {
                 if let Some(rc) = weak.upgrade() {
                     if let Ok(mut guard) = rc.try_borrow_mut() {
                         if let Some(n) = guard.as_mut() {
-                            n.set_level(cadence_notch::level_from_rms(target.rms()));
+                            let rms = f32::from_bits(rms_bits.load(Ordering::Relaxed));
+                            n.set_level(cadence_notch::level_from_rms(rms));
                         }
                     }
                 }
@@ -435,6 +420,14 @@ struct StandbyHandle {
     language: Arc<Mutex<Option<String>>>,
     bus: Arc<capture::AudioBus>,
     worker: Option<JoinHandle<()>>,
+}
+
+impl StandbyHandle {
+    fn set_paused(&self, paused: bool) {
+        if self.paused.swap(paused, Ordering::Relaxed) != paused {
+            self.bus.set_paused(paused);
+        }
+    }
 }
 
 impl Drop for StandbyHandle {
@@ -935,8 +928,8 @@ impl Cadence {
     }
 
     #[cfg(target_os = "macos")]
-    fn start_meter(&mut self, target: mac_timer::MeterTarget) {
-        self.meter_timer = mac_timer::MeterTimer::start(&self.notch, target);
+    fn start_meter(&mut self, rms_bits: Arc<std::sync::atomic::AtomicU32>) {
+        self.meter_timer = mac_timer::MeterTimer::start(&self.notch, rms_bits);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -978,17 +971,19 @@ impl Cadence {
             return;
         }
         if let Some(s) = &self.standby {
-            s.paused.store(true, Ordering::Relaxed);
+            s.set_paused(true);
         }
         match capture::start(self.settings.microphone.as_deref()) {
             Ok(rec) => {
                 self.note = self.hotkey_error.clone();
                 let reader = rec.reader();
-                self.reader = Some(reader.clone());
+                #[cfg(target_os = "macos")]
+                let rms_bits = reader.rms_bits();
+                self.reader = Some(reader);
                 self.listening = true;
                 self.show_indicator(Phase::Recording);
                 #[cfg(target_os = "macos")]
-                self.start_meter(mac_timer::MeterTarget::Reader(reader));
+                self.start_meter(rms_bits);
                 #[cfg(not(target_os = "macos"))]
                 self.start_meter();
                 let mgr = self.manager.clone();
@@ -1000,7 +995,7 @@ impl Cadence {
             }
             Err(e) => {
                 if let Some(s) = &self.standby {
-                    s.paused.store(false, Ordering::Relaxed);
+                    s.set_paused(false);
                 }
                 self.note = Some(format!("microphone: {e:#}"));
                 self.notch_message("Microphone unavailable");
@@ -1107,10 +1102,7 @@ impl Cadence {
                 match result {
                     Ok(h) => {
                         h.engine_ready.store(matches!(self.engine, EngineState::Ready(_)), Ordering::Relaxed);
-                        h.paused.store(
-                            self.listening || self.transcribing || self.calibration != CalibrationState::Idle,
-                            Ordering::Relaxed,
-                        );
+                        h.set_paused(self.listening || self.transcribing || self.calibration != CalibrationState::Idle);
                         if self.settings.microphone != initial_mic {
                             h.bus.set_device(self.settings.microphone.as_deref());
                         }
@@ -1169,7 +1161,7 @@ impl Cadence {
                     self.show_indicator(Phase::Recording);
                     #[cfg(target_os = "macos")]
                     if let Some(s) = &self.standby {
-                        self.start_meter(mac_timer::MeterTarget::Bus(s.bus.clone()));
+                        self.start_meter(s.bus.rms_bits());
                     }
                     #[cfg(not(target_os = "macos"))]
                     self.start_meter();
@@ -1238,7 +1230,7 @@ impl Cadence {
                 self.reader = None;
                 self.stop_meter();
                 if let Some(s) = &self.standby {
-                    s.paused.store(false, Ordering::Relaxed);
+                    s.set_paused(false);
                 }
                 match result {
                     Ok(mut last) => {
