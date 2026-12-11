@@ -181,16 +181,25 @@ pub fn ensure_pipeline_models(
     })
 }
 
+const MAX_HEADER_BYTES: usize = 1 << 20;
+const MAX_PAYLOAD_BYTES: usize = 64 << 20;
+
+fn http_agent() -> ureq::Agent {
+    // TODO(1.4): configure TlsConfig::builder().provider(TlsProvider::NativeTls) once desktop/Cargo.toml enables ureq native-tls.
+    ureq::Agent::new_with_defaults()
+}
+
 fn download_verified(dir: &Path, specs: &[(String, String, &str)], mut progress: impl FnMut(u64, u64)) -> Result<()> {
     std::fs::create_dir_all(dir)?;
+    let agent = http_agent();
     let mut sizes = Vec::with_capacity(specs.len());
     for (f, url, _) in specs {
-        let r = ureq::head(url).call().with_context(|| format!("checking {f}"))?;
+        let r = agent.head(url).call().with_context(|| format!("checking {f}"))?;
         sizes.push(r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).unwrap_or(0));
     }
     let (total, mut done) = (sizes.iter().sum::<u64>(), 0u64);
     for (f, url, sha) in specs {
-        let mut body = ureq::get(url).call().with_context(|| format!("downloading {url}"))?.into_body().into_reader();
+        let mut body = agent.get(url).call().with_context(|| format!("downloading {url}"))?.into_body().into_reader();
         let part = dir.join(format!("{f}.part"));
         let mut out = std::fs::File::create(&part)?;
         let mut hash = Sha256::new();
@@ -266,10 +275,34 @@ fn socket_address(_dir: &Path, _id: &str) -> Result<String> {
     Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.to_string())
 }
 
+pub(crate) fn parse_progress_line(line: &str) -> Option<(f32, &str)> {
+    let rest = line.strip_prefix("PROGRESS ")?.trim_start();
+    let (pct_str, label) = match rest.split_once(char::is_whitespace) {
+        Some((p, l)) => (p, l.trim()),
+        None => (rest, ""),
+    };
+    let pct: f32 = pct_str.parse().ok()?;
+    if !pct.is_finite() {
+        return None;
+    }
+    Some(((pct / 100.0).clamp(0.0, 1.0), label))
+}
+
 impl EngineHost {
     /// Starts the host for `entry`. Local model paths resolve against `root` (the repo in dev, which also
     /// holds models.toml for the Python host); `host_dir` holds the host binaries.
     pub fn start(entry: &Entry, root: &Path, host_dir: &Path, ready_timeout: Duration) -> Result<Self> {
+        Self::start_with_progress(entry, root, host_dir, ready_timeout, |_, _| {})
+    }
+
+    /// Starts the host for `entry`, forwarding `PROGRESS <0..100> <stage>` lines emitted before `READY`.
+    pub fn start_with_progress(
+        entry: &Entry,
+        root: &Path,
+        host_dir: &Path,
+        ready_timeout: Duration,
+        on_progress: impl FnMut(f32, &str) + Send + 'static,
+    ) -> Result<Self> {
         let mut cmd = if let Some(bin) = entry.host_binary(host_dir) {
             if !bin.exists() {
                 let build = match entry.runtime.as_str() {
@@ -291,11 +324,28 @@ impl EngineHost {
             c.args(["run", "python", "-m", "cadence.host.server", "--manifest"]).arg(root.join("models.toml"));
             c
         };
-        Self::start_command(&entry.id, &mut cmd, root, ready_timeout)
+        Self::start_command_with_progress(&entry.id, &mut cmd, root, ready_timeout, on_progress)
     }
 
     /// Starts an engine host from a pre-configured `Command` (used by `Entry` and tests with fake factories).
     pub fn start_command(id: &str, cmd: &mut Command, root: &Path, ready_timeout: Duration) -> Result<Self> {
+        Self::start_command_with_progress(id, cmd, root, ready_timeout, |_, _| {})
+    }
+
+    /// Starts an engine host from a pre-configured `Command`, forwarding `PROGRESS` lines before `READY`.
+    pub fn start_command_with_progress(
+        id: &str,
+        cmd: &mut Command,
+        root: &Path,
+        ready_timeout: Duration,
+        mut on_progress: impl FnMut(f32, &str) + Send + 'static,
+    ) -> Result<Self> {
+        enum StartupLine {
+            Progress(f32, String),
+            Ready,
+            Eof,
+        }
+
         let seq = HOST_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("cad-desktop-{}-{seq}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
@@ -328,21 +378,49 @@ impl EngineHost {
         let (tx, rx) = mpsc::channel();
         let stdout = child.stdout.take().unwrap();
         std::thread::spawn(move || {
-            let ready = BufReader::new(stdout).lines().map_while(Result::ok).any(|l| l == "READY");
-            let _ = tx.send(ready);
-        });
-        match rx.recv_timeout(ready_timeout) {
-            Ok(true) => {}
-            Ok(false) => {
-                let code = child.wait().ok().and_then(|s| s.code());
-                let _ = std::fs::remove_dir_all(&dir);
-                bail!("host exited during startup (code {code:?})");
+            let mut lines = BufReader::new(stdout).lines();
+            let mut sent_ready = false;
+            while let Some(Ok(line)) = lines.next() {
+                if !sent_ready {
+                    if line == "READY" {
+                        sent_ready = true;
+                        let _ = tx.send(StartupLine::Ready);
+                    } else if let Some((pct, label)) = parse_progress_line(&line) {
+                        let _ = tx.send(StartupLine::Progress(pct, label.to_string()));
+                    }
+                }
+                // Keep draining stdout until EOF so late child writes never hit SIGPIPE.
             }
-            Err(_) => {
+            if !sent_ready {
+                let _ = tx.send(StartupLine::Eof);
+            }
+        });
+
+        let mut deadline = Instant::now() + ready_timeout;
+        loop {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = std::fs::remove_dir_all(&dir);
                 bail!("host not ready within {ready_timeout:?}");
+            };
+            match rx.recv_timeout(rem) {
+                Ok(StartupLine::Progress(pct, label)) => {
+                    on_progress(pct, &label);
+                    deadline = Instant::now() + ready_timeout;
+                }
+                Ok(StartupLine::Ready) => break,
+                Ok(StartupLine::Eof) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let code = child.wait().ok().and_then(|s| s.code());
+                    let _ = std::fs::remove_dir_all(&dir);
+                    bail!("host exited during startup (code {code:?})");
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_dir_all(&dir);
+                    bail!("host not ready within {ready_timeout:?}");
+                }
             }
         }
         let stream = match Stream::connect(&sock).context("connecting to the host") {
@@ -373,10 +451,18 @@ impl EngineHost {
         let mut recv_all = || -> std::io::Result<(Value, Vec<u8>)> {
             let mut n = [0u8; 4];
             self.stream.read_exact(&mut n)?;
-            let mut raw = vec![0u8; u32::from_be_bytes(n) as usize];
+            let hdr_len = u32::from_be_bytes(n) as usize;
+            if hdr_len > MAX_HEADER_BYTES {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "header too large"));
+            }
+            let mut raw = vec![0u8; hdr_len];
             self.stream.read_exact(&mut raw)?;
             let header: Value = serde_json::from_slice(&raw).map_err(std::io::Error::other)?;
-            let mut payload = vec![0u8; header["payload_bytes"].as_u64().unwrap_or(0) as usize];
+            let payload_len = header["payload_bytes"].as_u64().unwrap_or(0) as usize;
+            if payload_len > MAX_PAYLOAD_BYTES {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "payload too large"));
+            }
+            let mut payload = vec![0u8; payload_len];
             self.stream.read_exact(&mut payload)?;
             Ok((header, payload))
         };
@@ -395,6 +481,12 @@ impl EngineHost {
     pub fn info(&mut self) -> Result<Value> {
         let (h, _) = self.request(json!({"op": "info"}), &[])?;
         h.get("info").cloned().ok_or_else(|| anyhow!("info reply without info"))
+    }
+
+    /// Pre-warms the host's GPU/audio pipeline while idle.
+    pub fn warm(&mut self) -> std::result::Result<(), EngineError> {
+        self.request(json!({"op": "warm"}), &[])?;
+        Ok(())
     }
 
     /// Transcribes mono 16 kHz audio; returns the Transcript JSON (text, latency_s, ...).
@@ -466,6 +558,8 @@ impl Drop for InflightGuard {
     }
 }
 
+type ProgressCb = Box<dyn FnMut(f32, &str) + Send + 'static>;
+
 /// Supervises engine host processes: startup health checks, zero-downtime hot swap, and crash restart.
 pub struct EngineManager {
     health: Option<HealthCheck>,
@@ -494,31 +588,65 @@ impl EngineManager {
 
     /// Starts the initial engine host. Replaces any running host cleanly.
     pub fn start(&self, entry: &Entry, root: &Path, host_dir: &Path) -> Result<Value> {
-        let spec = HostSpec::Entry { entry: entry.clone(), root: root.to_path_buf(), host_dir: host_dir.to_path_buf() };
-        self.install(spec)
+        self.start_with_progress(entry, root, host_dir, |_, _| {})
+    }
+
+    /// Starts the initial engine host while forwarding startup `PROGRESS` updates.
+    pub fn start_with_progress(
+        &self,
+        entry: &Entry,
+        root: &Path,
+        host_dir: &Path,
+        on_progress: impl FnMut(f32, &str) + Send + 'static,
+    ) -> Result<Value> {
+        self.install_entry(entry, root, host_dir, on_progress)
     }
 
     /// Starts host B while host A keeps serving; swaps atomically once B passes `info` + health check.
     /// If B fails, A remains active and untouched.
     pub fn swap(&self, entry: &Entry, root: &Path, host_dir: &Path) -> Result<Value> {
+        self.swap_with_progress(entry, root, host_dir, |_, _| {})
+    }
+
+    /// Hot-swaps to `entry` while forwarding startup `PROGRESS` updates. If the new host fails, the active host remains untouched.
+    pub fn swap_with_progress(
+        &self,
+        entry: &Entry,
+        root: &Path,
+        host_dir: &Path,
+        on_progress: impl FnMut(f32, &str) + Send + 'static,
+    ) -> Result<Value> {
+        self.install_entry(entry, root, host_dir, on_progress)
+    }
+
+    fn install_entry(
+        &self,
+        entry: &Entry,
+        root: &Path,
+        host_dir: &Path,
+        on_progress: impl FnMut(f32, &str) + Send + 'static,
+    ) -> Result<Value> {
         let spec = HostSpec::Entry { entry: entry.clone(), root: root.to_path_buf(), host_dir: host_dir.to_path_buf() };
-        self.install(spec)
+        self.install(spec, Box::new(on_progress))
     }
 
     /// Re-launches the current/last started engine spec (e.g. after `EngineError::Died`).
     pub fn restart(&self) -> Result<Value> {
         let spec = self.last_spec.lock().unwrap().clone().ok_or_else(|| anyhow!("nothing to restart"))?;
-        self.install(spec)
+        self.install(spec, Box::new(|_, _| {}))
     }
 
     #[cfg(test)]
     fn start_factory(&self, id: &str, root: &Path, factory: &str) -> Result<Value> {
-        self.install(HostSpec::Factory { id: id.to_string(), root: root.to_path_buf(), factory: factory.to_string() })
+        self.install(
+            HostSpec::Factory { id: id.to_string(), root: root.to_path_buf(), factory: factory.to_string() },
+            Box::new(|_, _| {}),
+        )
     }
 
-    fn install(&self, spec: HostSpec) -> Result<Value> {
+    fn install(&self, spec: HostSpec, on_progress: ProgressCb) -> Result<Value> {
         let _guard = self.swap_lock.lock().unwrap();
-        let (mut host, id) = self.launch(&spec)?;
+        let (mut host, id) = self.launch(&spec, on_progress)?;
         let info = host.info()?;
         if let Some(h) = &self.health {
             let t0 = Instant::now();
@@ -542,10 +670,10 @@ impl EngineManager {
         Ok(info)
     }
 
-    fn launch(&self, spec: &HostSpec) -> Result<(EngineHost, String)> {
+    fn launch(&self, spec: &HostSpec, on_progress: ProgressCb) -> Result<(EngineHost, String)> {
         match spec {
             HostSpec::Entry { entry, root, host_dir } => {
-                let host = EngineHost::start(entry, root, host_dir, self.ready_timeout)?;
+                let host = EngineHost::start_with_progress(entry, root, host_dir, self.ready_timeout, on_progress)?;
                 Ok((host, entry.id.clone()))
             }
             #[cfg(test)]
@@ -554,8 +682,27 @@ impl EngineManager {
                 let mut cmd = if py.exists() { Command::new(py) } else { Command::new("python3") };
                 cmd.env("PYTHONPATH", root)
                     .args(["-m", "cadence.host.server", "--factory", factory]);
-                let host = EngineHost::start_command(id, &mut cmd, root, self.ready_timeout)?;
+                let host = EngineHost::start_command_with_progress(id, &mut cmd, root, self.ready_timeout, on_progress)?;
                 Ok((host, id.clone()))
+            }
+        }
+    }
+
+    /// Pre-warms the active engine host if it is idle. Skips when busy and never restarts on error.
+    pub fn warm(&self) {
+        let slot = {
+            let cur = self.current.lock().unwrap();
+            let Some(slot) = cur.as_ref() else { return };
+            *slot.inflight.lock().unwrap() += 1;
+            slot.clone()
+        };
+        let _guard = InflightGuard(slot.clone());
+        let Ok(mut host) = slot.host.try_lock() else {
+            return;
+        };
+        if let Err(err) = host.warm() {
+            if !matches!(err, EngineError::Remote { .. }) {
+                eprintln!("warm failed (ignored): {err}");
             }
         }
     }
@@ -712,5 +859,128 @@ mod tests {
         assert!(err.is_died(), "{err}");
         mgr.restart().unwrap();
         assert_eq!(mgr.transcribe(&[0.0; 1600], Some("en")).unwrap()["engine_id"], "crash");
+    }
+
+    #[test]
+    fn parse_progress_line_parses_and_clamps() {
+        assert_eq!(parse_progress_line("PROGRESS 15 loading model weights"), Some((0.15, "loading model weights")));
+        assert_eq!(parse_progress_line("PROGRESS 100 ready"), Some((1.0, "ready")));
+        assert_eq!(parse_progress_line("PROGRESS 150 over"), Some((1.0, "over")));
+        assert_eq!(parse_progress_line("PROGRESS 50"), Some((0.5, "")));
+        assert_eq!(parse_progress_line("PROGRESS nope foo"), None);
+        assert_eq!(parse_progress_line("READY"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_with_progress_drains_stdout_and_warms() {
+        let script = r#"
+import argparse, json, os, socket, struct, sys, time
+p = argparse.ArgumentParser()
+p.add_argument("--socket", required=True)
+p.add_argument("--engine-id", required=True)
+a = p.parse_args()
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(a.socket)
+srv.listen(4)
+print("PROGRESS 20 loading weights", flush=True)
+print("PROGRESS 80 compiling Metal shaders", flush=True)
+print("READY", flush=True)
+print("late stdout line after READY", flush=True)
+conn, _ = srv.accept()
+warm_calls = 0
+def read_exact(n):
+    buf = bytearray()
+    while len(buf) < n:
+        c = conn.recv(n - len(buf))
+        if not c:
+            return None
+        buf.extend(c)
+    return bytes(buf)
+while True:
+    hdr_n = read_exact(4)
+    if not hdr_n:
+        break
+    n = struct.unpack(">I", hdr_n)[0]
+    hdr = json.loads(read_exact(n))
+    _ = read_exact(hdr.get("payload_bytes", 0))
+    op = hdr["op"]
+    if op == "info":
+        rep = {"ok": True, "info": {"id": a.engine_id}, "payload_bytes": 0}
+    elif op == "warm":
+        warm_calls += 1
+        if warm_calls == 1:
+            rep = {"ok": True, "warmed": True, "payload_bytes": 0}
+        else:
+            rep = {"ok": False, "error": {"type": "Unsupported", "message": "no warm"}, "payload_bytes": 0}
+    elif op == "transcribe":
+        time.sleep(0.2)
+        rep = {"ok": True, "transcript": {"text": "ok", "latency_s": 0.2}, "payload_bytes": 0}
+    elif op == "shutdown":
+        rep = {"ok": True, "payload_bytes": 0}
+        b = json.dumps(rep).encode()
+        conn.sendall(struct.pack(">I", len(b)) + b)
+        break
+    else:
+        rep = {"ok": False, "error": {"type": "Unknown", "message": op}, "payload_bytes": 0}
+    b = json.dumps(rep).encode()
+    conn.sendall(struct.pack(">I", len(b)) + b)
+conn.close()
+srv.close()
+"#;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_c = seen.clone();
+        let mut cmd = Command::new("python3");
+        cmd.args(["-c", script]);
+        let mut host = EngineHost::start_command_with_progress(
+            "fake-prog",
+            &mut cmd,
+            &root(),
+            Duration::from_secs(5),
+            move |pct, label| {
+                seen_c.lock().unwrap().push((pct, label.to_string()));
+            },
+        )
+        .unwrap();
+        let events = seen.lock().unwrap().clone();
+        assert_eq!(events.len(), 2);
+        assert!((events[0].0 - 0.20).abs() < 1e-6 && events[0].1 == "loading weights");
+        assert!((events[1].0 - 0.80).abs() < 1e-6 && events[1].1 == "compiling Metal shaders");
+        assert_eq!(host.info().unwrap()["id"], "fake-prog");
+        // First warm succeeds; second returns Remote error.
+        host.warm().unwrap();
+        let err = host.warm().unwrap_err();
+        assert!(matches!(err, EngineError::Remote { .. }), "{err}");
+        drop(host);
+
+        // EngineManager::warm skips when busy and ignores Remote errors without restarting.
+        let mut cmd2 = Command::new("python3");
+        cmd2.args(["-c", script]);
+        let mgr_host = EngineHost::start_command("fake-mgr", &mut cmd2, &root(), Duration::from_secs(5)).unwrap();
+        let mgr = Arc::new(EngineManager::new(None, Duration::from_secs(5)));
+        let slot = Arc::new(HostSlot {
+            id: "fake-mgr".into(),
+            host: Mutex::new(mgr_host),
+            inflight: Mutex::new(0),
+            idle: Condvar::new(),
+        });
+        *mgr.current.lock().unwrap() = Some(slot);
+        let mgr_c = mgr.clone();
+        let (tx, rx) = mpsc::channel();
+        let t = std::thread::spawn(move || {
+            let _ = tx.send(());
+            mgr_c.transcribe(&[0.0; 160], Some("en")).unwrap()
+        });
+        rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        // Should return immediately via try_lock while transcribe holds slot.host.
+        let t0 = Instant::now();
+        mgr.warm();
+        assert!(t0.elapsed() < Duration::from_millis(100));
+        assert_eq!(t.join().unwrap()["text"], "ok");
+        // Now idle: warm succeeds, then second warm receives Remote error and ignores it cleanly.
+        mgr.warm();
+        mgr.warm();
+        assert_eq!(mgr.engine_id().as_deref(), Some("fake-mgr"));
     }
 }

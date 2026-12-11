@@ -51,7 +51,7 @@ pub fn accelerator(s: &cpui::Shortcut) -> Result<String, &'static str> {
     let m = s.mods;
     let mods: Vec<&str> = [(m.cmd, "Cmd"), (m.ctrl, "Ctrl"), (m.alt, "Alt"), (m.shift, "Shift")]
         .into_iter().filter(|(on, _)| *on).map(|(_, n)| n).collect();
-    if mods.is_empty() && !key.starts_with('F') {
+    if mods.is_empty() && !(key.starts_with('F') && key.len() > 1) {
         return Err("add a modifier (⌘ ⌥ ⌃ ⇧) or use a function key, so normal typing isn't captured");
     }
     Ok(mods.into_iter().chain([key.as_str()]).collect::<Vec<_>>().join("+"))
@@ -112,6 +112,8 @@ mod tests {
             global_hotkey::hotkey::HotKey::from_str(&acc).unwrap();
         }
         assert!(accelerator(&press(KeyCode::Char('a'), false, false, false)).is_err()); // plain typing
+        assert!(accelerator(&press(KeyCode::Char('f'), false, false, false)).is_err()); // bare 'F' is not a function key
+        assert!(accelerator(&press(KeyCode::Char('F'), false, false, false)).is_err());
         assert!(accelerator(&press(KeyCode::Named(Key::Left), true, false, false)).is_err());
         assert!(global_hotkey::hotkey::HotKey::from_str("Alt+Space").is_ok()); // the default setting
     }

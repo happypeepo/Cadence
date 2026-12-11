@@ -55,7 +55,7 @@ fn parse_language(lang: &str) -> Option<Option<String>> {
     Some(code.map(str::to_string))
 }
 
-fn language_name(code: &str) -> &str {
+pub fn language_name(code: &str) -> &str {
     match code {
         "ar" => "arabic",
         "de" => "german",

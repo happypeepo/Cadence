@@ -2,11 +2,13 @@
 //! as a call and its `⎿` result, a `/config`-like settings list, and a `>` prompt box with a status line
 //! under it. Monospace throughout, one green accent.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use cadence_notch::{bar_heights, level_from_rms, Phase};
 use cpui::{BaseColor, Color, FontSpec, Options, Theme, Ui};
 
+use crate::commands::language_name;
 use crate::hotkey::{self, Mode};
 use crate::{Cadence, CalibrationState, EngineState, ENROLL_TAKES, LANGUAGES};
 
@@ -30,21 +32,13 @@ pub fn options(o: Options) -> Options {
         .font(FontSpec::Name("DejaVu Sans Mono".into()))
 }
 
-fn language_name(code: &str) -> &'static str {
-    match code {
-        "ar" => "arabic", "de" => "german", "el" => "greek", "en" => "english", "es" => "spanish",
-        "fr" => "french", "it" => "italian", "ja" => "japanese", "ko" => "korean", "nl" => "dutch",
-        "pl" => "polish", "pt" => "portuguese", "vi" => "vietnamese", "zh" => "chinese", _ => "?",
-    }
-}
-
-fn engine_name(id: &str) -> String {
+fn engine_name(id: &str) -> &str {
     match id {
-        "apple-speech" => "apple speech".into(),
-        "nano-q4" => "nano".into(),
-        "nano-q4-gguf" => "nano (cpu)".into(),
-        "nano-q4-python" => "nano (python, for testing)".into(),
-        other => other.into(),
+        "apple-speech" => "apple speech",
+        "nano-q4" => "nano",
+        "nano-q4-gguf" => "nano (cpu)",
+        "nano-q4-python" => "nano (python, for testing)",
+        other => other,
     }
 }
 
@@ -83,8 +77,7 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
         }
     }
 
-    let keys: Vec<String> = hotkey::display(&app.settings.hotkey).split(' ').map(String::from).collect();
-    let keys_text = keys.join(" ");
+    let keys_text = hotkey::display(&app.settings.hotkey);
 
     ui.column().w_fill().h_fill().p(PAD).gap(16).children(|ui| {
         wordmark(ui, ok);
@@ -98,8 +91,8 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
             ui.text(format_args!("  hold {keys_text} in any app to dictate")).muted();
             let engine = match &app.engine {
                 EngineState::Ready(id) => engine_name(id),
-                EngineState::Starting => "starting…".into(),
-                EngineState::Failed(_) => "stopped".into(),
+                EngineState::Starting => "starting…",
+                EngineState::Failed(_) => "stopped",
             };
             ui.text(format_args!("  engine: {engine}")).muted();
         });
@@ -158,23 +151,29 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
                 }
             });
 
-            let modes = [(Mode::Hold, "hold to talk".to_string()), (Mode::Toggle, "press to start and stop".to_string())];
-            cycle_row(ui, "mode", &mut next.mode, &modes);
+            const MODES: [(Mode, &str); 2] = [
+                (Mode::Hold, "hold to talk"),
+                (Mode::Toggle, "press to start and stop"),
+            ];
+            cycle_row(ui, "mode", &mut next.mode, &MODES);
 
             let mics: Vec<(Option<String>, String)> = std::iter::once((None, "system default".to_string()))
                 .chain(app.microphones.iter().map(|m| (Some(m.clone()), m.to_lowercase())))
                 .collect();
             cycle_row(ui, "microphone", &mut next.microphone, &mics);
 
-            let langs: Vec<(Option<String>, String)> = std::iter::once((None, "detect automatically".to_string()))
-                .chain(LANGUAGES.iter().map(|c| (Some(c.to_string()), language_name(c).to_string())))
-                .collect();
-            cycle_row(ui, "language", &mut next.language, &langs);
+            static LANGS: OnceLock<Vec<(Option<String>, &'static str)>> = OnceLock::new();
+            let langs = LANGS.get_or_init(|| {
+                std::iter::once((None, "detect automatically"))
+                    .chain(LANGUAGES.iter().map(|&c| (Some(c.to_string()), language_name(c))))
+                    .collect()
+            });
+            cycle_row(ui, "language", &mut next.language, langs);
 
             if app.engines.len() > 1 {
                 let engines: Vec<(String, String)> = app.engines.iter().map(|e| match engine_cost(e) {
                     Some((cost, _)) => (e.clone(), format!("{} · {cost}", engine_name(e))),
-                    None => (e.clone(), engine_name(e)),
+                    None => (e.clone(), engine_name(e).to_string()),
                 }).collect();
                 cycle_row(ui, "engine", &mut next.engine, &engines);
                 if let Some((_, detail)) = engine_cost(&next.engine) {
@@ -182,11 +181,11 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
                 }
             }
 
-            let toggles = [(true, "on".to_string()), (false, "off".to_string())];
-            cycle_row(ui, "commands", &mut next.commands, &toggles);
+            const TOGGLES: [(bool, &str); 2] = [(true, "on"), (false, "off")];
+            cycle_row(ui, "commands", &mut next.commands, &TOGGLES);
 
-            let wake_opts = [(false, "off".to_string()), (true, "on (hey cadence)".to_string())];
-            cycle_row(ui, "wake word", &mut next.wake_word, &wake_opts);
+            const WAKE_OPTS: [(bool, &str); 2] = [(false, "off"), (true, "on (hey cadence)")];
+            cycle_row(ui, "wake word", &mut next.wake_word, &WAKE_OPTS);
 
             ui.row().gap(4).items_center().children(|ui| {
                 ui.text("  voice profile").muted().w(KEY_WIDTH);
@@ -267,6 +266,11 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
                 ui.text(">").text_color(ok);
                 ui.text(prompt);
             });
+            if starting {
+                if let Some(f) = app.startup_progress {
+                    ui.progress(f as f64).w_fill();
+                }
+            }
             let (dot, colour, state) = match (&app.engine, app.listening, app.transcribing) {
                 (EngineState::Failed(_), ..) => ("✗", bad, "engine stopped"),
                 (EngineState::Starting, ..) => ("◌", t.muted_foreground, "starting"),
@@ -311,40 +315,62 @@ fn wordmark_cells() -> Vec<(usize, usize)> {
     cells
 }
 
+struct WordmarkGeom {
+    width: f32,
+    height: f32,
+    outline: Vec<((f32, f32), (f32, f32))>,
+    blocks: Vec<cpui::Rect>,
+}
+
+fn wordmark_geom() -> &'static WordmarkGeom {
+    const CELL: f32 = 13.0;
+    static GEOM: OnceLock<WordmarkGeom> = OnceLock::new();
+    GEOM.get_or_init(|| {
+        let cells = wordmark_cells();
+        let filled = |x: isize, y: isize| x >= 0 && y >= 0 && cells.contains(&(x as usize, y as usize));
+        let mut outline = Vec::new();
+        let mut blocks = Vec::with_capacity(cells.len());
+        for &(cx, cy) in &cells {
+            let (x, y) = (cx as f32 * CELL, cy as f32 * CELL);
+            let (ix, iy) = (cx as isize, cy as isize);
+            if !filled(ix, iy - 1) { outline.push(((x, y), (x + CELL, y))); }
+            if !filled(ix, iy + 1) { outline.push(((x, y + CELL), (x + CELL, y + CELL))); }
+            if !filled(ix - 1, iy) { outline.push(((x, y), (x, y + CELL))); }
+            if !filled(ix + 1, iy) { outline.push(((x + CELL, y), (x + CELL, y + CELL))); }
+            let w = if filled(ix + 1, iy) { CELL } else { CELL - 1.5 };
+            blocks.push(cpui::Rect::new(x, y, w, CELL - 2.0));
+        }
+        let width = (LETTERS.len() * 5 - 1) as f32 * CELL + CELL;
+        WordmarkGeom { width, height: 5.0 * CELL + CELL, outline, blocks }
+    })
+}
+
 /// Block letters with a doubled outline offset down and right, like a terminal app's ASCII banner.
 fn wordmark(ui: &mut Ui<'_>, color: Color) {
     const CELL: f32 = 13.0;
-    let cells = wordmark_cells();
-    let filled = |x: isize, y: isize| x >= 0 && y >= 0 && cells.contains(&(x as usize, y as usize));
-    let width = (LETTERS.len() * 5 - 1) as f32 * CELL + CELL;
-    ui.canvas(width, 5.0 * CELL + CELL).paint(|p| {
+    let geom = wordmark_geom();
+    ui.canvas(geom.width, geom.height).paint(move |p| {
         // the outline of the whole shape, drawn twice, behind the blocks
         for (offset, alpha) in [(0.6 * CELL, 0.45), (0.35 * CELL, 0.8)] {
             let line = color.alpha(alpha);
-            for &(cx, cy) in &cells {
-                let (x, y) = (cx as f32 * CELL + offset, cy as f32 * CELL + offset);
-                let (ix, iy) = (cx as isize, cy as isize);
-                if !filled(ix, iy - 1) { p.line((x, y), (x + CELL, y), 1.0, line); }
-                if !filled(ix, iy + 1) { p.line((x, y + CELL), (x + CELL, y + CELL), 1.0, line); }
-                if !filled(ix - 1, iy) { p.line((x, y), (x, y + CELL), 1.0, line); }
-                if !filled(ix + 1, iy) { p.line((x + CELL, y), (x + CELL, y + CELL), 1.0, line); }
+            for &((x0, y0), (x1, y1)) in &geom.outline {
+                p.line((x0 + offset, y0 + offset), (x1 + offset, y1 + offset), 1.0, line);
             }
         }
         // the blocks: cells in a row join into bars, rows sit a hairline apart
-        for &(cx, cy) in &cells {
-            let w = if filled(cx as isize + 1, cy as isize) { CELL } else { CELL - 1.5 };
-            p.rect(cpui::Rect::new(cx as f32 * CELL, cy as f32 * CELL, w, CELL - 2.0), color);
+        for &rect in &geom.blocks {
+            p.rect(rect, color);
         }
     });
 }
 
 /// `  key        value   ‹ ›`: the arrows step through `options`, wrapping around.
-fn cycle_row<V: Clone + PartialEq>(ui: &mut Ui<'_>, key: &str, value: &mut V, options: &[(V, String)]) {
+fn cycle_row<V: Clone + PartialEq, L: AsRef<str>>(ui: &mut Ui<'_>, key: &str, value: &mut V, options: &[(V, L)]) {
     let i = options.iter().position(|(v, _)| v == value).unwrap_or(0);
     let n = options.len();
     ui.row().gap(4).items_center().children(|ui| {
         ui.text(format_args!("  {key}")).muted().w(KEY_WIDTH);
-        ui.text(&options[i].1).truncate().w(VALUE_WIDTH);
+        ui.text(options[i].1.as_ref()).truncate().w(VALUE_WIDTH);
         if ui.button("‹").ghost().small().aria_label(format!("Previous {key}")).clicked() {
             *value = options[step(i, n, false)].0.clone();
         }
@@ -372,6 +398,10 @@ pub fn pill_text(phase: &Phase) -> String {
 pub fn draw_pill(app: &mut Cadence, ui: &mut Ui<'_>) {
     let t = ui.theme();
     let (ok, bad) = (t.accent, t.danger);
+    if matches!(app.indicator, Some(Phase::Recording)) {
+        app.indicator_level = app.current_rms();
+        ui.request_repaint_after(Duration::from_millis(50));
+    }
     let phase = app.indicator.clone().unwrap_or(Phase::Recording);
     let bars = bar_heights(level_from_rms(app.indicator_level), 16.0, 3.0);
 

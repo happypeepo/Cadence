@@ -5,7 +5,7 @@
 //! (recording) or a spinner (transcribing) on the right, black in the middle so the cutout hides the seam.
 //! Without a notch the same content is a small pill centred at the top. Errors drop down as a wider pill.
 //!
-//! Main thread only. Off macOS every call is a no-op (plan: a floating pill there, not built yet).
+//! Main thread only. Off macOS every call is a no-op (desktop renders a cpui floating pill instead).
 //! When constructed via `new_with_stop(Some(..))`, clicking the right wing during `Phase::Recording` invokes the callback.
 
 use std::sync::Arc;
@@ -25,18 +25,12 @@ pub use mac::Notch;
 pub struct Notch;
 #[cfg(not(target_os = "macos"))]
 impl Notch {
-    pub fn new() -> Option<Self> {
-        Self::new_with_stop(None)
-    }
     pub fn new_with_stop(_on_stop: Option<Arc<dyn Fn() + Send + Sync>>) -> Option<Self> {
         Some(Notch)
     }
     pub fn show(&mut self, _phase: Phase) {}
     pub fn set_level(&mut self, _level: f32) {}
     pub fn hide(&mut self) {}
-    pub fn phase(&self) -> Option<&Phase> {
-        None
-    }
 }
 
 /// Bar heights for a mic level in 0..=1: a fixed hump scaled by the level, never below `min`.
@@ -54,9 +48,22 @@ fn stop_active(phase: &Phase, has_stop: bool) -> bool {
     *phase == Phase::Recording && has_stop
 }
 
+fn band_mid_y(band_y: f64, menu_h: f64) -> f64 {
+    band_y + menu_h / 2.0
+}
+
+fn bar_frame_y(mid_y: f64, height: f64) -> f64 {
+    mid_y - height / 2.0
+}
+
+fn next_level(prev: f32, input: f32) -> f32 {
+    let next = input.max(prev * 0.7);
+    if next < 1e-3 { 0.0 } else { next }
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{bar_heights, stop_active, Arc, Phase};
+    use super::{band_mid_y, bar_frame_y, bar_heights, next_level, stop_active, Arc, Phase};
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject};
     use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker};
@@ -116,6 +123,9 @@ mod mac {
         /// Shown level: rises at once, falls smoothly.
         level: f32,
         bar_h: f64,
+        bars_x: f64,
+        band_mid_y: f64,
+        last_bar_heights: Option<[f64; 5]>,
         phase: Option<Phase>,
     }
 
@@ -133,12 +143,8 @@ mod mac {
     }
 
     impl Notch {
-        /// None off the main thread.
-        pub fn new() -> Option<Self> {
-            Self::new_with_stop(None)
-        }
-
-        /// Like [`Self::new`], with an optional callback invoked when the right wing is clicked while recording.
+        /// Creates the notch overlay (`None` off the main thread), with an optional callback invoked
+        /// when the right wing is clicked while recording.
         pub fn new_with_stop(on_stop: Option<Arc<dyn Fn() + Send + Sync>>) -> Option<Self> {
             let mtm = MainThreadMarker::new()?;
             let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
@@ -217,6 +223,9 @@ mod mac {
                 _stop_target: stop_target,
                 level: 0.0,
                 bar_h: 12.0,
+                bars_x: 0.0,
+                band_mid_y: 15.0,
+                last_bar_heights: None,
                 phase: None,
             })
         }
@@ -249,9 +258,10 @@ mod mac {
             let band_y = h - menu_h;
             self.bar_h = (menu_h - 10.0).max(6.0);
             let bars_w = 5.0 * 3.0 + 4.0 * 2.0;
-            let bars_x = (WING - bars_w) / 2.0 + 2.0;
-            for (i, b) in self.bars.iter().enumerate() {
-                b.setFrame(rect(bars_x + i as f64 * 5.0, band_y + menu_h / 2.0, 3.0, 3.0));
+            self.bars_x = (WING - bars_w) / 2.0 + 2.0;
+            self.band_mid_y = band_mid_y(band_y, menu_h);
+            self.last_bar_heights = None;
+            for b in &self.bars {
                 b.setHidden(is_message);
             }
             let recording_stop = stop_active(&phase, self.on_stop.is_some());
@@ -299,20 +309,20 @@ mod mac {
             if self.phase != Some(Phase::Recording) {
                 return;
             }
-            self.level = level.max(self.level * 0.7);
+            self.level = next_level(self.level, level);
             self.layout_bars();
         }
 
-        fn layout_bars(&self) {
-            for (b, bh) in self.bars.iter().zip(bar_heights(self.level, self.bar_h, 3.0)) {
-                let f = b.frame();
-                let mid_y = f.origin.y + f.size.height / 2.0;
-                b.setFrame(rect(f.origin.x, mid_y - bh / 2.0, 3.0, bh));
+        fn layout_bars(&mut self) {
+            let heights = bar_heights(self.level, self.bar_h, 3.0);
+            let prev = self.last_bar_heights;
+            for (i, (b, bh)) in self.bars.iter().zip(heights).enumerate() {
+                if prev.is_some_and(|p| p[i] == bh) {
+                    continue;
+                }
+                b.setFrame(rect(self.bars_x + i as f64 * 5.0, bar_frame_y(self.band_mid_y, bh), 3.0, bh));
             }
-        }
-
-        pub fn phase(&self) -> Option<&Phase> {
-            self.phase.as_ref()
+            self.last_bar_heights = Some(heights);
         }
 
         pub fn hide(&mut self) {
@@ -352,6 +362,23 @@ mod tests {
         assert!(!stop_active(&Phase::Recording, false));
         assert!(!stop_active(&Phase::Transcribing, true));
         assert!(!stop_active(&Phase::Message("err".into()), true));
+    }
+
+    #[test]
+    fn bar_frame_centers_on_band_mid_y() {
+        let mid_y = band_mid_y(26.0, 32.0);
+        assert_eq!(mid_y, 42.0);
+        for h in [3.0, 8.5, 14.0] {
+            let y = bar_frame_y(mid_y, h);
+            assert_eq!(y + h / 2.0, mid_y);
+        }
+    }
+
+    #[test]
+    fn level_decay_snaps_to_zero() {
+        assert_eq!(next_level(0.001, 0.0), 0.0);
+        assert_eq!(next_level(0.0, 0.0), 0.0);
+        assert_eq!(next_level(0.5, 0.0), 0.35);
     }
 
     #[cfg(target_os = "macos")]
