@@ -136,7 +136,7 @@ impl Engine {
                 return Err(EngineError("UnsupportedLanguage", format!("{} does not support {l:?}", self.a.engine_id)));
             }
         }
-        if payload.len() % 4 != 0 {
+        if !payload.len().is_multiple_of(4) {
             return Err(EngineError("ValueError", "audio payload is not whole float32 samples".into()));
         }
         let audio: Vec<f32> = payload.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
@@ -168,8 +168,7 @@ impl Engine {
 fn serve(engine: &Engine, listener: &UnixListener) -> Result<()> {
     loop {
         let (mut conn, _) = listener.accept()?;
-        loop {
-            let Ok((header, payload)) = recv(&mut conn) else { break }; // client went away
+        while let Ok((header, payload)) = recv(&mut conn) { // client went away
             if header["op"] == "shutdown" {
                 let _ = send(&mut conn, json!({"ok": true}));
                 return Ok(());

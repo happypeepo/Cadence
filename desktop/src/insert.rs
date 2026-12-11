@@ -538,16 +538,20 @@ mod platform {
         if matches!(cmd, Command::StopListening | Command::SwitchLanguage(_)) {
             return Ok(outcome);
         }
-        with_enigo(|keys| match cmd {
-            Command::NewLine | Command::Send => Ok(keys.key(Key::Return, Direction::Click)?),
+        let cap_to_paste = with_enigo(|keys| match cmd {
+            Command::NewLine | Command::Send => {
+                keys.key(Key::Return, Direction::Click)?;
+                Ok(None)
+            }
             Command::NewParagraph => {
                 keys.key(Key::Return, Direction::Click)?;
-                Ok(keys.key(Key::Return, Direction::Click)?)
+                keys.key(Key::Return, Direction::Click)?;
+                Ok(None)
             }
             Command::Undo => {
                 send_combo(keys, PASTE_MODIFIER, 'z')?;
                 outcome.updated_last_text = Some(String::new());
-                Ok(())
+                Ok(None)
             }
             Command::DeleteThat => {
                 if let Some(t) = last_text.filter(|t| !t.is_empty()) {
@@ -558,7 +562,7 @@ mod platform {
                     send_combo(keys, PASTE_MODIFIER, 'z')?;
                 }
                 outcome.updated_last_text = Some(String::new());
-                Ok(())
+                Ok(None)
             }
             Command::SelectLastSentence => {
                 if let Some(t) = last_text.filter(|t| !t.is_empty()) {
@@ -571,23 +575,27 @@ mod platform {
                     }
                     keys.key(Key::Shift, Direction::Release)?;
                 }
-                Ok(())
+                Ok(None)
             }
             Command::CapitalizeThat => {
                 if let Some(t) = last_text.filter(|t| !t.is_empty()) {
                     for _ in 0..t.chars().count() {
                         keys.key(Key::Backspace, Direction::Click)?;
                     }
-                    let cap = capitalize_first(t);
-                    if let Some(saved) = paste(&cap)? {
-                        outcome.clipboard_restore = Some((cap.clone(), saved));
-                    }
-                    outcome.updated_last_text = Some(cap);
+                    Ok(Some(capitalize_first(t)))
+                } else {
+                    Ok(None)
                 }
-                Ok(())
             }
-            Command::StopListening | Command::SwitchLanguage(_) => Ok(()),
+            Command::StopListening | Command::SwitchLanguage(_) => Ok(None),
         })?;
+        // Release the ENIGO RefCell borrow before paste() re-enters with_enigo().
+        if let Some(cap) = cap_to_paste {
+            if let Some(saved) = paste(&cap)? {
+                outcome.clipboard_restore = Some((cap.clone(), saved));
+            }
+            outcome.updated_last_text = Some(cap);
+        }
         Ok(outcome)
     }
 }

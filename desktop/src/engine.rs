@@ -294,6 +294,30 @@ pub(crate) fn parse_progress_line(line: &str) -> Option<(f32, &str)> {
     Some(((pct / 100.0).clamp(0.0, 1.0), label))
 }
 
+fn recv_frame(stream: &mut impl Read) -> std::io::Result<(Value, Vec<u8>)> {
+    let mut n = [0u8; 4];
+    stream.read_exact(&mut n)?;
+    let hdr_len = u32::from_be_bytes(n) as usize;
+    if hdr_len > MAX_HEADER_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "header too large"));
+    }
+    let mut raw = vec![0u8; hdr_len];
+    stream.read_exact(&mut raw)?;
+    let header: Value = serde_json::from_slice(&raw).map_err(std::io::Error::other)?;
+    let payload_bytes = match header.get("payload_bytes") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid payload_bytes"))?,
+    };
+    if payload_bytes > MAX_PAYLOAD_BYTES as u64 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "payload too large"));
+    }
+    let mut payload = vec![0u8; payload_bytes as usize];
+    stream.read_exact(&mut payload)?;
+    Ok((header, payload))
+}
+
 impl EngineHost {
     /// Starts the host for `entry`. Local model paths resolve against `root` (the repo in dev, which also
     /// holds models.toml for the Python host); `host_dir` holds the host binaries.
@@ -454,25 +478,7 @@ impl EngineHost {
         if let Err(e) = send_all() {
             return Err(EngineError::Died(e.to_string()));
         }
-        let mut recv_all = || -> std::io::Result<(Value, Vec<u8>)> {
-            let mut n = [0u8; 4];
-            self.stream.read_exact(&mut n)?;
-            let hdr_len = u32::from_be_bytes(n) as usize;
-            if hdr_len > MAX_HEADER_BYTES {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "header too large"));
-            }
-            let mut raw = vec![0u8; hdr_len];
-            self.stream.read_exact(&mut raw)?;
-            let header: Value = serde_json::from_slice(&raw).map_err(std::io::Error::other)?;
-            let payload_len = header["payload_bytes"].as_u64().unwrap_or(0) as usize;
-            if payload_len > MAX_PAYLOAD_BYTES {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "payload too large"));
-            }
-            let mut payload = vec![0u8; payload_len];
-            self.stream.read_exact(&mut payload)?;
-            Ok((header, payload))
-        };
-        let (header, payload) = recv_all().map_err(|e| EngineError::Died(e.to_string()))?;
+        let (header, payload) = recv_frame(&mut self.stream).map_err(|e| EngineError::Died(e.to_string()))?;
         if header["ok"] == json!(false) {
             let e = &header["error"];
             return Err(EngineError::Remote {
@@ -881,6 +887,52 @@ mod tests {
         assert_eq!(parse_progress_line("PROGRESS 50"), Some((0.5, "")));
         assert_eq!(parse_progress_line("PROGRESS nope foo"), None);
         assert_eq!(parse_progress_line("READY"), None);
+    }
+
+    #[test]
+    fn recv_frame_validates_payload_bytes() {
+        fn frame(header: &Value, payload: &[u8]) -> Vec<u8> {
+            let raw = serde_json::to_vec(header).unwrap();
+            let mut buf = (raw.len() as u32).to_be_bytes().to_vec();
+            buf.extend_from_slice(&raw);
+            buf.extend_from_slice(payload);
+            buf
+        }
+
+        let (hdr, payload) = recv_frame(&mut std::io::Cursor::new(frame(&json!({"ok": true}), &[]))).unwrap();
+        assert_eq!(hdr["ok"], true);
+        assert!(payload.is_empty());
+
+        let (_, payload) = recv_frame(&mut std::io::Cursor::new(frame(
+            &json!({"ok": true, "payload_bytes": null}),
+            &[],
+        )))
+        .unwrap();
+        assert!(payload.is_empty());
+
+        let (_, payload) = recv_frame(&mut std::io::Cursor::new(frame(
+            &json!({"ok": true, "payload_bytes": 3}),
+            b"abc",
+        )))
+        .unwrap();
+        assert_eq!(payload, b"abc");
+
+        for bad in [
+            json!({"ok": true, "payload_bytes": -1}),
+            json!({"ok": true, "payload_bytes": "3"}),
+            json!({"ok": true, "payload_bytes": 1.5}),
+            json!({"ok": true, "payload_bytes": false}),
+        ] {
+            let err = recv_frame(&mut std::io::Cursor::new(frame(&bad, &[]))).unwrap_err();
+            assert!(err.to_string().contains("invalid payload_bytes"), "{bad}: {err}");
+        }
+
+        let err = recv_frame(&mut std::io::Cursor::new(frame(
+            &json!({"ok": true, "payload_bytes": MAX_PAYLOAD_BYTES + 1}),
+            &[],
+        )))
+        .unwrap_err();
+        assert!(err.to_string().contains("payload too large"), "{err}");
     }
 
     #[cfg(unix)]

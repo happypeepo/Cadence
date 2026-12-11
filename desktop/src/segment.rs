@@ -181,7 +181,7 @@ mod tests {
         let cuts = split_points(&audio);
         assert_eq!(cuts.len(), 1);
         let cut = cuts[0];
-        assert!(cut >= 7 * SR && cut <= 8 * SR && cut % FRAME == 0, "unexpected cut {cut}");
+        assert!((7 * SR..=8 * SR).contains(&cut) && cut.is_multiple_of(FRAME), "unexpected cut {cut}");
     }
 
     #[test]

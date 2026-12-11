@@ -99,9 +99,11 @@ pub fn scalar(v: f32, like: &Array) -> Result<Array> {
     Ok(Array::from_f32(v).as_dtype(like.dtype())?)
 }
 
+type CompiledUnaryOp = Box<dyn FnMut(&Array) -> Result<Array, Exception>>;
+
 thread_local! {
     // Compiled once and kept, like Python's @mx.compile: mlx_rs::nn::silu traces and compiles on every call.
-    static SILU: RefCell<Box<dyn FnMut(&Array) -> Result<Array, Exception>>> =
+    static SILU: RefCell<CompiledUnaryOp> =
         RefCell::new(Box::new(compile(|x: &Array| x.multiply(ops::sigmoid(x)?), true)));
 }
 

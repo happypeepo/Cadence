@@ -49,7 +49,7 @@ fn perf_cores() -> i32 {
         let mut len = std::mem::size_of::<i32>();
         let ok = unsafe {
             sysctlbyname(
-                b"hw.perflevel0.logicalcpu\0".as_ptr().cast(),
+                c"hw.perflevel0.logicalcpu".as_ptr(),
                 (&raw mut n).cast(),
                 &raw mut len,
                 std::ptr::null(),
@@ -156,7 +156,7 @@ fn transcribe_with(
             return Err(EngineError("UnsupportedLanguage", format!("{engine_id} does not support {l:?}")));
         }
     }
-    if payload.len() % 4 != 0 {
+    if !payload.len().is_multiple_of(4) {
         return Err(EngineError("ValueError", "audio payload is not whole float32 samples".into()));
     }
     let transcript = |text: String, latency: f64, used: Vec<&str>| {
@@ -237,8 +237,7 @@ impl Engine {
 fn serve(engine: &mut Engine, listener: &Listener) -> Result<()> {
     loop {
         let (mut conn, _) = listener.accept()?;
-        loop {
-            let Ok((header, payload)) = recv(&mut conn) else { break }; // client went away
+        while let Ok((header, payload)) = recv(&mut conn) { // client went away
             if header["op"] == "shutdown" {
                 let _ = send(&mut conn, json!({"ok": true}));
                 return Ok(());
