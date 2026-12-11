@@ -102,19 +102,37 @@ impl Nano {
 
     /// Greedy decode from projected encoder output `memory` [1, T, hidden] with `valid` real frames.
     pub fn decode(&self, memory: &Array, valid: usize, prompt: &[i32], budget: usize) -> Result<Vec<u32>> {
+        if budget == 0 {
+            return Ok(vec![]);
+        }
         let t = memory.shape()[1];
         let mask: Vec<bool> = (0..t as usize).map(|i| i < valid).collect();
         let mask = Array::from_slice(&mask, &[1, 1, 1, t]);
         let mut cache = self.decoder.cache();
-        let (mut ids, mut tokens) = (prompt.to_vec(), vec![]);
-        for _ in 0..budget {
-            let logits = self.decoder.step(&ids, memory, &mask, &mut cache)?;
-            let next = mlx_rs::ops::indexing::argmax_axis(&logits, -1, None)?.index(0).item_exact::<u32>();
-            if next as i32 == self.eos_token {
+        let prompt = Array::from_slice(prompt, &[1, prompt.len() as i32]);
+        let logits = self.decoder.step(&prompt, memory, &mask, &mut cache)?;
+        let mut cur_tok = mlx_rs::ops::indexing::argmax_axis(&logits, -1, true)?;
+        mlx_rs::transforms::async_eval([&cur_tok])?;
+
+        let mut tokens = Vec::new();
+        for step in 0..budget {
+            // Queue the next step on the GPU before blocking on the current token's readback.
+            let next_tok = if step + 1 < budget {
+                let next_logits = self.decoder.step(&cur_tok, memory, &mask, &mut cache)?;
+                let nt = mlx_rs::ops::indexing::argmax_axis(&next_logits, -1, true)?;
+                mlx_rs::transforms::async_eval([&nt])?;
+                Some(nt)
+            } else {
+                None
+            };
+            let tok = cur_tok.index((0, 0)).item_exact::<u32>();
+            if tok as i32 == self.eos_token {
                 break;
             }
-            tokens.push(next);
-            ids = vec![next as i32];
+            tokens.push(tok);
+            if let Some(nt) = next_tok {
+                cur_tok = nt;
+            }
         }
         Ok(tokens)
     }
@@ -129,4 +147,90 @@ fn mostly_chinese_or_japanese(text: &str) -> bool {
     };
     let letters: Vec<char> = text.chars().filter(|c| c.is_alphabetic()).collect();
     2 * letters.iter().filter(|&&c| cjk(c)).count() > letters.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use mlx_rs::ops::{quantize, QuantizeOptions};
+    use serde_json::json;
+
+    fn tiny_nano(eos_token: i32) -> Nano {
+        // 0-layer decoder with 4 vocab entries whose unit-norm dot products chain 0 -> 1 -> 2 -> 3.
+        let mut raw = vec![0.0f32; 4 * 64];
+        raw[0] = 10.0;
+        raw[64] = 12.0;
+        raw[64 + 16] = 12.0;
+        raw[128 + 16] = 26.0;
+        raw[128 + 32] = 26.0;
+        raw[192 + 32] = 56.0;
+        raw[192 + 48] = 56.0;
+        let w = Array::from_slice(&raw, &[4, 64]).as_dtype(Dtype::Bfloat16).unwrap();
+        let (qw, qs, qb) = quantize(&w, QuantizeOptions { group_size: Some(64), bits: Some(4), ..Default::default() }).unwrap();
+
+        let mut weights = HashMap::new();
+        weights.insert("model.decoder.norm.weight".into(), mlx_rs::ops::ones::<f32>(&[64]).unwrap().as_dtype(Dtype::Bfloat16).unwrap());
+        weights.insert("model.decoder.embed_tokens.weight".into(), qw);
+        weights.insert("model.decoder.embed_tokens.scales".into(), qs);
+        weights.insert("model.decoder.embed_tokens.biases".into(), qb.unwrap());
+
+        let config = json!({
+            "quantization": {"bits": 4, "group_size": 64},
+            "encoder_config": {
+                "hidden_size": 64, "num_hidden_layers": 0, "num_attention_heads": 1,
+                "rms_norm_eps": 1e-5, "rope_parameters": {"rope_theta": 10000.0}, "conv_kernel_size": 3
+            },
+            "decoder_config": {
+                "num_hidden_layers": 0, "num_attention_heads": 1, "num_key_value_heads": 1,
+                "head_dim": 64, "rms_norm_eps": 1e-5, "rope_parameters": {"rope_theta": 10000.0}
+            }
+        });
+        let ck = Checkpoint { config, weights };
+        let tokenizer = Tokenizer::from_bytes(br#"{"version":"1.0","model":{"type":"BPE","vocab":{},"merges":[]}}"#).unwrap();
+        Nano {
+            frontend: Frontend::new(),
+            encoder: Encoder::new(&ck).unwrap(),
+            decoder: Decoder::new(&ck).unwrap(),
+            tokenizer,
+            start_token: 0,
+            eos_token,
+            dtype: Dtype::Bfloat16,
+        }
+    }
+
+    fn sync_decode(nano: &Nano, memory: &Array, valid: usize, prompt: &[i32], budget: usize) -> Vec<u32> {
+        let t = memory.shape()[1];
+        let mask: Vec<bool> = (0..t as usize).map(|i| i < valid).collect();
+        let mask = Array::from_slice(&mask, &[1, 1, 1, t]);
+        let mut cache = nano.decoder.cache();
+        let mut ids = Array::from_slice(prompt, &[1, prompt.len() as i32]);
+        let mut tokens = vec![];
+        for _ in 0..budget {
+            let logits = nano.decoder.step(&ids, memory, &mask, &mut cache).unwrap();
+            let next = mlx_rs::ops::indexing::argmax_axis(&logits, -1, None).unwrap().index(0).item_exact::<u32>();
+            if next as i32 == nano.eos_token {
+                break;
+            }
+            tokens.push(next);
+            ids = Array::from_slice(&[next as i32], &[1, 1]);
+        }
+        tokens
+    }
+
+    #[test]
+    fn decode_budget_zero_and_async_eval_parity() {
+        let nano = tiny_nano(3);
+        let mem = mlx_rs::ops::zeros::<f32>(&[1, 2, 64]).unwrap().as_dtype(Dtype::Bfloat16).unwrap();
+
+        assert!(nano.decode(&mem, 2, &[0], 0).unwrap().is_empty());
+
+        for budget in 0..=5 {
+            let got = nano.decode(&mem, 2, &[0], budget).unwrap();
+            let want = sync_decode(&nano, &mem, 2, &[0], budget);
+            assert_eq!(got, want, "budget={budget}");
+        }
+        assert_eq!(nano.decode(&mem, 2, &[0], 5).unwrap(), vec![1, 2]);
+        assert_eq!(nano.decode(&mem, 2, &[0], 1).unwrap(), vec![1]);
+    }
 }

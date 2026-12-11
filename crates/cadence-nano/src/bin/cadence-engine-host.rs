@@ -4,17 +4,19 @@
 //! cadence-engine-host --socket PATH --engine-id ID --model DIR [--license SPDX]
 //!
 //! Wire format: 4-byte big-endian header length, UTF-8 JSON header, then header["payload_bytes"] bytes.
-//! Ops: info, transcribe (payload: little-endian f32 PCM, 16 kHz mono), shutdown.
+//! Ops: info, warm, transcribe (payload: little-endian f32 PCM, 16 kHz mono), shutdown.
 
 use std::io::{Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use cadence_nano::model::{Nano, LANGUAGES};
+use mlx_rs::Dtype;
 use serde_json::{json, Value};
 
 const MAX_HEADER: usize = 1 << 20;
+const MAX_PAYLOAD: usize = 64 << 20;
 
 struct Args {
     socket: String,
@@ -44,7 +46,7 @@ fn args() -> Result<Args> {
     })
 }
 
-fn recv(conn: &mut UnixStream) -> std::io::Result<(Value, Vec<u8>)> {
+fn recv<R: Read>(conn: &mut R) -> std::io::Result<(Value, Vec<u8>)> {
     let mut n = [0u8; 4];
     conn.read_exact(&mut n)?;
     let n = u32::from_be_bytes(n) as usize;
@@ -54,16 +56,58 @@ fn recv(conn: &mut UnixStream) -> std::io::Result<(Value, Vec<u8>)> {
     let mut header = vec![0u8; n];
     conn.read_exact(&mut header)?;
     let header: Value = serde_json::from_slice(&header).map_err(std::io::Error::other)?;
-    let mut payload = vec![0u8; header["payload_bytes"].as_u64().unwrap_or(0) as usize];
+    let payload_len = usize::try_from(header["payload_bytes"].as_u64().unwrap_or(0))
+        .map_err(|_| std::io::Error::other("payload too large"))?;
+    if payload_len > MAX_PAYLOAD {
+        return Err(std::io::Error::other("payload too large"));
+    }
+    let mut payload = vec![0u8; payload_len];
     conn.read_exact(&mut payload)?;
     Ok((header, payload))
 }
 
-fn send(conn: &mut UnixStream, mut header: Value) -> std::io::Result<()> {
+fn send<W: Write>(conn: &mut W, mut header: Value) -> std::io::Result<()> {
     header["payload_bytes"] = json!(0);
     let raw = serde_json::to_vec(&header)?;
     conn.write_all(&(raw.len() as u32).to_be_bytes())?;
     conn.write_all(&raw)
+}
+
+fn emit_progress_to<W: Write>(out: &mut W, pct: u8, label: &str) -> std::io::Result<()> {
+    writeln!(out, "PROGRESS {pct} {label}")?;
+    out.flush()
+}
+
+fn emit_progress(pct: u8, label: &str) -> std::io::Result<()> {
+    emit_progress_to(&mut std::io::stdout().lock(), pct, label)
+}
+
+/// Ramps GPU clocks with the 12x [1024, 1024] matmul pass from examples/idle.rs.
+fn warm_gpu(dtype: Dtype) -> Result<f64> {
+    let t = Instant::now();
+    let w = mlx_rs::ops::ones::<f32>(&[1024, 1024])?.as_dtype(dtype)?;
+    let mut x = w.clone();
+    for _ in 0..12 {
+        x = x.matmul(&w)?;
+        x.eval()?;
+    }
+    Ok(t.elapsed().as_secs_f64())
+}
+
+fn format_reply(result: std::result::Result<Value, EngineError>) -> Value {
+    match result {
+        Ok(mut r) => {
+            r["ok"] = json!(true);
+            r
+        }
+        Err(EngineError(kind, message)) => json!({"ok": false, "error": {"type": kind, "message": message}}),
+    }
+}
+
+fn handle_warm(dtype: Dtype) -> std::result::Result<Value, EngineError> {
+    warm_gpu(dtype)
+        .map(|latency_s| json!({"warmed": true, "latency_s": latency_s}))
+        .map_err(|e| EngineError("RuntimeError", format!("{e:#}")))
 }
 
 /// An engine error, reported with the Python exception name the client expects.
@@ -112,16 +156,11 @@ impl Engine {
     fn handle(&self, header: &Value, payload: &[u8]) -> Value {
         let result = match header["op"].as_str() {
             Some("info") => Ok(json!({"info": self.info()})),
+            Some("warm") => handle_warm(self.nano.dtype),
             Some("transcribe") => self.transcribe(header, payload).map(|t| json!({"transcript": t})),
             op => Err(EngineError("ValueError", format!("unknown op {op:?}"))),
         };
-        match result {
-            Ok(mut r) => {
-                r["ok"] = json!(true);
-                r
-            }
-            Err(EngineError(kind, message)) => json!({"ok": false, "error": {"type": kind, "message": message}}),
-        }
+        format_reply(result)
     }
 }
 
@@ -144,7 +183,7 @@ fn serve(engine: &Engine, listener: &UnixListener) -> Result<()> {
 
 fn main() -> Result<()> {
     let a = args()?;
-    // Exit when the parent dies without shutting us down (crash, SIGKILL, `tauri dev` restarts): we get
+    // Exit when the parent dies without shutting us down (crash, SIGKILL, dev restarts): we get
     // reparented, so the parent id changes. Otherwise the model's memory stays held by an orphan.
     let parent = std::os::unix::process::parent_id();
     std::thread::spawn(move || loop {
@@ -161,9 +200,17 @@ fn main() -> Result<()> {
             }
         }
     }
+    emit_progress(15, "loading model weights")?;
     // A load failure exits non-zero with the error on stderr, before READY.
     let nano = Nano::load(&a.model).with_context(|| format!("loading {}", a.model))?;
+    emit_progress(55, "initializing metal kernels")?;
+    // Warm Metal inference + matmul kernels before READY (1 s exercises T > 8 encoder kernels).
+    nano.transcribe(&vec![0.0f32; 16000], Some("en"), "clean")
+        .with_context(|| format!("warming {}", a.model))?;
+    warm_gpu(nano.dtype).context("warming gpu clocks")?;
+    mlx_rs::memory::clear_cache().context("clearing warmup cache")?;
     let listener = UnixListener::bind(&a.socket).with_context(|| format!("binding {}", a.socket))?;
+    emit_progress(95, "finalizing engine")?;
     // shortcut: nothing else here writes to stdout, so unlike the Python host we don't redirect fd 1 after READY;
     // do it if a dependency ever starts printing there (the parent stops reading the pipe).
     println!("READY");
@@ -173,4 +220,74 @@ fn main() -> Result<()> {
     let result = serve(&engine, &listener);
     let _ = std::fs::remove_file(socket);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn frame(header: &Value, payload: &[u8]) -> Vec<u8> {
+        let mut h = header.clone();
+        h["payload_bytes"] = json!(payload.len());
+        let raw = serde_json::to_vec(&h).unwrap();
+        let mut out = (raw.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(&raw);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn wire_roundtrip_and_limits() {
+        let wire = frame(&json!({"op": "warm"}), &[]);
+        let (hdr, payload) = recv(&mut Cursor::new(wire)).unwrap();
+        assert_eq!(hdr["op"], "warm");
+        assert_eq!(hdr["payload_bytes"], 0);
+        assert!(payload.is_empty());
+
+        let mut sent = Vec::new();
+        send(&mut sent, json!({"ok": true, "warmed": true, "latency_s": 0.01})).unwrap();
+        let (reply, reply_payload) = recv(&mut Cursor::new(sent)).unwrap();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["warmed"], true);
+        assert_eq!(reply["payload_bytes"], 0);
+        assert!(reply_payload.is_empty());
+
+        let huge_hdr = ((MAX_HEADER as u32) + 1).to_be_bytes().to_vec();
+        assert!(recv(&mut Cursor::new(huge_hdr)).is_err());
+
+        let huge_payload = frame(&json!({"op": "transcribe"}), &[]);
+        let mut bad = serde_json::from_slice::<Value>(&huge_payload[4..]).unwrap();
+        bad["payload_bytes"] = json!((MAX_PAYLOAD as u64) + 1);
+        let raw = serde_json::to_vec(&bad).unwrap();
+        let mut bad_wire = (raw.len() as u32).to_be_bytes().to_vec();
+        bad_wire.extend_from_slice(&raw);
+        assert!(recv(&mut Cursor::new(bad_wire)).is_err());
+    }
+
+    #[test]
+    fn warm_op_matches_contract() {
+        let reply = format_reply(handle_warm(Dtype::Bfloat16));
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["warmed"], true);
+        assert!(reply["latency_s"].as_f64().is_some_and(|s| s >= 0.0));
+
+        let mut wire = Vec::new();
+        send(&mut wire, reply).unwrap();
+        let (parsed, _) = recv(&mut Cursor::new(wire)).unwrap();
+        assert_eq!(parsed["payload_bytes"], 0);
+        assert_eq!(parsed["warmed"], true);
+    }
+
+    #[test]
+    fn progress_lines_format() {
+        let mut buf = Vec::new();
+        emit_progress_to(&mut buf, 15, "loading model weights").unwrap();
+        emit_progress_to(&mut buf, 55, "initializing metal kernels").unwrap();
+        emit_progress_to(&mut buf, 95, "finalizing engine").unwrap();
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            "PROGRESS 15 loading model weights\nPROGRESS 55 initializing metal kernels\nPROGRESS 95 finalizing engine\n"
+        );
+    }
 }

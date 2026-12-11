@@ -79,11 +79,11 @@ impl Decoder {
         self.l.linear("model.decoder.proj", encoded)
     }
 
-    /// Logits for the last position of `ids`, given the projected `memory` and its validity mask [1, 1, 1, T].
-    pub fn step(&self, ids: &[i32], memory: &Array, valid: &Array, cache: &mut Cache) -> Result<Array> {
-        let ids = Array::from_slice(ids, &[1, ids.len() as i32]);
-        let mut x = self.embed(&ids)?;
-        let causal = ids.shape()[1] > 1;
+    /// Logits for the last position of `ids` [1, seq_len], given the projected `memory` and its validity mask [1, 1, 1, T].
+    pub fn step(&self, ids: &Array, memory: &Array, valid: &Array, cache: &mut Cache) -> Result<Array> {
+        let mut x = self.embed(ids)?;
+        let seq_len = ids.shape()[1];
+        let causal = seq_len > 1;
         for i in 0..self.layers {
             let p = format!("model.decoder.layers.{i}");
             let h = self.self_attention(&format!("{p}.self_attn"), &self.l.rms_norm(&format!("{p}.input_layernorm"), &x, self.eps)?, causal, cache, i)?;
@@ -93,7 +93,7 @@ impl Decoder {
             let h = self.mlp(&format!("{p}.mlp"), &self.l.rms_norm(&format!("{p}.final_layernorm"), &x, self.eps)?)?;
             x = x.add(h)?;
         }
-        cache.offset += ids.shape()[1];
+        cache.offset += seq_len;
         let x = self.l.rms_norm("model.decoder.norm", &x, self.eps)?;
         // Tied embeddings: QuantizedEmbedding.as_linear. Projects every position and then takes the last,
         // as Python does: MLX picks a different kernel (and rounding) for 1 row than for several.

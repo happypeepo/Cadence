@@ -38,7 +38,7 @@ fn decoder_matches_python_from_python_memory() {
         let mask = Array::from_slice(&(0..tt as usize).map(|i| i < valid).collect::<Vec<_>>(), &[1, 1, 1, tt]);
         let mut want: Vec<i32> = t["tokens"].as_slice::<i32>().to_vec();
         want.push(3); // EOS
-        let (mut cache, mut ids, mut ties) = (dec.cache(), prompt.clone(), 0);
+        let (mut cache, mut ids, mut ties) = (dec.cache(), Array::from_slice(&prompt, &[1, prompt.len() as i32]), 0);
         for (step, &w) in want.iter().enumerate() {
             let logits = dec.step(&ids, &memory, &mask, &mut cache).unwrap().as_dtype(Dtype::Float32).unwrap();
             logits.eval().unwrap();
@@ -48,7 +48,7 @@ fn decoder_matches_python_from_python_memory() {
                 assert!(top - l[w as usize] <= TIE, "{name} step {step}: Python's token {w} is {} below Rust's top", top - l[w as usize]);
                 ties += 1;
             }
-            ids = vec![w];
+            ids = Array::from_slice(&[w], &[1, 1]);
         }
         eprintln!("{name}: {} steps, {ties} within-tie disagreements", want.len());
     }

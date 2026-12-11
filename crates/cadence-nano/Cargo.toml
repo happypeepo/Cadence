@@ -6,7 +6,7 @@ description = "Rust MLX runtime for Cohere Transcribe 2.0 Nano (q4), mirroring m
 license = "Apache-2.0"
 
 [dependencies]
-mlx-rs = "0.34"
+mlx-rs = { version = "0.34", features = ["metal-jit"] }
 serde_json = "1"
 anyhow = "1"
 tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
