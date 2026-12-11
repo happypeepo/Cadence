@@ -1,16 +1,18 @@
-//! Streaming openWakeWord ONNX wake-word detector ("Hey Cadence").
+//! Streaming openWakeWord ONNX wake-word detector ("Hey Cadence") with optional 5-sample
+//! personal voice-profile enrollment over `embedding_model.onnx`.
 //!
-//! Runs the three-stage openWakeWord pipeline over 16 kHz mono `f32` audio in 80 ms (1280-sample)
+//! Runs the openWakeWord feature extractors over 16 kHz mono `f32` audio in 80 ms (1280-sample)
 //! steps: `melspectrogram.onnx` (with 480-sample / 3-hop left context) -> 76-frame mel FIFO ->
-//! `embedding_model.onnx` -> 16-frame `[16, 96]` embedding window -> `hey_cadence.onnx` classifier,
-//! gated by [`TriggerGate`] for threshold and cooldown suppression.
+//! `embedding_model.onnx` -> 16-frame `[16, 96]` embedding window -> `hey_cadence.onnx` classifier
+//! and/or personal [`WakeWordProfile`] cosine similarity prototypes, gated by [`TriggerGate`].
 
 use std::collections::VecDeque;
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
 use ort::session::Session;
-use ort::value::Tensor;
+use ort::value::TensorRef;
+use serde::{Deserialize, Serialize};
 
 /// 80 ms hop at 16 kHz.
 pub const STEP_SAMPLES: usize = 1280;
@@ -20,7 +22,11 @@ const MEL_FRAMES: usize = 76;
 const MEL_BINS: usize = 32;
 pub const EMB_WINDOW: usize = 16;
 pub const EMB_DIM: usize = 96;
+const WINDOW_LEN: usize = EMB_WINDOW * EMB_DIM;
 const INT16_SCALE: f32 = 32767.0;
+
+/// Minimum enrolled voice samples for personal wake-word calibration.
+pub const MIN_ENROLL_TAKES: usize = 3;
 
 /// Threshold, patience, and cooldown configuration for wake-word triggering.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,6 +47,100 @@ impl Default for WakeWordConfig {
             cooldown_frames: 19,
         }
     }
+}
+
+/// Enrolled personal wake-word profile stored as L2-normalized `[16 * 96]` embedding prototypes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WakeWordProfile {
+    pub phrase: String,
+    pub threshold: f32,
+    pub prototypes: Vec<Vec<f32>>,
+}
+
+impl WakeWordProfile {
+    pub fn load(path: &Path) -> Result<Self> {
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let profile: Self = serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?;
+        ensure!(!profile.prototypes.is_empty(), "wake-word profile has no prototypes");
+        ensure!(
+            profile.prototypes.iter().all(|p| p.len() == WINDOW_LEN),
+            "wake-word prototype length mismatch"
+        );
+        Ok(profile)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(tmp, path)?;
+        Ok(())
+    }
+
+    /// Builds a calibrated profile from `[16 * 96]` embedding windows recorded in the user's voice.
+    pub fn from_windows(phrase: &str, windows: Vec<Vec<f32>>) -> Result<Self> {
+        let mut protos = Vec::with_capacity(windows.len());
+        for w in windows {
+            ensure!(w.len() == WINDOW_LEN, "expected {WINDOW_LEN} embedding floats, got {}", w.len());
+            if let Some(unit) = l2_normalize(&w) {
+                protos.push(unit);
+            }
+        }
+        ensure!(
+            protos.len() >= MIN_ENROLL_TAKES,
+            "need at least {MIN_ENROLL_TAKES} valid voice samples (got {})",
+            protos.len()
+        );
+
+        let mut pair_sum = 0.0f32;
+        let mut pairs = 0usize;
+        for i in 0..protos.len() {
+            for j in (i + 1)..protos.len() {
+                pair_sum += dot(&protos[i], &protos[j]);
+                pairs += 1;
+            }
+        }
+        let mean_intra = if pairs > 0 { pair_sum / pairs as f32 } else { 0.78 };
+        let threshold = (mean_intra - 0.10).clamp(0.58, 0.82);
+
+        Ok(Self {
+            phrase: phrase.to_string(),
+            threshold,
+            prototypes: protos,
+        })
+    }
+
+    /// Maximum cosine similarity across enrolled prototypes in `[-1, 1]` (`0.0` if input energy is near zero).
+    pub fn score(&self, flat_window: &[f32]) -> f32 {
+        if flat_window.len() != WINDOW_LEN {
+            return 0.0;
+        }
+        let norm_sq: f32 = flat_window.iter().map(|&x| x * x).sum();
+        if norm_sq < 1e-6 {
+            return 0.0;
+        }
+        let inv_norm = norm_sq.sqrt().recip();
+        self.prototypes
+            .iter()
+            .map(|proto| dot(proto, flat_window) * inv_norm)
+            .fold(f32::NEG_INFINITY, f32::max)
+            .max(0.0)
+    }
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b.iter()).map(|(&x, &y)| x * y).sum()
+}
+
+fn l2_normalize(v: &[f32]) -> Option<Vec<f32>> {
+    let norm_sq: f32 = v.iter().map(|&x| x * x).sum();
+    if norm_sq < 1e-6 {
+        return None;
+    }
+    let inv = norm_sq.sqrt().recip();
+    Some(v.iter().map(|&x| x * inv).collect())
 }
 
 /// Pure rolling `[16, 96]` embedding buffer and threshold/patience/cooldown gate.
@@ -86,16 +186,42 @@ impl TriggerGate {
         self.cooldown
     }
 
+    pub fn tick_cooldown(&mut self) -> bool {
+        if self.cooldown > 0 {
+            self.cooldown -= 1;
+            self.streak = 0;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn start_cooldown(&mut self) {
+        self.streak = 0;
+        self.cooldown = self.cfg.cooldown_frames;
+    }
+
+    /// Copies the flattened `[16, 96]` window (oldest-to-newest) into `dst`.
+    pub fn fill_window_flat(&self, dst: &mut Vec<f32>) -> bool {
+        if !self.is_ready() {
+            return false;
+        }
+        dst.clear();
+        dst.reserve(WINDOW_LEN);
+        for emb in &self.embeddings {
+            dst.extend_from_slice(emb);
+        }
+        true
+    }
+
     /// Returns the flattened `[16, 96]` window (oldest-to-newest) when all 16 embeddings are present.
     pub fn window_flat(&self) -> Option<Vec<f32>> {
-        if !self.is_ready() {
-            return None;
+        let mut flat = Vec::with_capacity(WINDOW_LEN);
+        if self.fill_window_flat(&mut flat) {
+            Some(flat)
+        } else {
+            None
         }
-        let mut flat = Vec::with_capacity(EMB_WINDOW * EMB_DIM);
-        for emb in &self.embeddings {
-            flat.extend_from_slice(emb);
-        }
-        Some(flat)
     }
 
     /// Gates a classifier score: triggers only with 16 embeddings, zero cooldown, and `patience`
@@ -105,16 +231,13 @@ impl TriggerGate {
             self.streak = 0;
             return None;
         }
-        if self.cooldown > 0 {
-            self.cooldown -= 1;
-            self.streak = 0;
+        if self.tick_cooldown() {
             return None;
         }
         if score >= self.cfg.threshold {
             self.streak += 1;
             if self.streak >= self.cfg.patience.max(1) {
-                self.streak = 0;
-                self.cooldown = self.cfg.cooldown_frames;
+                self.start_cooldown();
                 return Some(score);
             }
         } else {
@@ -135,41 +258,127 @@ impl TriggerGate {
 pub struct WakeWordDetector {
     mel_session: Session,
     emb_session: Session,
-    cls_session: Session,
+    cls_session: Option<Session>,
+    profile: Option<WakeWordProfile>,
     pending_audio: Vec<f32>,
     left_context: Vec<f32>,
     mel_buf: VecDeque<[f32; MEL_BINS]>,
+    mel_in: Vec<f32>,
+    emb_in: Vec<f32>,
+    cls_in: Vec<f32>,
     gate: TriggerGate,
 }
 
+fn ort_err<R>(e: ort::Error<R>) -> anyhow::Error {
+    anyhow::anyhow!("{e}")
+}
+
+fn tiny_ort_session(path: &Path, label: &str) -> Result<Session> {
+    let env = crate::ort_env()?;
+    Session::builder(env)?
+        .with_intra_threads(1)
+        .map_err(ort_err)?
+        .with_inter_threads(1)
+        .map_err(ort_err)?
+        .with_parallel_execution(false)
+        .map_err(ort_err)?
+        .with_intra_op_spinning(false)
+        .map_err(ort_err)?
+        .with_inter_op_spinning(false)
+        .map_err(ort_err)?
+        .commit_from_file(path)
+        .with_context(|| format!("failed to load {label} {}", path.display()))
+}
+
 impl WakeWordDetector {
-    /// Loads the melspectrogram, speech-embedding, and wake-word classifier ONNX models.
+    /// Loads the feature extractors plus optional ONNX classifier head and/or personal voice profile.
     pub fn load(
         mel_path: &Path,
         emb_path: &Path,
-        model_path: &Path,
+        model_path: Option<&Path>,
+        profile: Option<WakeWordProfile>,
         cfg: WakeWordConfig,
     ) -> Result<Self> {
-        let env = crate::ort_env()?;
-        let mel_session = Session::builder(env)?
-            .commit_from_file(mel_path)
-            .with_context(|| format!("failed to load melspectrogram model {}", mel_path.display()))?;
-        let emb_session = Session::builder(env)?
-            .commit_from_file(emb_path)
-            .with_context(|| format!("failed to load embedding model {}", emb_path.display()))?;
-        let cls_session = Session::builder(env)?
-            .commit_from_file(model_path)
-            .with_context(|| format!("failed to load wakeword model {}", model_path.display()))?;
+        ensure!(
+            model_path.is_some() || profile.is_some(),
+            "calibrate your voice in Settings first (5 samples)"
+        );
+        let mel_session = tiny_ort_session(mel_path, "melspectrogram model")?;
+        let emb_session = tiny_ort_session(emb_path, "embedding model")?;
+        let cls_session = model_path
+            .map(|p| tiny_ort_session(p, "wakeword model"))
+            .transpose()?;
 
         Ok(Self {
             mel_session,
             emb_session,
             cls_session,
+            profile,
             pending_audio: Vec::with_capacity(STEP_SAMPLES * 2),
             left_context: Vec::with_capacity(LEFT_CONTEXT_SAMPLES),
             mel_buf: VecDeque::with_capacity(MEL_FRAMES),
+            mel_in: Vec::with_capacity(LEFT_CONTEXT_SAMPLES + STEP_SAMPLES),
+            emb_in: Vec::with_capacity(MEL_FRAMES * MEL_BINS),
+            cls_in: Vec::with_capacity(WINDOW_LEN),
             gate: TriggerGate::new(cfg),
         })
+    }
+
+    /// Loads only `melspectrogram.onnx` and `embedding_model.onnx` for 5-sample voice calibration.
+    pub fn load_extractor(mel_path: &Path, emb_path: &Path) -> Result<Self> {
+        let mel_session = tiny_ort_session(mel_path, "melspectrogram model")?;
+        let emb_session = tiny_ort_session(emb_path, "embedding model")?;
+        Ok(Self {
+            mel_session,
+            emb_session,
+            cls_session: None,
+            profile: None,
+            pending_audio: Vec::with_capacity(STEP_SAMPLES * 2),
+            left_context: Vec::with_capacity(LEFT_CONTEXT_SAMPLES),
+            mel_buf: VecDeque::with_capacity(MEL_FRAMES),
+            mel_in: Vec::with_capacity(LEFT_CONTEXT_SAMPLES + STEP_SAMPLES),
+            emb_in: Vec::with_capacity(MEL_FRAMES * MEL_BINS),
+            cls_in: Vec::with_capacity(WINDOW_LEN),
+            gate: TriggerGate::new(WakeWordConfig::default()),
+        })
+    }
+
+    /// Extracts the trailing `[16 * 96]` embedding window for a single recorded wake-phrase take.
+    pub fn extract_take_window(&mut self, samples_16k: &[f32]) -> Result<Option<Vec<f32>>> {
+        let rms = (samples_16k.iter().map(|&x| x * x).sum::<f32>() / samples_16k.len().max(1) as f32).sqrt();
+        if rms < 0.003 || samples_16k.len() < 4800 {
+            return Ok(None);
+        }
+        self.reset();
+
+        // Pad leading silence so short phrases (~0.7-1.4 s) still fill all 76 mel frames + 16 embeddings.
+        const MIN_ENROLL_SAMPLES: usize = STEP_SAMPLES * 26; // ~2.08 s
+        let mut padded = Vec::with_capacity(samples_16k.len().max(MIN_ENROLL_SAMPLES) + STEP_SAMPLES);
+        let lead = MIN_ENROLL_SAMPLES.saturating_sub(samples_16k.len());
+        padded.resize(lead, 0.0);
+        padded.extend_from_slice(samples_16k);
+        // Trailing silence guarantees the full trailing phrase lands inside the final 16-frame embedding window.
+        padded.resize(padded.len() + STEP_SAMPLES * 2, 0.0);
+
+        for chunk in padded.chunks(STEP_SAMPLES) {
+            if chunk.len() == STEP_SAMPLES {
+                let mut arr = [0.0f32; STEP_SAMPLES];
+                arr.copy_from_slice(chunk);
+                let _ = self.step_frame(&arr)?;
+            }
+        }
+        Ok(self.gate.window_flat())
+    }
+
+    /// Builds a calibrated [`WakeWordProfile`] from multiple recorded wake-phrase takes.
+    pub fn enroll_from_takes(&mut self, phrase: &str, takes: &[Vec<f32>]) -> Result<WakeWordProfile> {
+        let mut windows = Vec::with_capacity(takes.len());
+        for take in takes {
+            if let Some(w) = self.extract_take_window(take)? {
+                windows.push(w);
+            }
+        }
+        WakeWordProfile::from_windows(phrase, windows)
     }
 
     /// Feeds 16 kHz mono `f32` samples (arbitrary chunk size) and returns `Some(score)` on wake trigger.
@@ -208,9 +417,9 @@ impl WakeWordDetector {
     }
 
     fn step_frame(&mut self, chunk: &[f32; STEP_SAMPLES]) -> Result<Option<f32>> {
-        let mut mel_input = Vec::with_capacity(self.left_context.len() + STEP_SAMPLES);
-        mel_input.extend_from_slice(&self.left_context);
-        mel_input.extend(chunk.iter().map(|&s| s * INT16_SCALE));
+        self.mel_in.clear();
+        self.mel_in.extend_from_slice(&self.left_context);
+        self.mel_in.extend(chunk.iter().map(|&s| s * INT16_SCALE));
 
         self.left_context.clear();
         self.left_context.extend(
@@ -219,8 +428,8 @@ impl WakeWordDetector {
                 .map(|&s| s * INT16_SCALE),
         );
 
-        let n_samples = mel_input.len();
-        let mel_tensor = Tensor::from_array(([1usize, n_samples], mel_input))?;
+        let n_samples = self.mel_in.len();
+        let mel_tensor = TensorRef::from_array_view(([1usize, n_samples], self.mel_in.as_slice()))?;
         let mel_outputs = self.mel_session.run(ort::inputs!["input" => mel_tensor])?;
         let (mel_shape, mel_data) = mel_outputs
             .get("output")
@@ -257,11 +466,11 @@ impl WakeWordDetector {
             return Ok(None);
         }
 
-        let mut emb_input = Vec::with_capacity(MEL_FRAMES * MEL_BINS);
+        self.emb_in.clear();
         for row in &self.mel_buf {
-            emb_input.extend_from_slice(row);
+            self.emb_in.extend_from_slice(row);
         }
-        let emb_tensor = Tensor::from_array(([1usize, MEL_FRAMES, MEL_BINS, 1], emb_input))?;
+        let emb_tensor = TensorRef::from_array_view(([1usize, MEL_FRAMES, MEL_BINS, 1], self.emb_in.as_slice()))?;
         let emb_outputs = self.emb_session.run(ort::inputs!["input_1" => emb_tensor])?;
         let (emb_shape, emb_data) = emb_outputs
             .get("conv2d_19")
@@ -275,21 +484,39 @@ impl WakeWordDetector {
         emb.copy_from_slice(emb_data);
         self.gate.push_embedding(emb);
 
-        let Some(cls_input) = self.gate.window_flat() else {
+        if !self.gate.is_ready() || (self.cls_session.is_none() && self.profile.is_none()) {
             return Ok(None);
-        };
-        let cls_tensor = Tensor::from_array(([1usize, EMB_WINDOW, EMB_DIM], cls_input))?;
-        let cls_outputs = self.cls_session.run(ort::inputs!["input" => cls_tensor])?;
-        let (cls_shape, cls_data) = cls_outputs
-            .get("output")
-            .context("wakeword model missing 'output'")?
-            .try_extract_tensor::<f32>()?;
-        ensure!(
-            cls_data.len() == 1,
-            "unexpected wakeword output shape: {cls_shape:?}"
-        );
+        }
+        if self.gate.tick_cooldown() {
+            return Ok(None);
+        }
+        if !self.gate.fill_window_flat(&mut self.cls_in) {
+            return Ok(None);
+        }
 
-        Ok(self.gate.evaluate(cls_data[0]))
+        if let Some(profile) = &self.profile {
+            let proto_score = profile.score(&self.cls_in);
+            if proto_score >= profile.threshold {
+                self.gate.start_cooldown();
+                return Ok(Some(proto_score));
+            }
+        }
+
+        if let Some(cls_session) = &mut self.cls_session {
+            let cls_tensor = TensorRef::from_array_view(([1usize, EMB_WINDOW, EMB_DIM], self.cls_in.as_slice()))?;
+            let cls_outputs = cls_session.run(ort::inputs!["input" => cls_tensor])?;
+            let (cls_shape, cls_data) = cls_outputs
+                .get("output")
+                .context("wakeword model missing 'output'")?
+                .try_extract_tensor::<f32>()?;
+            ensure!(
+                cls_data.len() == 1,
+                "unexpected wakeword output shape: {cls_shape:?}"
+            );
+            return Ok(self.gate.evaluate(cls_data[0]));
+        }
+
+        Ok(None)
     }
 }
 
@@ -392,6 +619,30 @@ mod tests {
     }
 
     #[test]
+    fn profile_enroll_and_roundtrip_json() {
+        let base: Vec<f32> = (0..WINDOW_LEN).map(|i| ((i % 23) as f32 - 11.0) * 0.1).collect();
+        let w1 = base.clone();
+        let w2: Vec<f32> = base.iter().enumerate().map(|(i, v)| v + (i % 5) as f32 * 0.01).collect();
+        let w3: Vec<f32> = base.iter().enumerate().map(|(i, v)| v - (i % 7) as f32 * 0.01).collect();
+
+        let profile = WakeWordProfile::from_windows("hey cadence", vec![w1, w2, w3]).unwrap();
+        assert!(profile.threshold >= 0.58 && profile.threshold <= 0.82);
+
+        let dir = std::env::temp_dir().join(format!("cad-ww-profile-{}", std::process::id()));
+        let path = dir.join("wakeword_profile.json");
+        profile.save(&path).unwrap();
+        let loaded = WakeWordProfile::load(&path).unwrap();
+        assert_eq!(loaded, profile);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(loaded.score(&base) >= loaded.threshold);
+        assert_eq!(loaded.score(&vec![0.0; WINDOW_LEN]), 0.0);
+        // Negated pattern should score <= 0 (clamped to 0.0).
+        let neg: Vec<f32> = base.iter().map(|v| -v).collect();
+        assert!(loaded.score(&neg) < loaded.threshold);
+    }
+
+    #[test]
     fn real_onnx_silence_does_not_trigger() {
         let pipeline_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/pipeline");
         let mel_path = pipeline_dir.join("melspectrogram.onnx");
@@ -406,7 +657,7 @@ mod tests {
         }
 
         let mut detector =
-            WakeWordDetector::load(&mel_path, &emb_path, &model_path, WakeWordConfig::default())
+            WakeWordDetector::load(&mel_path, &emb_path, Some(&model_path), None, WakeWordConfig::default())
                 .expect("failed to load wakeword pipeline");
 
         // 3 seconds of 16 kHz silence pushed in uneven chunks (>25 steps) exercises all 3 ONNX stages.

@@ -37,8 +37,18 @@ use engine::{EngineError, EngineManager, Entry};
 use hotkey::Action;
 use segment::Segmenter;
 use settings::Settings;
-use vad::{EndpointPipeline, TurnConfig, TurnEvent};
-use wakeword::{WakeWordConfig, WakeWordDetector};
+use vad::{EndpointPipeline, SileroVad, TurnConfig, TurnEvent};
+use wakeword::{WakeWordConfig, WakeWordDetector, WakeWordProfile};
+
+pub const ENROLL_TAKES: usize = 5;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CalibrationState {
+    Idle,
+    Preparing,
+    Listening { done: usize, total: usize, hint: String },
+    Saving,
+}
 
 pub const LANGUAGES: [&str; 14] = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"];
 
@@ -132,6 +142,8 @@ enum Msg {
     /// Pipeline download or non-fatal note, shown as the note.
     Note(Option<String>),
     StandbyStarted(Result<StandbyHandle, String>),
+    CalibrationProgress(CalibrationState),
+    CalibrationDone(Result<usize, String>),
     WakeTriggered,
     WakeTranscribing,
     DevicesChanged,
@@ -177,10 +189,14 @@ pub struct Cadence {
     pub copied_at: Option<Instant>,
     pub indicator: Option<Phase>,
     pub indicator_level: f32,
+    pub wake_calibrated: bool,
+    pub calibration: CalibrationState,
 
     manager: Arc<EngineManager>,
     /// Counts engine starts; a start that a newer one replaced (say, mid-download) exits without swapping.
     starts: Arc<std::sync::atomic::AtomicU64>,
+    profile_path: PathBuf,
+    calibration_stop: Option<Arc<AtomicBool>>,
     reader: Option<capture::AudioReader>,
     stop_tx: Option<Sender<()>>,
     standby: Option<StandbyHandle>,
@@ -201,7 +217,10 @@ pub struct Cadence {
 
 impl Cadence {
     pub fn new() -> Self {
-        let settings_path = config_dir().join("settings.json");
+        let dir = config_dir();
+        let settings_path = dir.join("settings.json");
+        let profile_path = dir.join("wakeword_profile.json");
+        let wake_calibrated = profile_path.exists();
         let (tx, rx) = channel();
         Self {
             settings: Settings::load(&settings_path),
@@ -218,8 +237,12 @@ impl Cadence {
             copied_at: None,
             indicator: None,
             indicator_level: 0.0,
+            wake_calibrated,
+            calibration: CalibrationState::Idle,
             manager: Arc::new(EngineManager::new(None, Duration::from_secs(120))),
             starts: Arc::default(),
+            profile_path,
+            calibration_stop: None,
             reader: None,
             stop_tx: None,
             standby: None,
@@ -350,6 +373,7 @@ impl Cadence {
         let mic = self.settings.microphone.clone();
         let lang = self.settings.language.clone();
         let engine_is_ready = matches!(self.engine, EngineState::Ready(_));
+        let profile_path = self.profile_path.clone();
         let manager = self.manager.clone();
         let send = self.send();
 
@@ -364,7 +388,14 @@ impl Cadence {
                 }
             })
             .and_then(|pp| {
-                let detector = WakeWordDetector::load(&pp.mel, &pp.emb, &pp.wake_word, WakeWordConfig::default())?;
+                let profile = WakeWordProfile::load(&profile_path).ok();
+                let detector = WakeWordDetector::load(
+                    &pp.mel,
+                    &pp.emb,
+                    pp.wake_word.as_deref(),
+                    profile,
+                    WakeWordConfig::default(),
+                )?;
                 let endpointer = EndpointPipeline::load(&pp.silero_vad, &pp.smart_turn, TurnConfig::default())?;
                 Ok((detector, endpointer))
             })
@@ -403,7 +434,91 @@ impl Cadence {
 
     fn stop_standby(&mut self) {
         self.standby_starting = false;
-        self.standby = None;
+        if let Some(h) = self.standby.take() {
+            // Drop on a worker thread so joining AudioBus backoff never stalls the UI thread.
+            std::thread::spawn(move || drop(h));
+        }
+        if self.listening && self.stop_tx.is_none() {
+            self.listening = false;
+            self.metering.store(false, Ordering::Relaxed);
+            self.hide_indicator();
+        }
+    }
+
+    pub fn start_calibration(&mut self) {
+        if self.calibration != CalibrationState::Idle || self.listening || self.transcribing {
+            return;
+        }
+        self.note = None;
+        self.stop_standby();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.calibration_stop = Some(stop.clone());
+        self.calibration = CalibrationState::Preparing;
+
+        let mic = self.settings.microphone.clone();
+        let profile_path = self.profile_path.clone();
+        let send = self.send();
+
+        std::thread::spawn(move || {
+            let p = paths();
+            let mut last = None;
+            let res = (|| -> anyhow::Result<usize> {
+                let pp = engine::ensure_pipeline_models(&p.models, p.resources.as_deref(), |done, total| {
+                    let mb = |b: u64| b / 1_000_000;
+                    if last.replace(mb(done)) != Some(mb(done)) {
+                        send(Msg::Note(Some(format!("downloading voice pipeline: {} of {} MB", mb(done), mb(total)))));
+                    }
+                })?;
+                if stop.load(Ordering::Relaxed) {
+                    anyhow::bail!("cancelled");
+                }
+                let mut vad = SileroVad::load(&pp.silero_vad)?;
+                let mut extractor = WakeWordDetector::load_extractor(&pp.mel, &pp.emb)?;
+                let rec = capture::start(mic.as_deref())?;
+
+                let mut takes: Vec<Vec<f32>> = Vec::with_capacity(ENROLL_TAKES);
+                let mut hint = "say \"hey cadence\" clearly…".to_string();
+                while takes.len() < ENROLL_TAKES && !stop.load(Ordering::Relaxed) {
+                    send(Msg::CalibrationProgress(CalibrationState::Listening {
+                        done: takes.len(),
+                        total: ENROLL_TAKES,
+                        hint: hint.clone(),
+                    }));
+                    let _ = rec.drain_16k();
+                    if let Some(take) = capture_calibration_take(&rec, &mut vad, &stop)? {
+                        takes.push(take);
+                        hint = "nice — say \"hey cadence\" again…".to_string();
+                    } else {
+                        hint = "didn't catch that — say \"hey cadence\" again…".to_string();
+                    }
+                }
+                let _ = rec.finish();
+                if stop.load(Ordering::Relaxed) {
+                    anyhow::bail!("cancelled");
+                }
+                send(Msg::CalibrationProgress(CalibrationState::Saving));
+                let profile = extractor.enroll_from_takes("hey cadence", &takes)?;
+                profile.save(&profile_path)?;
+                Ok(profile.prototypes.len())
+            })();
+            send(Msg::CalibrationDone(res.map_err(|e| format!("{e:#}"))));
+        });
+    }
+
+    pub fn cancel_calibration(&mut self) {
+        if let Some(s) = self.calibration_stop.take() {
+            s.store(true, Ordering::Relaxed);
+        }
+        self.calibration = CalibrationState::Idle;
+    }
+
+    pub fn clear_calibration(&mut self) {
+        let _ = std::fs::remove_file(&self.profile_path);
+        self.wake_calibrated = false;
+        if self.settings.wake_word {
+            self.stop_standby();
+            self.start_standby();
+        }
     }
 
     /// Applies a settings change at once and saves it; a rejected hotkey keeps the old one.
@@ -625,12 +740,18 @@ impl Cadence {
             Msg::Download { id, text } => if id == self.settings.engine { self.note = Some(text); },
             Msg::StandbyStarted(res) => {
                 self.standby_starting = false;
-                self.note = None;
+                if !matches!(self.engine, EngineState::Starting) {
+                    self.note = None;
+                }
                 match res {
                     Ok(h) => {
                         if self.settings.wake_word {
                             h.engine_ready.store(matches!(self.engine, EngineState::Ready(_)), Ordering::Relaxed);
+                            h.bus.set_device(self.settings.microphone.as_deref());
+                            *h.language.lock().unwrap() = self.settings.language.clone();
                             self.standby = Some(h);
+                        } else {
+                            std::thread::spawn(move || drop(h));
                         }
                     }
                     Err(e) => {
@@ -638,6 +759,40 @@ impl Cadence {
                         let mut next = self.settings.clone();
                         next.wake_word = false;
                         self.apply(next);
+                    }
+                }
+            }
+            Msg::CalibrationProgress(state) => {
+                if self.calibration != CalibrationState::Idle {
+                    self.calibration = state;
+                }
+            }
+            Msg::CalibrationDone(res) => {
+                self.calibration_stop = None;
+                let was_active = self.calibration != CalibrationState::Idle;
+                self.calibration = CalibrationState::Idle;
+                match res {
+                    Ok(_) => {
+                        self.note = None;
+                        self.wake_calibrated = true;
+                        if was_active {
+                            if !self.settings.wake_word {
+                                let mut next = self.settings.clone();
+                                next.wake_word = true;
+                                self.apply(next);
+                            } else {
+                                self.stop_standby();
+                                self.start_standby();
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        if was_active && !e.contains("cancelled") {
+                            self.note = Some(format!("calibration failed: {e}"));
+                        }
+                        if self.settings.wake_word {
+                            self.start_standby();
+                        }
                     }
                 }
             }
@@ -858,7 +1013,7 @@ fn run_utterance(
 
 #[allow(clippy::too_many_arguments)]
 fn run_standby(
-    bus: Arc<capture::AudioBus>,
+    _bus: Arc<capture::AudioBus>,
     rx: Receiver<Vec<f32>>,
     mut detector: WakeWordDetector,
     mut endpointer: EndpointPipeline,
@@ -871,7 +1026,6 @@ fn run_standby(
     send: impl Fn(Msg),
 ) {
     const MAX_HF_SAMPLES: usize = 60 * capture::SR as usize;
-    const PRE_ROLL_KEEP: usize = 3200; // 200 ms tail after wake trigger to avoid clipping the first word
     let mut active = false;
     let mut segmenter = Segmenter::new();
     let mut audio = Vec::new();
@@ -884,6 +1038,7 @@ fn run_standby(
         let Ok(chunk) = rx.recv_timeout(Duration::from_millis(50)) else {
             if active && hands_free_stop.swap(false, Ordering::Relaxed) {
                 finish_hands_free(&mut active, &mut detector, &mut endpointer, &manager, &language, &audio, prev_cut, &mut texts, engine_ms, segments, &send);
+                while rx.try_recv().is_ok() {}
             }
             continue;
         };
@@ -904,16 +1059,12 @@ fn run_standby(
                 active = true;
                 hands_free_stop.store(false, Ordering::Relaxed);
                 audio.clear();
-                let pre = bus.pre_roll();
-                let keep_from = pre.len().saturating_sub(PRE_ROLL_KEEP);
-                audio.extend_from_slice(&pre[keep_from..]);
                 segmenter = Segmenter::new();
                 prev_cut = 0;
                 texts.clear();
                 engine_ms = 0.0;
                 segments = 0;
                 endpointer.reset();
-                let _ = endpointer.push(&audio, &audio);
                 send(Msg::WakeTriggered);
             }
             continue;
@@ -935,6 +1086,7 @@ fn run_standby(
                     detector.reset();
                     endpointer.reset();
                     send(Msg::Transcribed(Err(format!("{e:#}"))));
+                    while rx.try_recv().is_ok() {}
                     failed = true;
                     break;
                 }
@@ -955,8 +1107,61 @@ fn run_standby(
                 send(Msg::WakeTranscribing);
             }
             finish_hands_free(&mut active, &mut detector, &mut endpointer, &manager, &language, &audio, prev_cut, &mut texts, engine_ms, segments, &send);
+            while rx.try_recv().is_ok() {}
         }
     }
+}
+
+fn capture_calibration_take(rec: &capture::Recording, vad: &mut SileroVad, stop: &AtomicBool) -> anyhow::Result<Option<Vec<f32>>> {
+    const VAD_FRAME: usize = vad::FRAME_SAMPLES;
+    vad.reset();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut pending = Vec::new();
+    let mut speech_audio = Vec::new();
+    let mut in_speech = false;
+    let mut active_streak = 0usize;
+    let mut silence_frames = 0usize;
+
+    while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+        let chunk = rec.drain_16k();
+        if chunk.is_empty() {
+            continue;
+        }
+        pending.extend_from_slice(&chunk);
+        while pending.len() >= VAD_FRAME {
+            let prob = vad.process_frame(&pending[..VAD_FRAME])?;
+            if !in_speech {
+                if prob >= 0.45 {
+                    active_streak += 1;
+                    speech_audio.extend_from_slice(&pending[..VAD_FRAME]);
+                    if active_streak >= 2 {
+                        in_speech = true;
+                        silence_frames = 0;
+                    }
+                } else {
+                    active_streak = 0;
+                    speech_audio.clear();
+                }
+            } else {
+                speech_audio.extend_from_slice(&pending[..VAD_FRAME]);
+                if prob >= 0.45 {
+                    silence_frames = 0;
+                } else {
+                    silence_frames += 1;
+                    if silence_frames >= 11 || speech_audio.len() >= 40_000 {
+                        let rms = (speech_audio.iter().map(|&x| x * x).sum::<f32>() / speech_audio.len().max(1) as f32).sqrt();
+                        if speech_audio.len() >= 4800 && rms >= 0.004 {
+                            return Ok(Some(speech_audio));
+                        }
+                        return Ok(None);
+                    }
+                }
+            }
+            pending.drain(..VAD_FRAME);
+        }
+    }
+    Ok(None)
 }
 
 #[allow(clippy::too_many_arguments)]

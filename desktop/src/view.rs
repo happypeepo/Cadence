@@ -8,7 +8,7 @@ use cadence_notch::{bar_heights, level_from_rms, Phase};
 use cpui::{BaseColor, Color, FontSpec, Options, Theme, Ui};
 
 use crate::hotkey::{self, Mode};
-use crate::{Cadence, EngineState, LANGUAGES};
+use crate::{Cadence, CalibrationState, EngineState, ENROLL_TAKES, LANGUAGES};
 
 const KEY_WIDTH: f32 = 112.0;
 const VALUE_WIDTH: f32 = 230.0;
@@ -188,6 +188,42 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
             let wake_opts = [(false, "off".to_string()), (true, "on (hey cadence)".to_string())];
             cycle_row(ui, "wake word", &mut next.wake_word, &wake_opts);
 
+            ui.row().gap(4).items_center().children(|ui| {
+                ui.text("  voice profile").muted().w(KEY_WIDTH);
+                match &app.calibration {
+                    CalibrationState::Idle => {
+                        let status = if app.wake_calibrated {
+                            format!("calibrated ({ENROLL_TAKES} samples)")
+                        } else {
+                            "not calibrated".into()
+                        };
+                        ui.text(status).w(VALUE_WIDTH);
+                        let action = if app.wake_calibrated { "recalibrate" } else { "calibrate" };
+                        if ui.button(action).ghost().small().clicked() {
+                            app.start_calibration();
+                        }
+                        if app.wake_calibrated && ui.button("clear").ghost().small().clicked() {
+                            app.clear_calibration();
+                        }
+                    }
+                    CalibrationState::Preparing => {
+                        ui.text("preparing voice models…").text_color(ok).w(VALUE_WIDTH);
+                        if ui.button("cancel").ghost().small().clicked() {
+                            app.cancel_calibration();
+                        }
+                    }
+                    CalibrationState::Listening { done, total, .. } => {
+                        ui.text(format_args!("sample {}/{}…", done + 1, total)).text_color(ok).w(VALUE_WIDTH);
+                        if ui.button("cancel").ghost().small().clicked() {
+                            app.cancel_calibration();
+                        }
+                    }
+                    CalibrationState::Saving => {
+                        ui.text("saving voice profile…").text_color(ok).w(VALUE_WIDTH);
+                    }
+                }
+            });
+
             if let Some(e) = &app.save_error {
                 ui.text(format_args!("  ✗ {e}")).text_color(bad);
             }
@@ -212,17 +248,20 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
             if let Some(note) = app.note.as_ref().filter(|_| !starting) {
                 ui.text(format_args!("✗ {note}")).text_color(bad);
             }
-            let (border, prompt) = match (&app.engine, app.listening, app.transcribing, app.settings.mode) {
-                (_, true, _, Mode::Hold) => (bad, format!("listening… let go of {keys_text} to finish")),
-                (_, true, _, Mode::Toggle) => (bad, format!("listening… press {keys_text} to finish")),
-                (_, _, true, _) => (ok, "turning speech into text…".to_string()),
+            let (border, prompt) = match (&app.engine, &app.calibration, app.listening, app.transcribing, app.settings.mode) {
+                (_, CalibrationState::Preparing, ..) => (ok, "preparing wake-word calibration…".to_string()),
+                (_, CalibrationState::Listening { done, total, hint }, ..) => (bad, format!("({}/{total}) {hint}", done + 1)),
+                (_, CalibrationState::Saving, ..) => (ok, "saving your voice profile…".to_string()),
+                (_, _, true, _, Mode::Hold) => (bad, format!("listening… let go of {keys_text} to finish")),
+                (_, _, true, _, Mode::Toggle) => (bad, format!("listening… press {keys_text} to finish")),
+                (_, _, _, true, _) => (ok, "turning speech into text…".to_string()),
                 // the note is the model download's progress while it lasts
                 (EngineState::Starting, ..) => (t.border, app.note.clone().unwrap_or_else(|| "loading the speech model…".into())),
                 (EngineState::Failed(_), ..) => (t.border, "dictation is off until the engine runs".to_string()),
-                (_, _, _, Mode::Hold) if app.settings.wake_word => (t.border_strong, format!("say \"hey cadence\" or hold {keys_text}")),
-                (_, _, _, Mode::Toggle) if app.settings.wake_word => (t.border_strong, format!("say \"hey cadence\" or press {keys_text}")),
-                (_, _, _, Mode::Hold) => (t.border_strong, format!("hold {keys_text} and talk")),
-                (_, _, _, Mode::Toggle) => (t.border_strong, format!("press {keys_text} and talk")),
+                (_, _, _, _, Mode::Hold) if app.settings.wake_word => (t.border_strong, format!("say \"hey cadence\" or hold {keys_text}")),
+                (_, _, _, _, Mode::Toggle) if app.settings.wake_word => (t.border_strong, format!("say \"hey cadence\" or press {keys_text}")),
+                (_, _, _, _, Mode::Hold) => (t.border_strong, format!("hold {keys_text} and talk")),
+                (_, _, _, _, Mode::Toggle) => (t.border_strong, format!("press {keys_text} and talk")),
             };
             ui.row().w_fill().px(12).py(10).gap(8).border(1, border).rounded(8).children(|ui| {
                 ui.text(">").text_color(ok);

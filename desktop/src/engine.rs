@@ -120,7 +120,7 @@ pub struct PipelinePaths {
     pub smart_turn: PathBuf,
     pub mel: PathBuf,
     pub emb: PathBuf,
-    pub wake_word: PathBuf,
+    pub wake_word: Option<PathBuf>,
 }
 
 const PIPELINE_FILES: [(&str, &str, &str); 4] = [
@@ -164,20 +164,12 @@ pub fn ensure_pipeline_models(
 
     let local_ww = dir.join("hey_cadence.onnx");
     let wake_word = if local_ww.exists() {
-        local_ww
+        Some(local_ww)
     } else if let Some(res) = resource_dir {
         let bundled = [res.join("models/pipeline/hey_cadence.onnx"), res.join("hey_cadence.onnx")];
-        bundled.into_iter().find(|p| p.exists()).ok_or_else(|| {
-            anyhow!(
-                "{} missing; run `uv run --with onnx --with onnxruntime --with onnxscript python -m bench.train_wakeword`",
-                local_ww.display()
-            )
-        })?
+        bundled.into_iter().find(|p| p.exists())
     } else {
-        bail!(
-            "{} missing; run `uv run --with onnx --with onnxruntime --with onnxscript python -m bench.train_wakeword`",
-            local_ww.display()
-        );
+        None
     };
 
     Ok(PipelinePaths {

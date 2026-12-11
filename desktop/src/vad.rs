@@ -36,6 +36,8 @@ pub struct TurnConfig {
     pub min_silence_ms: u32,
     pub hard_timeout_ms: u32,
     pub turn_threshold: f32,
+    /// Consecutive active frames (`>= vad_threshold`) required to start speech or reset silence.
+    pub vad_debounce_frames: usize,
 }
 
 impl Default for TurnConfig {
@@ -43,9 +45,10 @@ impl Default for TurnConfig {
         Self {
             vad_threshold: 0.5,
             prefix_padding_ms: 300,
-            min_silence_ms: 300,
-            hard_timeout_ms: 2000,
-            turn_threshold: 0.5,
+            min_silence_ms: 550,
+            hard_timeout_ms: 1600,
+            turn_threshold: 0.85,
+            vad_debounce_frames: 2,
         }
     }
 }
@@ -63,10 +66,12 @@ pub enum TurnEvent {
 pub struct Endpointer {
     cfg: TurnConfig,
     in_speech: bool,
+    speech_streak: usize,
     silence_samples: usize,
     checked_turn: bool,
     total_samples: usize,
     last_end_samples: usize,
+    speech_start_samples: usize,
 }
 
 impl Endpointer {
@@ -74,10 +79,12 @@ impl Endpointer {
         Self {
             cfg,
             in_speech: false,
+            speech_streak: 0,
             silence_samples: 0,
             checked_turn: false,
             total_samples: 0,
             last_end_samples: 0,
+            speech_start_samples: 0,
         }
     }
 
@@ -85,9 +92,18 @@ impl Endpointer {
         self.in_speech
     }
 
+    pub fn speech_start_samples(&self) -> usize {
+        self.speech_start_samples
+    }
+
+    pub fn silence_samples(&self) -> usize {
+        self.silence_samples
+    }
+
     /// Resets the active turn state while preserving the stream sample clock.
     pub fn reset_turn(&mut self) {
         self.in_speech = false;
+        self.speech_streak = 0;
         self.silence_samples = 0;
         self.checked_turn = false;
     }
@@ -97,6 +113,7 @@ impl Endpointer {
         self.reset_turn();
         self.total_samples = 0;
         self.last_end_samples = 0;
+        self.speech_start_samples = 0;
     }
 
     /// Advances the state machine by one frame of `frame_samples` at 16 kHz.
@@ -113,27 +130,42 @@ impl Endpointer {
         let prefix_samples = ms_to_samples(self.cfg.prefix_padding_ms);
         let min_silence_samples = ms_to_samples(self.cfg.min_silence_ms);
         let hard_timeout_samples = ms_to_samples(self.cfg.hard_timeout_ms);
+        let debounce = self.cfg.vad_debounce_frames.max(1);
 
         let mut events = Vec::new();
         if !self.in_speech {
             if prob >= self.cfg.vad_threshold {
-                self.in_speech = true;
-                self.silence_samples = 0;
-                self.checked_turn = false;
-                let offset_samples = frame_start
-                    .saturating_sub(prefix_samples)
-                    .max(self.last_end_samples);
-                events.push(TurnEvent::SpeechStarted { offset_samples });
+                self.speech_streak += 1;
+                if self.speech_streak >= debounce {
+                    self.in_speech = true;
+                    self.speech_streak = 0;
+                    self.silence_samples = 0;
+                    self.checked_turn = false;
+                    let onset_start = frame_start.saturating_sub((debounce - 1) * frame_samples);
+                    let offset_samples = onset_start
+                        .saturating_sub(prefix_samples)
+                        .max(self.last_end_samples);
+                    self.speech_start_samples = offset_samples;
+                    events.push(TurnEvent::SpeechStarted { offset_samples });
+                }
+            } else {
+                self.speech_streak = 0;
             }
             return events;
         }
 
         if prob >= self.cfg.vad_threshold {
-            self.silence_samples = 0;
-            self.checked_turn = false;
+            self.speech_streak += 1;
+            if self.silence_samples == 0 || self.speech_streak >= debounce {
+                self.silence_samples = 0;
+                self.checked_turn = false;
+            } else {
+                // While waiting for multi-frame speech confirmation, don't count this as silence either.
+            }
             return events;
         }
 
+        self.speech_streak = 0;
         self.silence_samples += frame_samples;
         if self.silence_samples >= min_silence_samples && !self.checked_turn {
             events.push(TurnEvent::CheckTurn);
@@ -153,6 +185,7 @@ impl Endpointer {
 
     fn end_turn(&mut self, offset_samples: usize, events: &mut Vec<TurnEvent>) {
         self.in_speech = false;
+        self.speech_streak = 0;
         self.silence_samples = 0;
         self.checked_turn = false;
         self.last_end_samples = offset_samples;
@@ -171,10 +204,24 @@ pub struct SileroVad {
     context: [f32; SILERO_CONTEXT_SAMPLES],
 }
 
+fn ort_err<R>(e: ort::Error<R>) -> anyhow::Error {
+    anyhow::anyhow!("{e}")
+}
+
 impl SileroVad {
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let env = crate::ort_env()?;
         let session = Session::builder(env)?
+            .with_intra_threads(1)
+            .map_err(ort_err)?
+            .with_inter_threads(1)
+            .map_err(ort_err)?
+            .with_parallel_execution(false)
+            .map_err(ort_err)?
+            .with_intra_op_spinning(false)
+            .map_err(ort_err)?
+            .with_inter_op_spinning(false)
+            .map_err(ort_err)?
             .commit_from_file(path.as_ref())
             .with_context(|| format!("failed to load Silero VAD from {}", path.as_ref().display()))?;
         Ok(Self {
@@ -237,6 +284,7 @@ impl SileroVad {
 struct WhisperMel {
     window: [f32; WHISPER_N_FFT],
     mel_filters: Vec<f32>,
+    mel_ranges: [(usize, usize); WHISPER_MELS],
     fft: Arc<dyn Fft<f32>>,
 }
 
@@ -257,9 +305,12 @@ impl WhisperMel {
             .collect();
 
         let mut mel_filters = vec![0.0f32; WHISPER_MELS * WHISPER_BINS];
+        let mut mel_ranges = [(0usize, 0usize); WHISPER_MELS];
         for m in 0..WHISPER_MELS {
             let (f_lo, f_mid, f_hi) = (f_pts[m], f_pts[m + 1], f_pts[m + 2]);
             let enorm = 2.0 / (f_hi - f_lo);
+            let mut start = WHISPER_BINS;
+            let mut end = 0usize;
             for (b, &f) in fft_freqs.iter().enumerate() {
                 let w = if f >= f_lo && f <= f_mid {
                     (f - f_lo) / (f_mid - f_lo)
@@ -268,40 +319,47 @@ impl WhisperMel {
                 } else {
                     0.0
                 };
-                mel_filters[m * WHISPER_BINS + b] = (w * enorm) as f32;
+                let val = (w * enorm) as f32;
+                mel_filters[m * WHISPER_BINS + b] = val;
+                if val > 0.0 {
+                    start = start.min(b);
+                    end = b + 1;
+                }
             }
+            mel_ranges[m] = if start < end { (start, end) } else { (0, 0) };
         }
 
         let mut planner = FftPlanner::<f32>::new();
         let fft = planner.plan_fft_forward(WHISPER_N_FFT);
-        Self { window, mel_filters, fft }
+        Self { window, mel_filters, mel_ranges, fft }
     }
 
     fn extract(&self, audio_16k: &[f32]) -> Vec<f32> {
-        let mut buf = vec![0.0f32; WHISPER_SAMPLES];
-        if audio_16k.len() >= WHISPER_SAMPLES {
-            buf.copy_from_slice(&audio_16k[audio_16k.len() - WHISPER_SAMPLES..]);
-        } else if !audio_16k.is_empty() {
-            let start = WHISPER_SAMPLES - audio_16k.len();
-            buf[start..].copy_from_slice(audio_16k);
-        }
+        let active = if audio_16k.len() >= WHISPER_SAMPLES {
+            &audio_16k[audio_16k.len() - WHISPER_SAMPLES..]
+        } else {
+            audio_16k
+        };
+        let zero_prefix = WHISPER_SAMPLES - active.len();
 
-        let mean = buf.iter().map(|&x| x as f64).sum::<f64>() / WHISPER_SAMPLES as f64;
-        let var = buf
+        let sum = active.iter().map(|&x| x as f64).sum::<f64>();
+        let mean = sum / WHISPER_SAMPLES as f64;
+        let sq_sum = active
             .iter()
             .map(|&x| {
                 let d = x as f64 - mean;
                 d * d
             })
-            .sum::<f64>()
-            / WHISPER_SAMPLES as f64;
+            .sum::<f64>();
+        let var = (sq_sum + zero_prefix as f64 * (mean * mean)) / WHISPER_SAMPLES as f64;
         let inv_std = 1.0 / (var + 1e-7).sqrt();
+        let zero_norm = (-mean * inv_std) as f32;
 
         // Reflect-pad by 200 samples on both ends while writing normalized waveform.
-        let mut padded = vec![0.0f32; WHISPER_SAMPLES + 2 * WHISPER_PAD];
-        for (dst, &x) in padded[WHISPER_PAD..WHISPER_PAD + WHISPER_SAMPLES]
+        let mut padded = vec![zero_norm; WHISPER_SAMPLES + 2 * WHISPER_PAD];
+        for (dst, &x) in padded[WHISPER_PAD + zero_prefix..WHISPER_PAD + WHISPER_SAMPLES]
             .iter_mut()
-            .zip(buf.iter())
+            .zip(active.iter())
         {
             *dst = ((x as f64 - mean) * inv_std) as f32;
         }
@@ -311,14 +369,28 @@ impl WhisperMel {
                 padded[WHISPER_PAD + WHISPER_SAMPLES - 2 - i];
         }
 
+        // Frames whose entire [start..start+WHISPER_N_FFT] window falls strictly in the constant zero prefix
+        // produce identical FFT bins and can reuse a single precomputed log-mel column.
+        let const_end_padded = WHISPER_PAD + zero_prefix;
         let mut out = vec![0.0f32; WHISPER_MELS * WHISPER_FRAMES];
-        let mut fft_buf = vec![Complex::new(0.0f32, 0.0f32); WHISPER_N_FFT];
+        let mut fft_buf = [Complex::new(0.0f32, 0.0f32); WHISPER_N_FFT];
         let mut scratch = vec![Complex::new(0.0f32, 0.0f32); self.fft.get_inplace_scratch_len()];
         let mut power = [0.0f32; WHISPER_BINS];
+        let mut const_col: Option<[f32; WHISPER_MELS]> = None;
         let mut global_max = f32::NEG_INFINITY;
 
         for frame_idx in 0..WHISPER_FRAMES {
             let start = frame_idx * WHISPER_HOP;
+            let in_const_prefix = zero_prefix > WHISPER_N_FFT && start + WHISPER_N_FFT <= const_end_padded;
+            if in_const_prefix {
+                if let Some(col) = &const_col {
+                    for m in 0..WHISPER_MELS {
+                        out[m * WHISPER_FRAMES + frame_idx] = col[m];
+                    }
+                    continue;
+                }
+            }
+
             for i in 0..WHISPER_N_FFT {
                 fft_buf[i] = Complex::new(padded[start + i] * self.window[i], 0.0);
             }
@@ -327,17 +399,23 @@ impl WhisperMel {
                 let c = fft_buf[b];
                 power[b] = c.re * c.re + c.im * c.im;
             }
+            let mut computed_col = [0.0f32; WHISPER_MELS];
             for m in 0..WHISPER_MELS {
-                let row = &self.mel_filters[m * WHISPER_BINS..(m + 1) * WHISPER_BINS];
-                let mut sum = 0.0f32;
-                for b in 0..WHISPER_BINS {
-                    sum += row[b] * power[b];
+                let (b0, b1) = self.mel_ranges[m];
+                let row = &self.mel_filters[m * WHISPER_BINS..];
+                let mut bin_sum = 0.0f32;
+                for b in b0..b1 {
+                    bin_sum += row[b] * power[b];
                 }
-                let val = sum.max(1e-10).log10();
+                let val = bin_sum.max(1e-10).log10();
                 if val > global_max {
                     global_max = val;
                 }
                 out[m * WHISPER_FRAMES + frame_idx] = val;
+                computed_col[m] = val;
+            }
+            if in_const_prefix {
+                const_col = Some(computed_col);
             }
         }
 
@@ -393,6 +471,14 @@ impl SmartTurn {
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let env = crate::ort_env()?;
         let session = Session::builder(env)?
+            .with_intra_threads(2)
+            .map_err(ort_err)?
+            .with_inter_threads(1)
+            .map_err(ort_err)?
+            .with_intra_op_spinning(false)
+            .map_err(ort_err)?
+            .with_inter_op_spinning(false)
+            .map_err(ort_err)?
             .commit_from_file(path.as_ref())
             .with_context(|| format!("failed to load Smart Turn from {}", path.as_ref().display()))?;
         Ok(Self { session })
@@ -470,8 +556,16 @@ impl EndpointPipeline {
             let prob = self.vad.process_frame(frame)?;
             let mut turn_err: Option<anyhow::Error> = None;
             let turn = &mut self.turn;
+            let turn_start = self.endpointer.speech_start_samples().min(full_utterance_audio.len());
+            let silence_tail = self.endpointer.silence_samples();
+            let trim_excess = silence_tail.saturating_sub(ms_to_samples(200));
+            let turn_end = full_utterance_audio
+                .len()
+                .saturating_sub(trim_excess)
+                .max(turn_start);
+            let turn_slice = &full_utterance_audio[turn_start..turn_end];
             let frame_events = self.endpointer.push_prob(prob, FRAME_SAMPLES, || {
-                match turn.predict(full_utterance_audio) {
+                match turn.predict(turn_slice) {
                     Ok(p) => p,
                     Err(e) => {
                         turn_err = Some(e);
@@ -510,7 +604,13 @@ mod tests {
 
     #[test]
     fn endpointer_pause_incomplete_then_complete() {
-        let mut ep = Endpointer::new(TurnConfig::default());
+        let cfg = TurnConfig {
+            min_silence_ms: 300,
+            turn_threshold: 0.5,
+            vad_debounce_frames: 1,
+            ..TurnConfig::default()
+        };
+        let mut ep = Endpointer::new(cfg);
         assert!(!ep.in_speech());
 
         // 1 s of silence before speech should not start a turn.
@@ -569,14 +669,15 @@ mod tests {
     #[test]
     fn endpointer_hard_timeout_ends_prolonged_silence() {
         let mut ep = Endpointer::new(TurnConfig::default());
+        // With 2-frame debounce, 2 active frames start speech (1600 ms hard timeout = 50 * 32 ms = 1600 ms).
+        assert!(ep.push_prob(0.8, FRAME_SAMPLES, || 0.0).is_empty());
         let start = ep.push_prob(0.8, FRAME_SAMPLES, || 0.0);
         assert_eq!(start, vec![TurnEvent::SpeechStarted { offset_samples: 0 }]);
 
-        // Smart Turn keeps predicting incomplete (0.1), so speech stays alive until 2000 ms (63 * 32 ms = 2016 ms).
         let mut events = Vec::new();
-        for i in 0..63 {
+        for i in 0..50 {
             let ev = ep.push_prob(0.1, FRAME_SAMPLES, || 0.1);
-            if i < 62 {
+            if i < 49 {
                 assert!(
                     !ev.iter().any(|e| matches!(e, TurnEvent::SpeechEnded { .. })),
                     "ended early at frame {i}"
@@ -589,9 +690,59 @@ mod tests {
             events,
             vec![
                 TurnEvent::CheckTurn,
-                TurnEvent::SpeechEnded { offset_samples: 64 * FRAME_SAMPLES }
+                TurnEvent::SpeechEnded { offset_samples: 52 * FRAME_SAMPLES }
             ]
         );
+    }
+
+    #[test]
+    fn default_turn_config_skips_short_pause_and_single_frame_glitch() {
+        let mut ep = Endpointer::new(TurnConfig::default());
+
+        // Single-frame 32 ms spike does not start speech.
+        assert!(ep.push_prob(0.95, FRAME_SAMPLES, || 0.99).is_empty());
+        assert!(!ep.in_speech());
+        assert!(ep.push_prob(0.05, FRAME_SAMPLES, || 0.99).is_empty());
+
+        // Two consecutive active frames start speech.
+        assert!(ep.push_prob(0.90, FRAME_SAMPLES, || 0.0).is_empty());
+        let started = ep.push_prob(0.90, FRAME_SAMPLES, || 0.0);
+        assert_eq!(started.len(), 1);
+        assert!(ep.in_speech());
+
+        // 400 ms mid-sentence pause (13 * 32 ms = 416 ms < 550 ms min_silence) does NOT invoke CheckTurn.
+        let mut checks = 0usize;
+        let short_pause = push_frames(&mut ep, 13, 0.05, || {
+            checks += 1;
+            0.99
+        });
+        assert!(short_pause.is_empty());
+        assert_eq!(checks, 0);
+        assert!(ep.in_speech());
+
+        // Single-frame noise glitch during pause does NOT reset silence.
+        assert!(ep.push_prob(0.85, FRAME_SAMPLES, || 0.99).is_empty());
+        // 5 more silence frames push accumulated silence to 18 * 32 ms = 576 ms >= 550 ms -> CheckTurn.
+        let mut score = 0.70f32;
+        let uncertain = push_frames(&mut ep, 5, 0.05, || {
+            checks += 1;
+            score
+        });
+        assert_eq!(checks, 1);
+        // 0.70 < 0.85 default turn_threshold -> stays in_speech.
+        assert_eq!(uncertain, vec![TurnEvent::CheckTurn]);
+        assert!(ep.in_speech());
+
+        // Resume 2 frames of speech (resets silence & checked_turn), then another 18 frames silence with score 0.90 -> ends.
+        assert!(push_frames(&mut ep, 2, 0.90, || 0.0).is_empty());
+        score = 0.90;
+        let ended = push_frames(&mut ep, 18, 0.05, || {
+            checks += 1;
+            score
+        });
+        assert_eq!(checks, 2);
+        assert!(ended.iter().any(|e| matches!(e, TurnEvent::SpeechEnded { .. })));
+        assert!(!ep.in_speech());
     }
 
     #[test]
