@@ -1,6 +1,6 @@
 # Cadence
 
-Free, open-source dictation for everyone, on macOS, Windows and Linux. Hold a hotkey (or say **"hey cadence"**), talk, and let go (or pause): the words are typed into whatever app you're in. Speech recognition, voice-activity detection, turn endpointing and wake-word detection all run on your own computer, so no audio or text leaves it and it works offline.
+Free, source-available dictation for noncommercial use, on macOS, Windows and Linux. Hold a hotkey (or say **"hey cadence"**), talk, and let go (or pause): the words are typed into whatever app you're in. Speech recognition, voice-activity detection, turn endpointing and wake-word detection all run on your own computer, so no audio or text leaves it and it works offline.
 
 **Status (2026-12-10): macOS feature-complete prototype; Windows and Linux untested on hardware.** Push-to-talk/toggle capture, zero-downtime engine hot-swap (`EngineManager`), pause-based segmentation, clickable macOS notch stop button, cross-platform floating pill UI, continuous 16 kHz audio bus with 1 s pre-roll, Silero VAD + Smart Turn v3 endpointing, English voice commands, the `"hey cadence"` wake word, Apple SpeechAnalyzer on macOS 26, and the cross-platform 4-bit GGUF engine host are all built and tested on macOS. Not done yet: running/measuring the Windows and Linux builds on real machines (including Wayland paste), collecting real-speaker dictation recordings, live `.app` end-to-end TextEdit runs (needs interactive Accessibility grant), and resuming the paused Phone Link / Meeting Notetaker work. Full decisions and measurements are in [`docs/plan.md`](docs/plan.md).
 
@@ -70,7 +70,7 @@ Same accuracy; the CPU engine is about 2.7× slower on this Mac. Speed on Window
 | Engine time per 7–13 s clip, M4 MacBook Air | **114 ms** p50 (GGUF CPU on M4: 352–359 ms p50; Windows/Linux machines not measured) | Not measured as Handy | Not measured |
 | Languages | 14 | 14 to 99+, depending on the model | 100+ |
 | Platforms | **macOS, Windows, Linux** | macOS, Windows, Linux | Mac, Windows, iPhone, Android |
-| Source code | **Open source (MIT)** | Open source (MIT) | Closed |
+| Source code | **Source available (PolyForm Noncommercial 1.0.0)** | Open source (MIT) | Closed |
 | AI clean-up and rewriting | Rule-based | Optional, off by default; sends text to an LLM provider you choose, or Apple Intelligence on device | Yes: removes filler words and self-corrections; Command Mode rewrites selected text (paid plans) |
 | Hands-free start & commands | **"hey cadence"** wake word + Silero/Smart Turn endpointing + local English voice commands | No | Hands-free mode; "Hey Flow" commands with Command Mode on |
 
@@ -188,4 +188,4 @@ tests/                Python tests
 
 ## License
 
-MIT, see [`LICENSE`](LICENSE). Model weights keep their own licenses (listed in [`models.toml`](models.toml) and [`docs/plan.md`](docs/plan.md)).
+PolyForm Noncommercial 1.0.0, see [`LICENSE`](LICENSE). Model weights keep their own licenses (listed in [`models.toml`](models.toml) and [`docs/plan.md`](docs/plan.md)).
