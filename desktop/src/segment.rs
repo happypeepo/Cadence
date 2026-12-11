@@ -1,15 +1,86 @@
 //! Pause detection for transcribing while the user talks: cut 16 kHz audio at pauses so at release only
 //! the tail remains to transcribe. Port of `cadence/phone/segment.py` (6 s minimum, 500 ms pause).
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 pub const SR: usize = 16_000;
 pub const FRAME: usize = SR / 50; // 20 ms (320 samples)
 pub const MIN_PAUSE_FRAMES: usize = 25; // 500 ms of quiet
 pub const MIN_SEGMENT: usize = 6 * SR;
 const QUIET: f32 = 0.15;
 
+#[derive(Copy, Clone, Debug)]
+struct OrdF32(f32);
+
+impl PartialEq for OrdF32 {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
+    }
+}
+
+impl Eq for OrdF32 {}
+
+impl PartialOrd for OrdF32 {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OrdF32 {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+/// Incremental `O(log N)` tracker for exact linear-interpolated 90th percentile (`numpy.percentile(..., 90)`).
+struct P90Tracker {
+    low: BinaryHeap<OrdF32>,
+    high: BinaryHeap<Reverse<OrdF32>>,
+}
+
+impl P90Tracker {
+    fn new() -> Self {
+        Self { low: BinaryHeap::new(), high: BinaryHeap::new() }
+    }
+
+    fn push(&mut self, val: f32) -> f32 {
+        let x = OrdF32(val);
+        if self.low.peek().is_none_or(|&top| x <= top) {
+            self.low.push(x);
+        } else {
+            self.high.push(Reverse(x));
+        }
+
+        let n = self.low.len() + self.high.len();
+        let pos = 0.9 * (n - 1) as f64;
+        let lo = pos.floor() as usize;
+        let hi = pos.ceil() as usize;
+        let target_low = lo + 1;
+
+        while self.low.len() > target_low {
+            let v = self.low.pop().expect("low non-empty");
+            self.high.push(Reverse(v));
+        }
+        while self.low.len() < target_low {
+            let Reverse(v) = self.high.pop().expect("high non-empty");
+            self.low.push(v);
+        }
+
+        let v_lo = self.low.peek().expect("low non-empty").0;
+        if hi == lo {
+            return v_lo;
+        }
+        let v_hi = self.high.peek().expect("high non-empty").0 .0;
+        let frac = (pos - lo as f64) as f32;
+        v_lo + (v_hi - v_lo) * frac
+    }
+}
+
 /// Causal incremental pause detector over 16 kHz mono f32 audio.
 pub struct Segmenter {
-    rms: Vec<f32>,
+    p90: P90Tracker,
+    frame_count: usize,
     pending: Vec<f32>,
     run: usize,
     last_cut: usize,
@@ -17,11 +88,7 @@ pub struct Segmenter {
 
 impl Segmenter {
     pub fn new() -> Self {
-        Self { rms: Vec::new(), pending: Vec::new(), run: 0, last_cut: 0 }
-    }
-
-    pub fn last_cut(&self) -> usize {
-        self.last_cut
+        Self { p90: P90Tracker::new(), frame_count: 0, pending: Vec::new(), run: 0, last_cut: 0 }
     }
 
     /// Feeds 16 kHz mono audio and returns any new sample indices where a quiet pause cut occurs.
@@ -36,15 +103,14 @@ impl Segmenter {
         let mut cuts = Vec::new();
         for fr in self.pending[..n * FRAME].chunks_exact(FRAME) {
             let r = (fr.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / FRAME as f64).sqrt() as f32;
-            self.rms.push(r);
-            // shortcut: p90 over all history is O(frames) per frame; fine for ~60 s utterances, use a sliding window if that grows.
-            let loud = percentile_90(&self.rms);
+            let loud = self.p90.push(r);
             if r < QUIET * loud {
                 self.run += 1;
             } else {
                 self.run = 0;
             }
-            let frame_idx = self.rms.len() - 1;
+            let frame_idx = self.frame_count;
+            self.frame_count += 1;
             if self.run == MIN_PAUSE_FRAMES {
                 let cut = frame_idx.saturating_sub(MIN_PAUSE_FRAMES / 2) * FRAME;
                 if cut.saturating_sub(self.last_cut) >= MIN_SEGMENT {
@@ -62,20 +128,6 @@ impl Default for Segmenter {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Linear-interpolated 90th percentile, matching `numpy.percentile(..., 90)`.
-fn percentile_90(vals: &[f32]) -> f32 {
-    if vals.is_empty() {
-        return 0.0;
-    }
-    let mut s = vals.to_vec();
-    s.sort_by(f32::total_cmp);
-    let pos = 0.9 * (s.len() - 1) as f64;
-    let lo = pos.floor() as usize;
-    let hi = pos.ceil() as usize;
-    let frac = (pos - lo as f64) as f32;
-    s[lo] + (s[hi] - s[lo]) * frac
 }
 
 /// All pause cut points in a finished 16 kHz recording, matching streaming discovery.
@@ -167,5 +219,54 @@ mod tests {
         assert_eq!(join_segments(["こんにちは", "世界"], Some("ja")), "こんにちは世界");
         assert_eq!(join_segments(["你好", "世界"], None), "你好世界");
         assert_eq!(join_segments(["", "   "], Some("en")), "");
+    }
+
+    fn reference_percentile_90(vals: &[f32]) -> f32 {
+        let mut s = vals.to_vec();
+        s.sort_by(f32::total_cmp);
+        let pos = 0.9 * (s.len() - 1) as f64;
+        let lo = pos.floor() as usize;
+        let hi = pos.ceil() as usize;
+        let frac = (pos - lo as f64) as f32;
+        s[lo] + (s[hi] - s[lo]) * frac
+    }
+
+    #[test]
+    fn p90_tracker_matches_reference_sort_across_lengths_and_patterns() {
+        let mut tracker = P90Tracker::new();
+        let mut history = Vec::new();
+        // Mix ascending, descending, duplicates, zero, and pseudo-random values from n=1..400.
+        let mut rng = 0x9E37_79B9u32;
+        for i in 0..400 {
+            let val = match i % 5 {
+                0 => 0.0,
+                1 => (i as f32) * 0.001,
+                2 => (400 - i) as f32 * 0.001,
+                3 => 0.25,
+                _ => {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 17;
+                    rng ^= rng << 5;
+                    (rng % 10_000) as f32 / 10_000.0
+                }
+            };
+            history.push(val);
+            let got = tracker.push(val);
+            let want = reference_percentile_90(&history);
+            assert_eq!(got.to_bits(), want.to_bits(), "mismatch at step {i}: got={got}, want={want}");
+        }
+    }
+
+    #[test]
+    fn p90_tracker_handles_long_recording_quickly() {
+        // 10 minutes at 50 fps = 30,000 frames; O(N log N) finishes in a few ms even in debug mode.
+        let start = std::time::Instant::now();
+        let mut tracker = P90Tracker::new();
+        let mut last = 0.0;
+        for i in 0..30_000 {
+            last = tracker.push(((i * 37) % 1000) as f32 / 1000.0);
+        }
+        assert!((last - 0.899).abs() < 0.01, "unexpected p90 {last}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(2), "p90 took {:?}", start.elapsed());
     }
 }

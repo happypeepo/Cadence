@@ -280,6 +280,22 @@ impl SileroVad {
     }
 }
 
+struct MelWorkspace {
+    padded: Vec<f32>,
+    out: Vec<f32>,
+    scratch: Vec<Complex<f32>>,
+}
+
+impl MelWorkspace {
+    fn new(fft_scratch_len: usize) -> Self {
+        Self {
+            padded: vec![0.0; WHISPER_SAMPLES + 2 * WHISPER_PAD],
+            out: vec![0.0; WHISPER_MELS * WHISPER_FRAMES],
+            scratch: vec![Complex::new(0.0, 0.0); fft_scratch_len],
+        }
+    }
+}
+
 /// Precomputed Whisper 80-bin Slaney mel spectrogram extractor (`chunk_length=8`, `do_normalize=True`).
 struct WhisperMel {
     window: [f32; WHISPER_N_FFT],
@@ -334,7 +350,7 @@ impl WhisperMel {
         Self { window, mel_filters, mel_ranges, fft }
     }
 
-    fn extract(&self, audio_16k: &[f32]) -> Vec<f32> {
+    fn extract_into(&self, audio_16k: &[f32], ws: &mut MelWorkspace) {
         let active = if audio_16k.len() >= WHISPER_SAMPLES {
             &audio_16k[audio_16k.len() - WHISPER_SAMPLES..]
         } else {
@@ -355,8 +371,13 @@ impl WhisperMel {
         let inv_std = 1.0 / (var + 1e-7).sqrt();
         let zero_norm = (-mean * inv_std) as f32;
 
-        // Reflect-pad by 200 samples on both ends while writing normalized waveform.
-        let mut padded = vec![zero_norm; WHISPER_SAMPLES + 2 * WHISPER_PAD];
+        // Reflect-pad by 200 samples on both ends while writing normalized waveform into reusable buffers.
+        let padded_len = WHISPER_SAMPLES + 2 * WHISPER_PAD;
+        if ws.padded.len() != padded_len {
+            ws.padded.resize(padded_len, zero_norm);
+        }
+        ws.padded.fill(zero_norm);
+        let padded = &mut ws.padded;
         for (dst, &x) in padded[WHISPER_PAD + zero_prefix..WHISPER_PAD + WHISPER_SAMPLES]
             .iter_mut()
             .zip(active.iter())
@@ -372,9 +393,17 @@ impl WhisperMel {
         // Frames whose entire [start..start+WHISPER_N_FFT] window falls strictly in the constant zero prefix
         // produce identical FFT bins and can reuse a single precomputed log-mel column.
         let const_end_padded = WHISPER_PAD + zero_prefix;
-        let mut out = vec![0.0f32; WHISPER_MELS * WHISPER_FRAMES];
+        let out_len = WHISPER_MELS * WHISPER_FRAMES;
+        if ws.out.len() != out_len {
+            ws.out.resize(out_len, 0.0);
+        }
+        let scratch_len = self.fft.get_inplace_scratch_len();
+        if ws.scratch.len() != scratch_len {
+            ws.scratch.resize(scratch_len, Complex::new(0.0, 0.0));
+        }
+        let out = &mut ws.out;
+        let scratch = &mut ws.scratch;
         let mut fft_buf = [Complex::new(0.0f32, 0.0f32); WHISPER_N_FFT];
-        let mut scratch = vec![Complex::new(0.0f32, 0.0f32); self.fft.get_inplace_scratch_len()];
         let mut power = [0.0f32; WHISPER_BINS];
         let mut const_col: Option<[f32; WHISPER_MELS]> = None;
         let mut global_max = f32::NEG_INFINITY;
@@ -394,7 +423,7 @@ impl WhisperMel {
             for i in 0..WHISPER_N_FFT {
                 fft_buf[i] = Complex::new(padded[start + i] * self.window[i], 0.0);
             }
-            self.fft.process_with_scratch(&mut fft_buf, &mut scratch);
+            self.fft.process_with_scratch(&mut fft_buf, scratch);
             for b in 0..WHISPER_BINS {
                 let c = fft_buf[b];
                 power[b] = c.re * c.re + c.im * c.im;
@@ -420,10 +449,9 @@ impl WhisperMel {
         }
 
         let floor = global_max - 8.0;
-        for v in &mut out {
+        for v in out.iter_mut() {
             *v = ((*v).max(floor) + 4.0) / 4.0;
         }
-        out
     }
 }
 
@@ -459,12 +487,16 @@ fn whisper_mel_extractor() -> &'static WhisperMel {
 /// Computes an `[80, 800]` row-major Whisper log-mel spectrogram matching
 /// `transformers.WhisperFeatureExtractor(chunk_length=8, do_normalize=True)`.
 pub fn whisper_mel_80(audio_16k: &[f32]) -> Vec<f32> {
-    whisper_mel_extractor().extract(audio_16k)
+    let mel = whisper_mel_extractor();
+    let mut ws = MelWorkspace::new(mel.fft.get_inplace_scratch_len());
+    mel.extract_into(audio_16k, &mut ws);
+    ws.out
 }
 
 /// Smart Turn v3.2 ONNX runner predicting end-of-turn probability in `[0, 1]`.
 pub struct SmartTurn {
     session: Session,
+    ws: MelWorkspace,
 }
 
 impl SmartTurn {
@@ -475,20 +507,23 @@ impl SmartTurn {
             .map_err(ort_err)?
             .with_inter_threads(1)
             .map_err(ort_err)?
+            .with_parallel_execution(false)
+            .map_err(ort_err)?
             .with_intra_op_spinning(false)
             .map_err(ort_err)?
             .with_inter_op_spinning(false)
             .map_err(ort_err)?
             .commit_from_file(path.as_ref())
             .with_context(|| format!("failed to load Smart Turn from {}", path.as_ref().display()))?;
-        Ok(Self { session })
+        let ws = MelWorkspace::new(whisper_mel_extractor().fft.get_inplace_scratch_len());
+        Ok(Self { session, ws })
     }
 
     /// Predicts turn-completion probability in `[0, 1]` over the trailing 8 s of `audio_16k`.
     pub fn predict(&mut self, audio_16k: &[f32]) -> Result<f32> {
-        let features = whisper_mel_80(audio_16k);
+        whisper_mel_extractor().extract_into(audio_16k, &mut self.ws);
         let outputs = self.session.run(ort::inputs![
-            "input_features" => TensorRef::from_array_view(([1usize, WHISPER_MELS, WHISPER_FRAMES], features.as_slice()))?,
+            "input_features" => TensorRef::from_array_view(([1usize, WHISPER_MELS, WHISPER_FRAMES], self.ws.out.as_slice()))?,
         ])?;
         let (_, slice) = outputs
             .get("logits")
@@ -556,14 +591,11 @@ impl EndpointPipeline {
             let prob = self.vad.process_frame(frame)?;
             let mut turn_err: Option<anyhow::Error> = None;
             let turn = &mut self.turn;
-            let turn_start = self.endpointer.speech_start_samples().min(full_utterance_audio.len());
-            let silence_tail = self.endpointer.silence_samples();
-            let trim_excess = silence_tail.saturating_sub(ms_to_samples(200));
-            let turn_end = full_utterance_audio
-                .len()
-                .saturating_sub(trim_excess)
-                .max(turn_start);
-            let turn_slice = &full_utterance_audio[turn_start..turn_end];
+            let turn_slice = turn_audio_slice(
+                full_utterance_audio,
+                self.endpointer.speech_start_samples(),
+                self.endpointer.silence_samples(),
+            );
             let frame_events = self.endpointer.push_prob(prob, FRAME_SAMPLES, || {
                 match turn.predict(turn_slice) {
                     Ok(p) => p,
@@ -582,6 +614,16 @@ impl EndpointPipeline {
         self.pending.drain(..n_frames * FRAME_SAMPLES);
         Ok(events)
     }
+}
+
+fn turn_audio_slice(full_utterance_audio: &[f32], speech_start: usize, silence_tail: usize) -> &[f32] {
+    let turn_start = speech_start.min(full_utterance_audio.len());
+    let trim_excess = silence_tail.saturating_sub(ms_to_samples(200));
+    let turn_end = full_utterance_audio
+        .len()
+        .saturating_sub(trim_excess)
+        .max(turn_start);
+    &full_utterance_audio[turn_start..turn_end]
 }
 
 #[cfg(test)]
@@ -762,14 +804,28 @@ mod tests {
         assert!((col799_bin0 - 0.929242).abs() < 1e-3, "col799[0]={col799_bin0}");
     }
 
+    fn pipeline_models_dir() -> Option<PathBuf> {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/pipeline");
+        if repo.join("silero_vad.onnx").exists() && repo.join("smart-turn-v3.2-cpu.onnx").exists() {
+            return Some(repo);
+        }
+        #[cfg(target_os = "macos")]
+        if let Ok(home) = std::env::var("HOME") {
+            let app = PathBuf::from(home).join("Library/Application Support/dev.cadence.desktop/models/pipeline");
+            if app.join("silero_vad.onnx").exists() && app.join("smart-turn-v3.2-cpu.onnx").exists() {
+                return Some(app);
+            }
+        }
+        None
+    }
+
     #[test]
     fn real_onnx_pipeline_smoke_test() {
-        let models_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/pipeline");
+        let Some(models_dir) = pipeline_models_dir() else {
+            return;
+        };
         let vad_path = models_dir.join("silero_vad.onnx");
         let turn_path = models_dir.join("smart-turn-v3.2-cpu.onnx");
-        if !vad_path.exists() || !turn_path.exists() {
-            return;
-        }
 
         let mut pipe = EndpointPipeline::load(&vad_path, &turn_path, TurnConfig::default())
             .expect("load pipeline");
@@ -778,10 +834,70 @@ mod tests {
         assert!(events.is_empty(), "silence should not start speech: {events:?}");
         assert!(!pipe.in_speech());
 
-        let turn_prob = pipe.turn.predict(&silence).expect("smart turn predict");
-        assert!((0.0..=1.0).contains(&turn_prob), "turn_prob out of [0,1]: {turn_prob}");
+        let turn_prob1 = pipe.turn.predict(&silence).expect("smart turn predict 1");
+        let turn_prob2 = pipe.turn.predict(&silence).expect("smart turn predict 2");
+        assert!((0.0..=1.0).contains(&turn_prob1), "turn_prob out of [0,1]: {turn_prob1}");
+        assert_eq!(turn_prob1.to_bits(), turn_prob2.to_bits(), "MelWorkspace reuse changed SmartTurn output");
+
+        // Exercise EndpointPipeline::push across uneven chunks and reset.
+        let half_chunk = vec![0.0f32; FRAME_SAMPLES / 2];
+        assert!(pipe.push(&half_chunk, &silence).expect("partial frame").is_empty());
+        assert!(pipe.push(&half_chunk, &silence).expect("complete frame").is_empty());
+        pipe.reset();
+        assert!(!pipe.in_speech());
+        assert!(pipe.pending.is_empty());
 
         let vad_prob = pipe.vad.process_frame(&silence[..FRAME_SAMPLES]).expect("vad frame");
         assert!((0.0..=0.5).contains(&vad_prob), "silence vad_prob too high: {vad_prob}");
+    }
+
+    #[test]
+    fn mel_workspace_reuse_matches_whisper_mel_80() {
+        let mel = whisper_mel_extractor();
+        let mut ws = MelWorkspace::new(mel.fft.get_inplace_scratch_len());
+        let cap_padded = ws.padded.capacity();
+        let cap_out = ws.out.capacity();
+        let cap_scratch = ws.scratch.capacity();
+
+        let make_tone = |len: usize, freq: f32, amp: f32| -> Vec<f32> {
+            (0..len)
+                .map(|i| amp * (2.0 * std::f32::consts::PI * freq * i as f32 / SAMPLE_RATE as f32).sin())
+                .collect()
+        };
+
+        let cases = [
+            vec![0.0f32; SAMPLE_RATE / 2],
+            make_tone(SAMPLE_RATE, 440.0, 0.25),
+            make_tone(SAMPLE_RATE * 9, 310.0, 0.15),
+            make_tone(SAMPLE_RATE / 5, 660.0, 0.4),
+            Vec::new(),
+        ];
+
+        for audio in &cases {
+            mel.extract_into(audio, &mut ws);
+            let expected = whisper_mel_80(audio);
+            assert_eq!(ws.out, expected);
+            assert_eq!(ws.padded.capacity(), cap_padded);
+            assert_eq!(ws.out.capacity(), cap_out);
+            assert_eq!(ws.scratch.capacity(), cap_scratch);
+        }
+    }
+
+    #[test]
+    fn turn_audio_slice_trims_prefix_and_excess_silence_tail() {
+        let full: Vec<f32> = (0..16_000).map(|i| i as f32).collect();
+        // 300 ms silence tail -> excess = 100 ms (1600 samples) trimmed from end.
+        let s1 = turn_audio_slice(&full, 3_200, ms_to_samples(300));
+        assert_eq!(s1.len(), 16_000 - 3_200 - 1_600);
+        assert_eq!(s1[0], 3_200.0);
+        assert_eq!(*s1.last().unwrap(), (16_000 - 1_600 - 1) as f32);
+
+        // Short silence tail (<= 200 ms) -> no tail trimming.
+        let s2 = turn_audio_slice(&full, 1_000, ms_to_samples(150));
+        assert_eq!(s2.len(), 15_000);
+
+        // Extreme trim doesn't invert start..end.
+        let s3 = turn_audio_slice(&full, 14_000, ms_to_samples(1000));
+        assert!(s3.is_empty());
     }
 }

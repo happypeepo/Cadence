@@ -1,22 +1,22 @@
 //! Microphone capture on a dedicated thread, downmixed to mono and resampled incrementally to 16 kHz.
-//! Supports both on-demand push-to-talk `Recording` and continuous `AudioBus` standby with a 1 s pre-roll
-//! ring buffer and automatic device hot-plug recovery.
+//! Supports both on-demand push-to-talk `Recording` and continuous `AudioBus` standby with hot-plug
+//! device recovery and pause/resume stream release.
 
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
 use rubato::{Fft, FixedSync, Indexing, Resampler};
 
 pub const SR: u32 = 16_000;
-pub const PRE_ROLL_SAMPLES: usize = SR as usize; // 1 second at 16 kHz
 
 /// Same rule as the phone receiver's segmenter (cadence/phone/segment.py): quiet is below this fraction of
 /// the loud (p90) 20 ms frame level so far.
@@ -24,46 +24,12 @@ const QUIET: f32 = 0.15;
 /// How much trailing audio must be quiet before the recording can stop.
 const QUIET_TAIL: f32 = 0.1;
 
-/// Fixed-capacity ring buffer holding up to `cap` most-recent 16 kHz samples.
-pub struct RingBuffer {
-    buf: VecDeque<f32>,
-    cap: usize,
-}
-
-impl RingBuffer {
-    pub fn new(cap: usize) -> Self {
-        Self { buf: VecDeque::with_capacity(cap), cap }
-    }
-
-    pub fn push(&mut self, samples: &[f32]) {
-        if self.cap == 0 || samples.is_empty() {
-            return;
-        }
-        if samples.len() >= self.cap {
-            self.buf.clear();
-            self.buf.extend(&samples[samples.len() - self.cap..]);
-            return;
-        }
-        let overflow = (self.buf.len() + samples.len()).saturating_sub(self.cap);
-        if overflow > 0 {
-            self.buf.drain(..overflow);
-        }
-        self.buf.extend(samples.iter().copied());
-    }
-
-    pub fn snapshot(&self) -> Vec<f32> {
-        self.buf.iter().copied().collect()
-    }
-
-    pub fn len(&self) -> usize {
-        self.buf.len()
-    }
-}
-
-/// Streaming mono resampler to 16 kHz. Zero-copy pass-through when `rate == SR`.
+/// Streaming mono resampler to 16 kHz. Pass-through when `rate == SR`.
 pub struct StreamResampler {
     resampler: Option<Fft<f32>>,
     pending: Vec<f32>,
+    in_buf: [Vec<f32>; 1],
+    out_buf: [Vec<f32>; 1],
     total_in: usize,
     total_out: usize,
     delay_left: usize,
@@ -73,32 +39,64 @@ pub struct StreamResampler {
 impl StreamResampler {
     pub fn new(rate: u32) -> Result<Self> {
         if rate == SR {
-            return Ok(Self { resampler: None, pending: Vec::new(), total_in: 0, total_out: 0, delay_left: 0, ratio: 1.0 });
+            return Ok(Self {
+                resampler: None,
+                pending: Vec::new(),
+                in_buf: [Vec::new()],
+                out_buf: [Vec::new()],
+                total_in: 0,
+                total_out: 0,
+                delay_left: 0,
+                ratio: 1.0,
+            });
         }
         let r = Fft::<f32>::new(rate as usize, SR as usize, 1024, 1, FixedSync::Input)?;
         let delay_left = r.output_delay();
         let ratio = r.resample_ratio();
-        Ok(Self { resampler: Some(r), pending: Vec::new(), total_in: 0, total_out: 0, delay_left, ratio })
+        let in_buf = [vec![0.0f32; r.input_frames_max()]];
+        let out_buf = [vec![0.0f32; r.output_frames_max()]];
+        Ok(Self {
+            resampler: Some(r),
+            pending: Vec::with_capacity(in_buf[0].len() * 2),
+            in_buf,
+            out_buf,
+            total_in: 0,
+            total_out: 0,
+            delay_left,
+            ratio,
+        })
     }
 
     pub fn push(&mut self, chunk: &[f32]) -> Result<Vec<f32>> {
+        let mut out = Vec::new();
+        self.push_into(chunk, &mut out)?;
+        Ok(out)
+    }
+
+    /// Resamples `chunk` into `out` (cleared first), reusing internal pre-allocated rubato buffers.
+    pub fn push_into(&mut self, chunk: &[f32], out: &mut Vec<f32>) -> Result<()> {
+        out.clear();
         if chunk.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         self.total_in += chunk.len();
         let Some(r) = self.resampler.as_mut() else {
-            return Ok(chunk.to_vec());
+            out.extend_from_slice(chunk);
+            return Ok(());
         };
         self.pending.extend_from_slice(chunk);
-        let mut out = Vec::new();
+        let out_max = self.out_buf[0].len();
         while self.pending.len() >= r.input_frames_next() {
             let n = r.input_frames_next();
-            let input = [self.pending[..n].to_vec()];
-            let produced = r.process(&SequentialSliceOfVecs::new(&input, 1, n)?, None)?;
+            debug_assert!(n <= self.in_buf[0].len());
+            self.in_buf[0][..n].copy_from_slice(&self.pending[..n]);
+            let in_adapter = SequentialSliceOfVecs::new(&self.in_buf, 1, n)?;
+            let mut out_adapter = SequentialSliceOfVecs::new_mut(&mut self.out_buf, 1, out_max)?;
+            let (_, nbr_out) = r.process_into_buffer(&in_adapter, &mut out_adapter, None)?;
             self.pending.drain(..n);
-            push_trimmed(&produced.take_data(), &mut self.delay_left, &mut self.total_out, &mut out);
+            push_trimmed(&self.out_buf[0][..nbr_out], &mut self.delay_left, &mut self.total_out, out);
         }
-        Ok(out)
+        Ok(())
     }
 
     pub fn finish(mut self) -> Result<Vec<f32>> {
@@ -107,30 +105,32 @@ impl StreamResampler {
         };
         let expected_out = (self.ratio * self.total_in as f64).ceil() as usize;
         let mut out = Vec::new();
+        let out_max = self.out_buf[0].len();
         if !self.pending.is_empty() {
             let n = self.pending.len();
             let buf_len = r.input_frames_max().max(n);
             let mut input_vec = std::mem::take(&mut self.pending);
             input_vec.resize(buf_len, 0.0);
             let input = [input_vec];
-            let out_max = r.output_frames_max();
-            let mut out_vecs = [vec![0.0f32; out_max]];
-            let mut out_adapter = SequentialSliceOfVecs::new_mut(&mut out_vecs, 1, out_max)?;
+            let mut out_adapter = SequentialSliceOfVecs::new_mut(&mut self.out_buf, 1, out_max)?;
             let indexing = Indexing { input_offset: 0, output_offset: 0, active_channels_mask: None, partial_len: Some(n) };
             let (_, nbr_out) = r.process_into_buffer(&SequentialSliceOfVecs::new(&input, 1, buf_len)?, &mut out_adapter, Some(&indexing))?;
-            push_trimmed(&out_vecs[0][..nbr_out], &mut self.delay_left, &mut self.total_out, &mut out);
+            push_trimmed(&self.out_buf[0][..nbr_out], &mut self.delay_left, &mut self.total_out, &mut out);
         }
-        let empty = [vec![0.0f32; r.input_frames_max()]];
-        let out_max = r.output_frames_max();
-        let mut out_vecs = [vec![0.0f32; out_max]];
+        let in_max = r.input_frames_max();
+        if self.in_buf[0].len() < in_max {
+            self.in_buf[0].resize(in_max, 0.0);
+        } else {
+            self.in_buf[0][..in_max].fill(0.0);
+        }
         while self.total_out < expected_out {
-            let mut out_adapter = SequentialSliceOfVecs::new_mut(&mut out_vecs, 1, out_max)?;
+            let mut out_adapter = SequentialSliceOfVecs::new_mut(&mut self.out_buf, 1, out_max)?;
             let indexing = Indexing { input_offset: 0, output_offset: 0, active_channels_mask: None, partial_len: Some(0) };
-            let (_, nbr_out) = r.process_into_buffer(&SequentialSliceOfVecs::new(&empty, 1, r.input_frames_max())?, &mut out_adapter, Some(&indexing))?;
+            let (_, nbr_out) = r.process_into_buffer(&SequentialSliceOfVecs::new(&self.in_buf, 1, in_max)?, &mut out_adapter, Some(&indexing))?;
             if nbr_out == 0 {
                 break;
             }
-            push_trimmed(&out_vecs[0][..nbr_out], &mut self.delay_left, &mut self.total_out, &mut out);
+            push_trimmed(&self.out_buf[0][..nbr_out], &mut self.delay_left, &mut self.total_out, &mut out);
         }
         let excess = self.total_out.saturating_sub(expected_out);
         if excess > 0 && out.len() >= excess {
@@ -148,16 +148,85 @@ fn push_trimmed(samples: &[f32], delay_left: &mut usize, total_out: &mut usize, 
     dst.extend_from_slice(valid);
 }
 
+#[derive(Copy, Clone, Debug)]
+struct OrdF32(f32);
+
+impl PartialEq for OrdF32 {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
+    }
+}
+
+impl Eq for OrdF32 {}
+
+impl PartialOrd for OrdF32 {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OrdF32 {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+/// Incremental `O(log N)` tracker maintaining the exact `sorted[len * 9 / 10]` order statistic.
+struct TopDecileTracker {
+    low: BinaryHeap<OrdF32>,
+    high: BinaryHeap<Reverse<OrdF32>>,
+}
+
+impl TopDecileTracker {
+    fn new() -> Self {
+        Self { low: BinaryHeap::new(), high: BinaryHeap::new() }
+    }
+
+    fn push(&mut self, val: f32) {
+        let x = OrdF32(val);
+        if self.low.peek().is_none_or(|&top| x <= top) {
+            self.low.push(x);
+        } else {
+            self.high.push(Reverse(x));
+        }
+        let n = self.low.len() + self.high.len();
+        let target_low = (n * 9 / 10) + 1;
+        while self.low.len() > target_low {
+            let v = self.low.pop().expect("low non-empty");
+            self.high.push(Reverse(v));
+        }
+        while self.low.len() < target_low {
+            let Reverse(v) = self.high.pop().expect("high non-empty");
+            self.low.push(v);
+        }
+    }
+
+    fn loud(&self) -> f32 {
+        self.low.peek().map_or(0.0, |v| v.0)
+    }
+}
+
 /// Incremental 20 ms frame RMS tracker for quiet-tail detection at 16 kHz.
 pub struct QuietTracker {
     frame_samples: usize,
     pending: Vec<f32>,
-    frame_rms: Vec<f32>,
+    tail_rms: VecDeque<f32>,
+    tail_len: usize,
+    total_frames: usize,
+    p90: TopDecileTracker,
 }
 
 impl QuietTracker {
     pub fn new(rate: u32) -> Self {
-        Self { frame_samples: (rate as usize / 50).max(1), pending: Vec::new(), frame_rms: Vec::new() }
+        let tail_len = (QUIET_TAIL * 50.0) as usize;
+        Self {
+            frame_samples: (rate as usize / 50).max(1),
+            pending: Vec::new(),
+            tail_rms: VecDeque::with_capacity(tail_len),
+            tail_len,
+            total_frames: 0,
+            p90: TopDecileTracker::new(),
+        }
     }
 
     pub fn push(&mut self, samples: &[f32]) {
@@ -168,52 +237,62 @@ impl QuietTracker {
         }
         for f in self.pending[..full].chunks_exact(self.frame_samples) {
             let r = (f.iter().map(|x| x * x).sum::<f32>() / self.frame_samples as f32).sqrt();
-            self.frame_rms.push(r);
+            self.p90.push(r);
+            self.total_frames += 1;
+            if self.tail_len > 0 {
+                if self.tail_rms.len() == self.tail_len {
+                    self.tail_rms.pop_front();
+                }
+                self.tail_rms.push_back(r);
+            }
         }
         self.pending.drain(..full);
     }
 
     pub fn is_quiet(&self) -> bool {
-        let tail = (QUIET_TAIL * 50.0) as usize;
-        if self.frame_rms.len() < tail {
+        if self.total_frames < self.tail_len {
             return true;
         }
-        let mut sorted = self.frame_rms.clone();
-        sorted.sort_by(f32::total_cmp);
-        let loud = sorted[sorted.len() * 9 / 10];
-        self.frame_rms[self.frame_rms.len() - tail..].iter().all(|&r| r <= QUIET * loud)
+        let loud = self.p90.loud();
+        self.tail_rms.iter().all(|&r| r <= QUIET * loud)
     }
 }
 
 pub struct LiveState {
     audio_16k: Vec<f32>,
-    read_cursor: usize,
     quiet: QuietTracker,
-    latest_rms: f32,
 }
 
 #[derive(Clone)]
 pub struct AudioReader {
     state: Arc<Mutex<LiveState>>,
+    rms_bits: Arc<AtomicU32>,
 }
 
 impl AudioReader {
     pub fn rms(&self) -> f32 {
-        self.state.lock().unwrap().latest_rms
+        f32::from_bits(self.rms_bits.load(Ordering::Relaxed))
     }
 
-    /// Copies newly resampled 16 kHz samples since the last call without removing them from `audio_16k`.
+    /// Lock-free RMS bit handle (`f32::to_bits`) for UI meters.
+    pub fn rms_bits(&self) -> Arc<AtomicU32> {
+        self.rms_bits.clone()
+    }
+
+    /// Drains and returns newly resampled 16 kHz samples since the last call, freeing `LiveState.audio_16k`.
     pub fn drain_16k(&self) -> Vec<f32> {
         let mut st = self.state.lock().unwrap();
-        let out = st.audio_16k[st.read_cursor..].to_vec();
-        st.read_cursor = st.audio_16k.len();
-        out
+        if st.audio_16k.is_empty() {
+            return Vec::new();
+        }
+        std::mem::take(&mut st.audio_16k)
     }
 }
 
 pub struct Recording {
     stop: Arc<AtomicBool>,
     state: Arc<Mutex<LiveState>>,
+    rms_bits: Arc<AtomicU32>,
     handle: Option<JoinHandle<Result<Vec<f32>>>>,
     pub device: String,
 }
@@ -244,16 +323,47 @@ fn open_input(want: Option<&str>) -> Result<OpenedStream> {
     let dev_name = name(&device);
     let config = device.default_input_config().context("reading the microphone's format")?;
     let (rate, channels) = (config.sample_rate(), config.channels() as usize);
+    ensure!(channels > 0, "microphone reported 0 channels");
     let raw = Arc::new(Mutex::new(Vec::with_capacity(rate as usize)));
     let errored = Arc::new(AtomicBool::new(false));
-    let stream = match config.sample_format() {
-        SampleFormat::F32 => build::<f32>(&device, config.into(), channels, raw.clone(), errored.clone()),
-        SampleFormat::I16 => build::<i16>(&device, config.into(), channels, raw.clone(), errored.clone()),
-        SampleFormat::I32 => build::<i32>(&device, config.into(), channels, raw.clone(), errored.clone()),
-        f => bail!("unsupported microphone sample format {f}"),
+    let stream = match (config.sample_format(), channels) {
+        (SampleFormat::F32, 1) => build_mono_f32(&device, config.into(), raw.clone(), errored.clone()),
+        (SampleFormat::F32, _) => build::<f32>(&device, config.into(), channels, raw.clone(), errored.clone()),
+        (SampleFormat::I16, _) => build::<i16>(&device, config.into(), channels, raw.clone(), errored.clone()),
+        (SampleFormat::I32, _) => build::<i32>(&device, config.into(), channels, raw.clone(), errored.clone()),
+        (f, _) => bail!("unsupported microphone sample format {f}"),
     }?;
     stream.play().context("starting the microphone")?;
     Ok(OpenedStream { stream: Some(stream), device: dev_name, rate, raw, errored })
+}
+
+fn build_stream<T: SizedSample>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    errored: Arc<AtomicBool>,
+    mut on_data: impl FnMut(&[T]) + Send + 'static,
+) -> Result<cpal::Stream> {
+    let stream = device.build_input_stream(
+        config,
+        move |data: &[T], _: &_| on_data(data),
+        move |e| {
+            eprintln!("microphone: {e}");
+            errored.store(true, Ordering::Relaxed);
+        },
+        None,
+    )?;
+    Ok(stream)
+}
+
+fn build_mono_f32(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    out: Arc<Mutex<Vec<f32>>>,
+    errored: Arc<AtomicBool>,
+) -> Result<cpal::Stream> {
+    build_stream::<f32>(device, config, errored, move |data| {
+        out.lock().unwrap().extend_from_slice(data);
+    })
 }
 
 fn build<T: SizedSample>(
@@ -266,22 +376,22 @@ fn build<T: SizedSample>(
 where
     f32: FromSample<T>,
 {
-    let stream = device.build_input_stream(
-        config,
-        move |data: &[T], _: &_| {
-            let mut out = out.lock().unwrap();
+    build_stream::<T>(device, config, errored, move |data| {
+        let mut out = out.lock().unwrap();
+        if channels == 1 {
+            out.extend(data.iter().map(|&s| <f32 as FromSample<T>>::from_sample_(s)));
+        } else {
             out.extend(
                 data.chunks_exact(channels)
                     .map(|f| f.iter().map(|&s| <f32 as FromSample<T>>::from_sample_(s)).sum::<f32>() / channels as f32),
             );
-        },
-        move |e| {
-            eprintln!("microphone: {e}");
-            errored.store(true, Ordering::Relaxed);
-        },
-        None,
-    )?;
-    Ok(stream)
+        }
+    })
+}
+
+fn chunk_rms(samples: &[f32]) -> f32 {
+    let tail = &samples[samples.len().saturating_sub(SR as usize / 20)..];
+    (tail.iter().map(|x| x * x).sum::<f32>() / tail.len().max(1) as f32).sqrt()
 }
 
 /// Records from the named input device, or the system default when None or no longer connected.
@@ -290,15 +400,14 @@ pub fn start(device: Option<&str>) -> Result<Recording> {
     let want = device.map(String::from);
     let stop = Arc::new(AtomicBool::new(false));
     let state = Arc::new(Mutex::new(LiveState {
-        audio_16k: Vec::with_capacity(SR as usize * 30),
-        read_cursor: 0,
+        audio_16k: Vec::with_capacity(SR as usize),
         quiet: QuietTracker::new(SR),
-        latest_rms: 0.0,
     }));
+    let rms_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
     let (init_tx, init_rx) = mpsc::channel();
-    let (stop_c, state_c) = (stop.clone(), state.clone());
+    let (stop_c, state_c, rms_c) = (stop.clone(), state.clone(), rms_bits.clone());
 
-    let handle = std::thread::spawn(move || capture_thread(want.as_deref(), stop_c, state_c, init_tx));
+    let handle = std::thread::spawn(move || capture_thread(want.as_deref(), stop_c, state_c, rms_c, init_tx));
     let dev_name = match init_rx.recv() {
         Ok(Ok(n)) => n,
         Ok(Err(e)) => {
@@ -311,13 +420,14 @@ pub fn start(device: Option<&str>) -> Result<Recording> {
         }
     };
 
-    Ok(Recording { stop, state, handle: Some(handle), device: dev_name })
+    Ok(Recording { stop, state, rms_bits, handle: Some(handle), device: dev_name })
 }
 
 fn capture_thread(
     want: Option<&str>,
     stop: Arc<AtomicBool>,
     state: Arc<Mutex<LiveState>>,
+    rms_bits: Arc<AtomicU32>,
     init_tx: mpsc::Sender<Result<String>>,
 ) -> Result<Vec<f32>> {
     let mut opened = match open_input(want) {
@@ -332,17 +442,18 @@ fn capture_thread(
     };
 
     let mut resampler = StreamResampler::new(opened.rate)?;
-    let flush_chunk = |chunk: &[f32], resampler: &mut StreamResampler| -> Result<()> {
+    let mut raw_scratch = Vec::with_capacity(opened.rate as usize);
+    let mut s16_scratch = Vec::with_capacity(opened.rate as usize);
+    let mut flush_chunk = |chunk: &[f32], resampler: &mut StreamResampler| -> Result<()> {
         if chunk.is_empty() {
             return Ok(());
         }
-        let s16 = resampler.push(chunk)?;
-        if !s16.is_empty() {
+        resampler.push_into(chunk, &mut s16_scratch)?;
+        if !s16_scratch.is_empty() {
+            rms_bits.store(chunk_rms(&s16_scratch).to_bits(), Ordering::Relaxed);
             let mut st = state.lock().unwrap();
-            st.quiet.push(&s16);
-            st.audio_16k.extend_from_slice(&s16);
-            let tail = &st.audio_16k[st.audio_16k.len().saturating_sub(SR as usize / 20)..];
-            st.latest_rms = (tail.iter().map(|x| x * x).sum::<f32>() / tail.len().max(1) as f32).sqrt();
+            st.quiet.push(&s16_scratch);
+            st.audio_16k.extend_from_slice(&s16_scratch);
         }
         Ok(())
     };
@@ -350,24 +461,23 @@ fn capture_thread(
     let mut last_audio = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(15));
-        let chunk = std::mem::take(&mut *opened.raw.lock().unwrap());
-        if !chunk.is_empty() {
+        raw_scratch.clear();
+        std::mem::swap(&mut raw_scratch, &mut *opened.raw.lock().unwrap());
+        if !raw_scratch.is_empty() {
             last_audio = Instant::now();
-            flush_chunk(&chunk, &mut resampler)?;
+            flush_chunk(&raw_scratch, &mut resampler)?;
         }
         if opened.errored.load(Ordering::Relaxed) || last_audio.elapsed() > Duration::from_secs(2) {
             // Reopen device on hot-plug/disconnect while recording.
             opened.stream.take();
             if let Ok(reopened) = open_input(want) {
-                if reopened.rate != opened.rate {
-                    let tail = resampler.finish()?;
-                    if !tail.is_empty() {
-                        let mut st = state.lock().unwrap();
-                        st.quiet.push(&tail);
-                        st.audio_16k.extend_from_slice(&tail);
-                    }
-                    resampler = StreamResampler::new(reopened.rate)?;
+                let tail = resampler.finish()?;
+                if !tail.is_empty() {
+                    let mut st = state.lock().unwrap();
+                    st.quiet.push(&tail);
+                    st.audio_16k.extend_from_slice(&tail);
                 }
+                resampler = StreamResampler::new(reopened.rate)?;
                 opened = reopened;
                 last_audio = Instant::now();
             } else {
@@ -377,8 +487,9 @@ fn capture_thread(
     }
 
     opened.stream.take();
-    let final_raw = std::mem::take(&mut *opened.raw.lock().unwrap());
-    flush_chunk(&final_raw, &mut resampler)?;
+    raw_scratch.clear();
+    std::mem::swap(&mut raw_scratch, &mut *opened.raw.lock().unwrap());
+    flush_chunk(&raw_scratch, &mut resampler)?;
     let tail_16k = resampler.finish()?;
     let mut st = state.lock().unwrap();
     if !tail_16k.is_empty() {
@@ -397,15 +508,10 @@ pub fn ends_quiet(samples: &[f32], rate: u32) -> bool {
 
 impl Recording {
     pub fn reader(&self) -> AudioReader {
-        AudioReader { state: self.state.clone() }
+        AudioReader { state: self.state.clone(), rms_bits: self.rms_bits.clone() }
     }
 
-    /// RMS of the last 50 ms, for the level meter.
-    pub fn rms(&self) -> f32 {
-        self.state.lock().unwrap().latest_rms
-    }
-
-    /// Copies newly resampled 16 kHz samples since the last call.
+    /// Drains and returns newly resampled 16 kHz samples since the last call.
     pub fn drain_16k(&self) -> Vec<f32> {
         self.reader().drain_16k()
     }
@@ -420,20 +526,29 @@ impl Recording {
         start.elapsed()
     }
 
-    /// Stops the microphone and returns the complete mono 16 kHz audio.
+    /// Stops the microphone, flushes the resampler, and returns only the remaining undrained tail
+    /// 16 kHz samples (or the complete recording if `drain_16k` was never called).
     pub fn finish(mut self) -> Result<Vec<f32>> {
         self.stop.store(true, Ordering::Relaxed);
         self.handle.take().expect("capture handle").join().map_err(|_| anyhow!("capture thread panicked"))?
     }
 }
 
-/// Continuous 16 kHz audio bus with a 1 s pre-roll ring buffer and hot-plug device recovery, used when
-/// always-on listening (wake word) is enabled.
+struct BusSync {
+    stream_open: bool,
+}
+
+/// Continuous 16 kHz audio bus with hot-plug device recovery and pause/resume stream release,
+/// used when always-on listening (wake word) is enabled.
 pub struct AudioBus {
     stop: Arc<AtomicBool>,
-    preroll: Arc<Mutex<RingBuffer>>,
-    latest_rms: Arc<Mutex<f32>>,
-    want_device: Arc<Mutex<(Option<String>, bool)>>,
+    paused: Arc<AtomicBool>,
+    latest_rms: Arc<AtomicU32>,
+    want_device: Arc<Mutex<Option<String>>>,
+    device_dirty: Arc<AtomicBool>,
+    active_device: Arc<Mutex<String>>,
+    last_error: Arc<Mutex<Option<String>>>,
+    wake: Arc<(Mutex<BusSync>, Condvar)>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -444,16 +559,30 @@ impl AudioBus {
         on_devices_changed: impl Fn() + Send + 'static,
     ) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
-        let preroll = Arc::new(Mutex::new(RingBuffer::new(PRE_ROLL_SAMPLES)));
-        let latest_rms = Arc::new(Mutex::new(0.0f32));
-        let want_device = Arc::new(Mutex::new((device.map(String::from), false)));
+        let paused = Arc::new(AtomicBool::new(false));
+        let latest_rms = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let want_device = Arc::new(Mutex::new(device.map(String::from)));
+        let device_dirty = Arc::new(AtomicBool::new(false));
+        let active_device = Arc::new(Mutex::new(String::new()));
+        let last_error = Arc::new(Mutex::new(None));
+        let wake = Arc::new((Mutex::new(BusSync { stream_open: false }), Condvar::new()));
         let (init_tx, init_rx) = mpsc::channel();
 
-        let (stop_c, preroll_c, rms_c, want_c) = (stop.clone(), preroll.clone(), latest_rms.clone(), want_device.clone());
+        let (stop_c, paused_c, rms_c, want_c, dirty_c, active_c, err_c, wake_c) = (
+            stop.clone(),
+            paused.clone(),
+            latest_rms.clone(),
+            want_device.clone(),
+            device_dirty.clone(),
+            active_device.clone(),
+            last_error.clone(),
+            wake.clone(),
+        );
         let handle = std::thread::spawn(move || {
-            let initial_want = want_c.lock().unwrap().0.clone();
-            let mut opened = match open_input(initial_want.as_deref()) {
+            let initial_want = want_c.lock().unwrap().clone();
+            let first = match open_input(initial_want.as_deref()) {
                 Ok(x) => {
+                    *active_c.lock().unwrap() = x.device.clone();
                     let _ = init_tx.send(Ok(()));
                     x
                 }
@@ -462,59 +591,156 @@ impl AudioBus {
                     return;
                 }
             };
-            let mut resampler = match StreamResampler::new(opened.rate) {
+            let mut resampler = match StreamResampler::new(first.rate) {
                 Ok(r) => r,
                 Err(_) => return,
             };
+            let mut raw_scratch = Vec::with_capacity(first.rate as usize);
+            let mut s16_scratch = Vec::with_capacity(first.rate as usize);
+            let mut opened = Some(first);
+            {
+                let (mu, cvar) = &*wake_c;
+                mu.lock().unwrap().stream_open = true;
+                cvar.notify_all();
+            }
+
+            let set_stream_open = |open: bool| {
+                let (mu, cvar) = &*wake_c;
+                let mut sync = mu.lock().unwrap();
+                sync.stream_open = open;
+                cvar.notify_all();
+            };
+
+            let wait_interruptible = |dur: Duration, check_dirty: bool| {
+                let (mu, cvar) = &*wake_c;
+                let guard = mu.lock().unwrap();
+                if stop_c.load(Ordering::Acquire)
+                    || (check_dirty && dirty_c.load(Ordering::Acquire))
+                    || paused_c.load(Ordering::Acquire)
+                {
+                    return;
+                }
+                let _ = cvar.wait_timeout(guard, dur);
+            };
+
             let mut last_audio = Instant::now();
             let mut backoff_ms = 250u64;
 
-            while !stop_c.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(15));
-                let chunk = std::mem::take(&mut *opened.raw.lock().unwrap());
-                if !chunk.is_empty() {
-                    last_audio = Instant::now();
-                    backoff_ms = 250;
-                    if let Ok(s16) = resampler.push(&chunk) {
-                        if !s16.is_empty() {
-                            preroll_c.lock().unwrap().push(&s16);
-                            let tail = &s16[s16.len().saturating_sub(SR as usize / 20)..];
-                            *rms_c.lock().unwrap() = (tail.iter().map(|x| x * x).sum::<f32>() / tail.len().max(1) as f32).sqrt();
-                            on_chunk(&s16);
-                        }
+            while !stop_c.load(Ordering::Acquire) {
+                if paused_c.load(Ordering::Acquire) {
+                    if opened.take().is_some() {
+                        rms_c.store(0.0f32.to_bits(), Ordering::Relaxed);
+                        set_stream_open(false);
                     }
+                    let (mu, cvar) = &*wake_c;
+                    let guard = mu.lock().unwrap();
+                    if paused_c.load(Ordering::Acquire) && !stop_c.load(Ordering::Acquire) {
+                        let _ = cvar.wait_timeout(guard, Duration::from_millis(50));
+                    }
+                    continue;
                 }
-                let device_changed = {
-                    let mut w = want_c.lock().unwrap();
-                    std::mem::replace(&mut w.1, false)
-                };
-                if device_changed || opened.errored.load(Ordering::Relaxed) || last_audio.elapsed() > Duration::from_secs(2) {
-                    opened.stream.take();
-                    let want = want_c.lock().unwrap().0.clone();
+
+                if opened.is_none() {
+                    dirty_c.store(false, Ordering::Release);
+                    let want = want_c.lock().unwrap().clone();
                     match open_input(want.as_deref()) {
                         Ok(reopened) => {
-                            if reopened.rate != opened.rate {
-                                if let Ok(r) = StreamResampler::new(reopened.rate) {
-                                    resampler = r;
-                                }
+                            if paused_c.load(Ordering::Acquire) || stop_c.load(Ordering::Acquire) {
+                                drop(reopened);
+                                continue;
                             }
-                            opened = reopened;
+                            if let Ok(r) = StreamResampler::new(reopened.rate) {
+                                resampler = r;
+                            }
+                            *active_c.lock().unwrap() = reopened.device.clone();
+                            *err_c.lock().unwrap() = None;
+                            opened = Some(reopened);
+                            set_stream_open(true);
                             last_audio = Instant::now();
                             backoff_ms = 250;
                             on_devices_changed();
                         }
-                        Err(_) => {
-                            std::thread::sleep(Duration::from_millis(backoff_ms));
+                        Err(e) => {
+                            *err_c.lock().unwrap() = Some(format!("{e:#}"));
+                            wait_interruptible(Duration::from_millis(backoff_ms), true);
+                            backoff_ms = (backoff_ms * 2).min(2000);
+                            continue;
+                        }
+                    }
+                }
+
+                wait_interruptible(Duration::from_millis(15), true);
+                if stop_c.load(Ordering::Acquire) || paused_c.load(Ordering::Acquire) {
+                    continue;
+                }
+
+                let (errored, rate) = {
+                    let cur = opened.as_ref().expect("opened checked above");
+                    raw_scratch.clear();
+                    std::mem::swap(&mut raw_scratch, &mut *cur.raw.lock().unwrap());
+                    (cur.errored.load(Ordering::Relaxed), cur.rate)
+                };
+
+                if !raw_scratch.is_empty() {
+                    last_audio = Instant::now();
+                    backoff_ms = 250;
+                    if resampler.push_into(&raw_scratch, &mut s16_scratch).is_ok() && !s16_scratch.is_empty() {
+                        rms_c.store(chunk_rms(&s16_scratch).to_bits(), Ordering::Relaxed);
+                        on_chunk(&s16_scratch);
+                    }
+                } else if raw_scratch.capacity() < rate as usize {
+                    raw_scratch.reserve(rate as usize - raw_scratch.capacity());
+                }
+
+                let device_changed = dirty_c.swap(false, Ordering::AcqRel);
+                if device_changed || errored || last_audio.elapsed() > Duration::from_secs(2) {
+                    opened.take();
+                    set_stream_open(false);
+                    if paused_c.load(Ordering::Acquire) || stop_c.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let want = want_c.lock().unwrap().clone();
+                    match open_input(want.as_deref()) {
+                        Ok(reopened) => {
+                            if paused_c.load(Ordering::Acquire) || stop_c.load(Ordering::Acquire) {
+                                drop(reopened);
+                                continue;
+                            }
+                            if let Ok(r) = StreamResampler::new(reopened.rate) {
+                                resampler = r;
+                            }
+                            *active_c.lock().unwrap() = reopened.device.clone();
+                            *err_c.lock().unwrap() = None;
+                            opened = Some(reopened);
+                            set_stream_open(true);
+                            last_audio = Instant::now();
+                            backoff_ms = 250;
+                            on_devices_changed();
+                        }
+                        Err(e) => {
+                            *err_c.lock().unwrap() = Some(format!("{e:#}"));
+                            wait_interruptible(Duration::from_millis(backoff_ms), true);
                             backoff_ms = (backoff_ms * 2).min(2000);
                         }
                     }
                 }
             }
-            opened.stream.take();
+            opened.take();
+            set_stream_open(false);
         });
 
         match init_rx.recv() {
-            Ok(Ok(())) => Ok(Self { stop, preroll, latest_rms, want_device, handle: Some(handle) }),
+            Ok(Ok(())) => Ok(Self {
+                stop,
+                paused,
+                latest_rms,
+                want_device,
+                device_dirty,
+                active_device,
+                last_error,
+                wake,
+                handle: Some(handle),
+            }),
             Ok(Err(e)) => {
                 let _ = handle.join();
                 Err(e)
@@ -526,24 +752,66 @@ impl AudioBus {
         }
     }
 
-    pub fn pre_roll(&self) -> Vec<f32> {
-        self.preroll.lock().unwrap().snapshot()
+    pub fn devices() -> Vec<String> {
+        devices()
+    }
+
+    pub fn active_device(&self) -> String {
+        self.active_device.lock().unwrap().clone()
     }
 
     pub fn rms(&self) -> f32 {
-        *self.latest_rms.lock().unwrap()
+        f32::from_bits(self.latest_rms.load(Ordering::Relaxed))
     }
 
+    /// Lock-free RMS bit handle (`f32::to_bits`) for UI meters.
+    pub fn rms_bits(&self) -> Arc<AtomicU32> {
+        self.latest_rms.clone()
+    }
+
+    /// Updates the desired input device; a true no-op if `device` matches the currently configured one.
     pub fn set_device(&self, device: Option<&str>) {
         let mut w = self.want_device.lock().unwrap();
-        w.0 = device.map(String::from);
-        w.1 = true;
+        if w.as_deref() == device {
+            return;
+        }
+        *w = device.map(String::from);
+        drop(w);
+        self.device_dirty.store(true, Ordering::Release);
+        self.wake.1.notify_all();
+    }
+
+    /// Pauses or resumes capture, releasing the underlying CPAL stream while paused so PTT
+    /// `capture::start` never opens a duplicate concurrent stream.
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
+        let (mu, cvar) = &*self.wake;
+        let mut sync = mu.lock().unwrap();
+        cvar.notify_all();
+        if paused {
+            let deadline = Instant::now() + Duration::from_millis(150);
+            while sync.stream_open && !self.stop.load(Ordering::Acquire) {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let (g, res) = cvar.wait_timeout(sync, rem).unwrap();
+                sync = g;
+                if res.timed_out() {
+                    break;
+                }
+            }
+        }
+    }
+
+    pub fn take_error(&self) -> Option<String> {
+        self.last_error.lock().unwrap().take()
     }
 }
 
 impl Drop for AudioBus {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Release);
+        self.wake.1.notify_all();
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
@@ -566,15 +834,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ring_buffer_handles_partial_wrap_and_overflow() {
-        let mut rb = RingBuffer::new(4);
-        assert_eq!(rb.snapshot(), Vec::<f32>::new());
-        rb.push(&[1.0, 2.0]);
-        assert_eq!(rb.snapshot(), vec![1.0, 2.0]);
-        rb.push(&[3.0, 4.0, 5.0]);
-        assert_eq!(rb.snapshot(), vec![2.0, 3.0, 4.0, 5.0]);
-        rb.push(&[6.0, 7.0, 8.0, 9.0, 10.0]);
-        assert_eq!(rb.snapshot(), vec![7.0, 8.0, 9.0, 10.0]);
+    fn top_decile_tracker_matches_reference_sort() {
+        let mut tracker = TopDecileTracker::new();
+        let mut vals = Vec::new();
+        let mut rng = 0x1234_5678u32;
+        for i in 0..300 {
+            let v = match i % 4 {
+                0 => 0.0,
+                1 => (i as f32) * 0.002,
+                2 => (300 - i) as f32 * 0.002,
+                _ => {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 17;
+                    rng ^= rng << 5;
+                    (rng % 5_000) as f32 / 5_000.0
+                }
+            };
+            vals.push(v);
+            tracker.push(v);
+            let mut sorted = vals.clone();
+            sorted.sort_by(f32::total_cmp);
+            let want = sorted[sorted.len() * 9 / 10];
+            assert_eq!(tracker.loud().to_bits(), want.to_bits(), "mismatch at {i}");
+        }
     }
 
     #[test]
@@ -628,5 +910,67 @@ mod tests {
         let want = tone(16_000.0, 16_000);
         let err = out[400..15_600].iter().zip(&want[400..15_600]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         assert!(err < 0.01, "max error {err}");
+    }
+
+    #[test]
+    fn streaming_resampler_44100_to_16000_parity_and_buffer_reuse() {
+        let tone = |sr: f32, n: usize| (0..n).map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr).sin()).collect::<Vec<_>>();
+        let src = tone(44_100.0, 44_100);
+        let mut sr = StreamResampler::new(44_100).unwrap();
+        let in_ptr = sr.in_buf[0].as_ptr();
+        let out_ptr = sr.out_buf[0].as_ptr();
+        let mut scratch = Vec::with_capacity(4096);
+        let mut out = Vec::new();
+        for chunk in src.chunks(661) {
+            sr.push_into(chunk, &mut scratch).unwrap();
+            out.extend_from_slice(&scratch);
+            assert_eq!(sr.in_buf[0].as_ptr(), in_ptr, "in_buf reallocated");
+            assert_eq!(sr.out_buf[0].as_ptr(), out_ptr, "out_buf reallocated");
+        }
+        out.extend(sr.finish().unwrap());
+        assert!((out.len() as i64 - 16_000).abs() <= 2, "{}", out.len());
+        let batch = resample(src, 44_100).unwrap();
+        let n = out.len().min(batch.len()).min(15_600);
+        let parity_err = out[400..n].iter().zip(&batch[400..n]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(parity_err < 1e-4, "batch parity max error {parity_err}");
+        let want = tone(16_000.0, 16_000);
+        let err = out[400..15_600].iter().zip(&want[400..15_600]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(err < 0.05, "tone max error {err}");
+    }
+
+    #[test]
+    fn audio_reader_drain_consumes_live_state_and_exposes_rms_bits() {
+        let state = Arc::new(Mutex::new(LiveState {
+            audio_16k: vec![0.1, 0.2, 0.3],
+            quiet: QuietTracker::new(SR),
+        }));
+        let rms_bits = Arc::new(AtomicU32::new(0.42f32.to_bits()));
+        let reader = AudioReader { state: state.clone(), rms_bits: rms_bits.clone() };
+
+        assert!((reader.rms() - 0.42).abs() < 1e-6);
+        assert_eq!(f32::from_bits(reader.rms_bits().load(Ordering::Relaxed)), reader.rms());
+
+        assert_eq!(reader.drain_16k(), vec![0.1, 0.2, 0.3]);
+        assert!(state.lock().unwrap().audio_16k.is_empty());
+        assert!(reader.drain_16k().is_empty());
+
+        state.lock().unwrap().audio_16k.extend_from_slice(&[0.4, 0.5]);
+        assert_eq!(reader.drain_16k(), vec![0.4, 0.5]);
+        assert!(state.lock().unwrap().audio_16k.is_empty());
+    }
+
+    #[test]
+    fn quiet_tracker_long_stream_is_fast() {
+        let start = Instant::now();
+        let mut qt = QuietTracker::new(SR);
+        let frame = vec![0.2f32; 320];
+        for _ in 0..30_000 {
+            qt.push(&frame);
+        }
+        assert!(!qt.is_quiet());
+        let quiet = vec![0.001f32; 320 * 6];
+        qt.push(&quiet);
+        assert!(qt.is_quiet());
+        assert!(start.elapsed() < Duration::from_secs(2), "QuietTracker took {:?}", start.elapsed());
     }
 }

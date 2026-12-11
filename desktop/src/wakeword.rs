@@ -24,6 +24,10 @@ pub const EMB_WINDOW: usize = 16;
 pub const EMB_DIM: usize = 96;
 const WINDOW_LEN: usize = EMB_WINDOW * EMB_DIM;
 const INT16_SCALE: f32 = 32767.0;
+/// `-55 dBFS` (`10^(-55/20) ≈ 0.00178`) silence gate threshold.
+const SILENCE_RMS_THRESHOLD: f32 = 0.00178;
+/// Consecutive silent 80 ms steps before bypassing ONNX inference (full 16-embedding window).
+const SILENCE_BYPASS_STEPS: usize = EMB_WINDOW;
 
 /// Minimum enrolled voice samples for personal wake-word calibration.
 pub const MIN_ENROLL_TAKES: usize = 3;
@@ -261,11 +265,13 @@ pub struct WakeWordDetector {
     cls_session: Option<Session>,
     profile: Option<WakeWordProfile>,
     pending_audio: Vec<f32>,
-    left_context: Vec<f32>,
+    left_context: [f32; LEFT_CONTEXT_SAMPLES],
     mel_buf: VecDeque<[f32; MEL_BINS]>,
     mel_in: Vec<f32>,
     emb_in: Vec<f32>,
     cls_in: Vec<f32>,
+    silent_steps: usize,
+    onnx_steps: usize,
     gate: TriggerGate,
 }
 
@@ -291,6 +297,30 @@ fn tiny_ort_session(path: &Path, label: &str) -> Result<Session> {
 }
 
 impl WakeWordDetector {
+    fn new_with_sessions(
+        mel_session: Session,
+        emb_session: Session,
+        cls_session: Option<Session>,
+        profile: Option<WakeWordProfile>,
+        cfg: WakeWordConfig,
+    ) -> Self {
+        Self {
+            mel_session,
+            emb_session,
+            cls_session,
+            profile,
+            pending_audio: Vec::with_capacity(STEP_SAMPLES * 2),
+            left_context: [0.0; LEFT_CONTEXT_SAMPLES],
+            mel_buf: VecDeque::with_capacity(MEL_FRAMES),
+            mel_in: Vec::with_capacity(LEFT_CONTEXT_SAMPLES + STEP_SAMPLES),
+            emb_in: Vec::with_capacity(MEL_FRAMES * MEL_BINS),
+            cls_in: Vec::with_capacity(WINDOW_LEN),
+            silent_steps: 0,
+            onnx_steps: 0,
+            gate: TriggerGate::new(cfg),
+        }
+    }
+
     /// Loads the feature extractors plus optional ONNX classifier head and/or personal voice profile.
     pub fn load(
         mel_path: &Path,
@@ -309,38 +339,14 @@ impl WakeWordDetector {
             .map(|p| tiny_ort_session(p, "wakeword model"))
             .transpose()?;
 
-        Ok(Self {
-            mel_session,
-            emb_session,
-            cls_session,
-            profile,
-            pending_audio: Vec::with_capacity(STEP_SAMPLES * 2),
-            left_context: Vec::with_capacity(LEFT_CONTEXT_SAMPLES),
-            mel_buf: VecDeque::with_capacity(MEL_FRAMES),
-            mel_in: Vec::with_capacity(LEFT_CONTEXT_SAMPLES + STEP_SAMPLES),
-            emb_in: Vec::with_capacity(MEL_FRAMES * MEL_BINS),
-            cls_in: Vec::with_capacity(WINDOW_LEN),
-            gate: TriggerGate::new(cfg),
-        })
+        Ok(Self::new_with_sessions(mel_session, emb_session, cls_session, profile, cfg))
     }
 
     /// Loads only `melspectrogram.onnx` and `embedding_model.onnx` for 5-sample voice calibration.
     pub fn load_extractor(mel_path: &Path, emb_path: &Path) -> Result<Self> {
         let mel_session = tiny_ort_session(mel_path, "melspectrogram model")?;
         let emb_session = tiny_ort_session(emb_path, "embedding model")?;
-        Ok(Self {
-            mel_session,
-            emb_session,
-            cls_session: None,
-            profile: None,
-            pending_audio: Vec::with_capacity(STEP_SAMPLES * 2),
-            left_context: Vec::with_capacity(LEFT_CONTEXT_SAMPLES),
-            mel_buf: VecDeque::with_capacity(MEL_FRAMES),
-            mel_in: Vec::with_capacity(LEFT_CONTEXT_SAMPLES + STEP_SAMPLES),
-            emb_in: Vec::with_capacity(MEL_FRAMES * MEL_BINS),
-            cls_in: Vec::with_capacity(WINDOW_LEN),
-            gate: TriggerGate::new(WakeWordConfig::default()),
-        })
+        Ok(Self::new_with_sessions(mel_session, emb_session, None, None, WakeWordConfig::default()))
     }
 
     /// Extracts the trailing `[16 * 96]` embedding window for a single recorded wake-phrase take.
@@ -411,22 +417,26 @@ impl WakeWordDetector {
     /// Clears pending audio, mel/embedding buffers, and trigger cooldown.
     pub fn reset(&mut self) {
         self.pending_audio.clear();
-        self.left_context.clear();
+        self.left_context.fill(0.0);
         self.mel_buf.clear();
+        self.silent_steps = 0;
         self.gate.reset();
     }
 
     fn step_frame(&mut self, chunk: &[f32; STEP_SAMPLES]) -> Result<Option<f32>> {
-        self.mel_in.clear();
-        self.mel_in.extend_from_slice(&self.left_context);
-        self.mel_in.extend(chunk.iter().map(|&s| s * INT16_SCALE));
-
-        self.left_context.clear();
-        self.left_context.extend(
-            chunk[STEP_SAMPLES - LEFT_CONTEXT_SAMPLES..]
-                .iter()
-                .map(|&s| s * INT16_SCALE),
+        let bypass = prepare_step(
+            chunk,
+            &mut self.left_context,
+            &mut self.mel_in,
+            &mut self.silent_steps,
+            self.mel_buf.len() == MEL_FRAMES,
+            self.gate.is_ready(),
+            self.gate.cooldown() == 0,
         );
+        if bypass {
+            return Ok(None);
+        }
+        self.onnx_steps += 1;
 
         let n_samples = self.mel_in.len();
         let mel_tensor = TensorRef::from_array_view(([1usize, n_samples], self.mel_in.as_slice()))?;
@@ -518,6 +528,42 @@ impl WakeWordDetector {
 
         Ok(None)
     }
+}
+
+fn chunk_rms(chunk: &[f32; STEP_SAMPLES]) -> f32 {
+    let sum_sq: f32 = chunk.iter().map(|&x| x * x).sum();
+    (sum_sq / STEP_SAMPLES as f32).sqrt()
+}
+
+fn prepare_step(
+    chunk: &[f32; STEP_SAMPLES],
+    left_context: &mut [f32; LEFT_CONTEXT_SAMPLES],
+    mel_in: &mut Vec<f32>,
+    silent_steps: &mut usize,
+    mel_ready: bool,
+    gate_ready: bool,
+    cooldown_clear: bool,
+) -> bool {
+    if chunk_rms(chunk) < SILENCE_RMS_THRESHOLD {
+        *silent_steps = silent_steps.saturating_add(1);
+    } else {
+        *silent_steps = 0;
+    }
+
+    let bypass = *silent_steps > SILENCE_BYPASS_STEPS && mel_ready && gate_ready && cooldown_clear;
+    if !bypass {
+        mel_in.clear();
+        mel_in.extend_from_slice(left_context);
+        mel_in.extend(chunk.iter().map(|&s| s * INT16_SCALE));
+    }
+
+    for (dst, &s) in left_context
+        .iter_mut()
+        .zip(chunk[STEP_SAMPLES - LEFT_CONTEXT_SAMPLES..].iter())
+    {
+        *dst = s * INT16_SCALE;
+    }
+    bypass
 }
 
 #[cfg(test)]
@@ -642,35 +688,106 @@ mod tests {
         assert!(loaded.score(&neg) < loaded.threshold);
     }
 
+    fn wakeword_models_dir() -> Option<std::path::PathBuf> {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/pipeline");
+        if repo.join("melspectrogram.onnx").exists()
+            && repo.join("embedding_model.onnx").exists()
+            && repo.join("hey_cadence.onnx").exists()
+        {
+            return Some(repo);
+        }
+        #[cfg(target_os = "macos")]
+        if let Ok(home) = std::env::var("HOME") {
+            let app = std::path::PathBuf::from(home).join("Library/Application Support/dev.cadence.desktop/models/pipeline");
+            if app.join("melspectrogram.onnx").exists()
+                && app.join("embedding_model.onnx").exists()
+                && app.join("hey_cadence.onnx").exists()
+            {
+                return Some(app);
+            }
+        }
+        None
+    }
+
     #[test]
     fn real_onnx_silence_does_not_trigger() {
-        let pipeline_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/pipeline");
+        let Some(pipeline_dir) = wakeword_models_dir() else {
+            return;
+        };
         let mel_path = pipeline_dir.join("melspectrogram.onnx");
         let emb_path = pipeline_dir.join("embedding_model.onnx");
         let model_path = pipeline_dir.join("hey_cadence.onnx");
-        if !mel_path.exists() || !emb_path.exists() || !model_path.exists() {
-            eprintln!(
-                "skipping real_onnx_silence_does_not_trigger: missing model(s) in {}",
-                pipeline_dir.display()
-            );
-            return;
-        }
 
         let mut detector =
             WakeWordDetector::load(&mel_path, &emb_path, Some(&model_path), None, WakeWordConfig::default())
                 .expect("failed to load wakeword pipeline");
 
-        // 3 seconds of 16 kHz silence pushed in uneven chunks (>25 steps) exercises all 3 ONNX stages.
+        // Step 0 uses constant [1, 1760] mel input shape (480 zero left_context + 1280 chunk).
+        let step0 = vec![0.0f32; STEP_SAMPLES];
+        assert_eq!(detector.push(&step0).expect("step 0"), None);
+        assert_eq!(detector.mel_in.len(), LEFT_CONTEXT_SAMPLES + STEP_SAMPLES);
+        assert_eq!(detector.onnx_steps, 1);
+
+        // 3 seconds of 16 kHz silence pushed in uneven chunks fills the 16-frame window then engages bypass.
         let silence = vec![0.0f32; 16_000 * 3];
         for chunk in silence.chunks(500) {
             let triggered = detector.push(chunk).expect("wakeword inference failed");
             assert_eq!(triggered, None, "silence triggered wakeword: {triggered:?}");
         }
         assert!(detector.gate.is_ready(), "pipeline did not fill 16-frame embedding window");
+        assert!(
+            detector.onnx_steps < 30,
+            "silence bypass did not skip ONNX steps: onnx_steps={}",
+            detector.onnx_steps
+        );
+
+        // Non-silent onset (>= -55 dBFS) immediately exits silence bypass and increments onnx_steps.
+        let before_onset = detector.onnx_steps;
+        let onset: Vec<f32> = (0..STEP_SAMPLES)
+            .map(|i| 0.05 * (2.0 * std::f32::consts::PI * 220.0 * i as f32 / 16_000.0).sin())
+            .collect();
+        let _ = detector.push(&onset).expect("speech onset");
+        assert_eq!(detector.onnx_steps, before_onset + 1);
+        assert_eq!(detector.silent_steps, 0);
 
         detector.reset();
         assert!(!detector.gate.is_ready());
         assert!(detector.pending_audio.is_empty());
         assert!(detector.mel_buf.is_empty());
+        assert_eq!(detector.left_context, [0.0; LEFT_CONTEXT_SAMPLES]);
+        assert_eq!(detector.silent_steps, 0);
+    }
+
+    #[test]
+    fn prepare_step_maintains_fixed_1760_input_and_silence_bypass() {
+        let mut left_context = [0.0f32; LEFT_CONTEXT_SAMPLES];
+        let mut mel_in = Vec::with_capacity(LEFT_CONTEXT_SAMPLES + STEP_SAMPLES);
+        let mut silent_steps = 0usize;
+
+        // Step 0 starts with 480 zero left-context + 1280 chunk = 1760 samples.
+        let mut step0 = [0.0005f32; STEP_SAMPLES]; // < -55 dBFS (0.00178)
+        step0[STEP_SAMPLES - 1] = 0.0009;
+        assert!(!prepare_step(&step0, &mut left_context, &mut mel_in, &mut silent_steps, true, true, true));
+        assert_eq!(mel_in.len(), LEFT_CONTEXT_SAMPLES + STEP_SAMPLES);
+        assert!(mel_in[..LEFT_CONTEXT_SAMPLES].iter().all(|&x| x == 0.0));
+        assert_eq!(silent_steps, 1);
+
+        // Sustained silence past SILENCE_BYPASS_STEPS engages bypass while keeping left_context fresh.
+        let quiet_tail = [0.0004f32; STEP_SAMPLES];
+        for _ in 0..SILENCE_BYPASS_STEPS {
+            let _ = prepare_step(&quiet_tail, &mut left_context, &mut mel_in, &mut silent_steps, true, true, true);
+        }
+        assert!(silent_steps > SILENCE_BYPASS_STEPS);
+        let mut pre_onset = [0.0006f32; STEP_SAMPLES];
+        pre_onset[STEP_SAMPLES - 1] = 0.0012;
+        assert!(prepare_step(&pre_onset, &mut left_context, &mut mel_in, &mut silent_steps, true, true, true));
+
+        // Speech onset (>= 0.00178) immediately disables bypass and uses the clean pre-onset left_context.
+        let speech = [0.05f32; STEP_SAMPLES];
+        assert!(!prepare_step(&speech, &mut left_context, &mut mel_in, &mut silent_steps, true, true, true));
+        assert_eq!(silent_steps, 0);
+        assert_eq!(mel_in.len(), LEFT_CONTEXT_SAMPLES + STEP_SAMPLES);
+        assert!((mel_in[LEFT_CONTEXT_SAMPLES - 1] - 0.0012 * INT16_SCALE).abs() < 1e-3);
+        assert!((mel_in[LEFT_CONTEXT_SAMPLES] - 0.05 * INT16_SCALE).abs() < 1e-3);
     }
 }
