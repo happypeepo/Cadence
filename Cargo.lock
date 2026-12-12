@@ -647,6 +647,7 @@ dependencies = [
  "toml 0.8.23",
  "tray-icon",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -8,6 +8,85 @@ use serde::{Deserialize, Serialize};
 pub const HOLD_MIN: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModifierKey {
+    RightOption,
+    LeftOption,
+    Fn,
+    CapsLock,
+    RightCmd,
+    RightCtrl,
+}
+
+impl ModifierKey {
+    pub const ALL: [Self; 6] = [
+        Self::RightOption,
+        Self::LeftOption,
+        Self::Fn,
+        Self::CapsLock,
+        Self::RightCmd,
+        Self::RightCtrl,
+    ];
+
+    pub fn canonical(self) -> &'static str {
+        match self {
+            Self::RightOption => "RightOption",
+            Self::LeftOption => "LeftOption",
+            Self::Fn => "Fn",
+            Self::CapsLock => "CapsLock",
+            Self::RightCmd => "RightCmd",
+            Self::RightCtrl => "RightCtrl",
+        }
+    }
+
+    pub fn from_canonical(s: &str) -> Option<Self> {
+        match s.trim() {
+            "RightOption" => Some(Self::RightOption),
+            "LeftOption" => Some(Self::LeftOption),
+            "Fn" => Some(Self::Fn),
+            "CapsLock" => Some(Self::CapsLock),
+            "RightCmd" => Some(Self::RightCmd),
+            "RightCtrl" => Some(Self::RightCtrl),
+            _ => None,
+        }
+    }
+
+    pub fn display(self) -> &'static str {
+        if cfg!(target_os = "macos") {
+            match self {
+                Self::RightOption => "right ⌥",
+                Self::LeftOption => "left ⌥",
+                Self::Fn => "fn",
+                Self::CapsLock => "caps lock",
+                Self::RightCmd => "right ⌘",
+                Self::RightCtrl => "right ⌃",
+            }
+        } else {
+            match self {
+                Self::RightOption => "right alt",
+                Self::LeftOption => "left alt",
+                Self::Fn => "fn",
+                Self::CapsLock => "caps lock",
+                Self::RightCmd => "right cmd",
+                Self::RightCtrl => "right ctrl",
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HotkeySpec {
+    Combo(String),
+    ModifierOnly(ModifierKey),
+}
+
+pub fn parse_spec(s: &str) -> HotkeySpec {
+    match ModifierKey::from_canonical(s) {
+        Some(m) => HotkeySpec::ModifierOnly(m),
+        None => HotkeySpec::Combo(s.to_string()),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     Hold,
@@ -57,8 +136,11 @@ pub fn accelerator(s: &cpui::Shortcut) -> Result<String, &'static str> {
     Ok(mods.into_iter().chain([key.as_str()]).collect::<Vec<_>>().join("+"))
 }
 
-/// "Alt+Space" -> "⌥ space" on macOS, "alt+space" elsewhere.
+/// "Alt+Space" -> "⌥ space" on macOS, "alt+space" elsewhere; bare modifiers use `ModifierKey::display`.
 pub fn display(accelerator: &str) -> String {
+    if let HotkeySpec::ModifierOnly(m) = parse_spec(accelerator) {
+        return m.display().to_string();
+    }
     accelerator.split('+').map(|k| {
         let k = k.to_ascii_lowercase();
         if !cfg!(target_os = "macos") {
@@ -123,5 +205,28 @@ mod tests {
         assert_eq!(on_key(Mode::Toggle, false, true, Duration::ZERO), Some(Start));
         assert_eq!(on_key(Mode::Toggle, true, false, LONG), None);
         assert_eq!(on_key(Mode::Toggle, true, true, Duration::ZERO), Some(Stop));
+    }
+
+    #[test]
+    fn modifier_specs_parse_and_display() {
+        for key in ModifierKey::ALL {
+            assert_eq!(parse_spec(key.canonical()), HotkeySpec::ModifierOnly(key));
+        }
+        assert_eq!(parse_spec("Alt+Space"), HotkeySpec::Combo("Alt+Space".into()));
+        assert_eq!(parse_spec("Fn"), HotkeySpec::ModifierOnly(ModifierKey::Fn));
+        assert_eq!(display("Fn"), "fn");
+        assert_eq!(display("CapsLock"), "caps lock");
+        if cfg!(target_os = "macos") {
+            assert_eq!(display("RightOption"), "right ⌥");
+            assert_eq!(display("LeftOption"), "left ⌥");
+            assert_eq!(display("RightCmd"), "right ⌘");
+            assert_eq!(display("RightCtrl"), "right ⌃");
+            assert_eq!(display("Alt+Space"), "⌥ space");
+        } else {
+            assert_eq!(display("RightOption"), "right alt");
+            assert_eq!(display("LeftOption"), "left alt");
+            assert_eq!(display("RightCtrl"), "right ctrl");
+            assert_eq!(display("Alt+Space"), "alt space");
+        }
     }
 }

@@ -6,6 +6,8 @@
 //! from the standalone `tray-icon` and `global-hotkey` crates. Everything that touches them, AppKit or cpui
 //! runs on the main thread in `App::update` / `App::ui`; worker threads only send a `Msg` and wake the app.
 
+pub mod audio_out;
+pub mod autostart;
 pub mod capture;
 pub mod commands;
 pub mod dictionary;
@@ -13,6 +15,8 @@ pub mod engine;
 pub mod history;
 pub mod insert;
 pub mod hotkey;
+pub mod media;
+pub mod modkey;
 pub mod segment;
 pub mod vad;
 pub mod wakeword;
