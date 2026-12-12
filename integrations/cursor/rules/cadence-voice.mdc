@@ -1,0 +1,25 @@
+---
+description: Integrate Cadence local voice dictation, workspace vocabulary sync, and spoken history via MCP
+globs:
+alwaysApply: false
+---
+
+# Cadence Voice Assistant Rules
+
+When the user asks to use voice input, pull a recent dictation, search spoken notes, or improve transcription accuracy for this codebase, use the `cadence` MCP server (`cadence-desktop --mcp`).
+
+## Key Tools
+
+- `cadence_dictate`: Trigger live voice capture and return the transcript (`no_paste: true` keeps the text in Cursor chat rather than pasting into the active editor buffer).
+- `cadence_get_last`: Retrieve the most recent utterance dictated via hotkey or `"hey cadence"`.
+- `cadence_sync_workspace_vocab`: Scan the current workspace root locally (`git ls-files` / bounded walk) and push filename/identifier spoken aliases to Cadence's workspace overlay.
+- `cadence_search_history`: Search local dictation history (`history.jsonl`) by keyword.
+- `cadence_add_dictionary_term`: Save a permanent custom term replacement (`from` phrases -> `to` text).
+- `cadence_list_snippets` / `cadence_add_snippet`: Inspect or create voice-triggered text snippets.
+- `cadence_status`: Verify the running Cadence app state before starting dictation.
+
+## Guidelines
+
+- Always keep `no_paste: true` when capturing prompts directly for the agent unless the user explicitly asks to paste into the focused app.
+- Run `cadence_sync_workspace_vocab` when opening a new codebase or whenever filenames/crate names are misrecognized.
+- If a tool reports that Cadence is not running, ask the user to launch the Cadence desktop app (`cadence-desktop`).
