@@ -10,9 +10,15 @@ pub mod capture;
 pub mod commands;
 pub mod engine;
 pub mod insert;
+pub mod ipc;
+pub mod mcp;
+pub mod plugin_install;
+#[cfg(unix)]
+pub mod signals;
 pub mod hotkey;
 pub mod segment;
 pub mod vad;
+pub mod vocab;
 pub mod wakeword;
 mod settings;
 mod view;
