@@ -8,7 +8,9 @@
 
 pub mod capture;
 pub mod commands;
+pub mod dictionary;
 pub mod engine;
+pub mod history;
 pub mod insert;
 pub mod hotkey;
 pub mod segment;
