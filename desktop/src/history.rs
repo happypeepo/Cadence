@@ -222,6 +222,29 @@ impl HistoryStore {
         Ok(true)
     }
 
+    pub fn next_entry_id(&mut self, created_at_ms: u64) -> String {
+        let id = format!("{created_at_ms}-{}", self.next_seq);
+        self.next_seq += 1;
+        id
+    }
+
+    pub fn clip_path_for_id(&self, id: &str) -> (String, PathBuf) {
+        let safe_id = sanitize_id(id);
+        let rel = format!("clips/{safe_id}.wav");
+        let abs = self.dir.join(&rel);
+        (rel, abs)
+    }
+
+    pub fn set_clip_file(&mut self, id: &str, clip_file: String) -> Result<bool> {
+        let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) else {
+            self.remove_clip_file(&clip_file);
+            return Ok(false);
+        };
+        entry.clip_file = Some(clip_file);
+        self.rewrite_jsonl()?;
+        Ok(true)
+    }
+
     pub fn delete(&mut self, id: &str) -> Result<bool> {
         let Some(pos) = self.entries.iter().position(|e| e.id == id) else {
             return Ok(false);

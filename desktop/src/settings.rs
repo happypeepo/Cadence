@@ -5,7 +5,9 @@ use std::path::Path;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::history::AudioRetention;
 use crate::hotkey::Mode;
+use crate::media::MediaAction;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -15,11 +17,22 @@ pub struct Settings {
     pub language: Option<String>,
     /// Input device name; None: the system default.
     pub microphone: Option<String>,
-    /// Tauri accelerator syntax, e.g. "Alt+Space".
+    /// Hotkey accelerator ("Alt+Space") or canonical bare modifier ("RightOption", "Fn", "CapsLock").
     pub hotkey: String,
     pub mode: Mode,
     pub commands: bool,
     pub wake_word: bool,
+    pub dictionary: bool,
+    pub sound_cues: bool,
+    pub sound_volume: f32,
+    pub launch_at_login: bool,
+    pub history_enabled: bool,
+    pub history_max_entries: usize,
+    pub audio_retention: AudioRetention,
+    pub media_action: MediaAction,
+    pub duck_volume: f32,
+    pub ipc_enabled: bool,
+    pub allow_agent_mic_trigger: bool,
 }
 
 impl Default for Settings {
@@ -32,7 +45,26 @@ impl Default for Settings {
         } else {
             "nano-q4-gguf"
         };
-        Self { engine: engine.into(), language: None, microphone: None, hotkey: "Alt+Space".into(), mode: Mode::Hold, commands: true, wake_word: false }
+        Self {
+            engine: engine.into(),
+            language: None,
+            microphone: None,
+            hotkey: "Alt+Space".into(),
+            mode: Mode::Hold,
+            commands: true,
+            wake_word: false,
+            dictionary: true,
+            sound_cues: true,
+            sound_volume: 0.35,
+            launch_at_login: false,
+            history_enabled: true,
+            history_max_entries: 200,
+            audio_retention: AudioRetention::OneWeek,
+            media_action: MediaAction::Keep,
+            duck_volume: 0.20,
+            ipc_enabled: true,
+            allow_agent_mic_trigger: true,
+        }
     }
 }
 
@@ -68,7 +100,26 @@ mod tests {
         std::fs::write(&path, b"{not json").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
         std::fs::write(&path, br#"{"language":"fr"}"#).unwrap(); // older file with fewer fields
-        assert_eq!(Settings::load(&path).language.as_deref(), Some("fr"));
+        let partial = Settings::load(&path);
+        assert_eq!(partial.language.as_deref(), Some("fr"));
+        assert!(partial.dictionary);
+        assert!(partial.sound_cues);
+        assert!((partial.sound_volume - 0.35).abs() < 1e-6);
+        assert!(!partial.launch_at_login);
+        assert!(partial.history_enabled);
+        assert_eq!(partial.history_max_entries, 200);
+        assert_eq!(partial.audio_retention, AudioRetention::OneWeek);
+        assert_eq!(partial.media_action, MediaAction::Keep);
+        assert!((partial.duck_volume - 0.20).abs() < 1e-6);
+        assert!(partial.ipc_enabled);
+        assert!(partial.allow_agent_mic_trigger);
+
+        let v01 = br#"{"engine":"nano-q4","language":"en","microphone":null,"hotkey":"Alt+Space","mode":"hold","commands":true,"wake_word":false}"#;
+        std::fs::write(&path, v01).unwrap();
+        let migrated = Settings::load(&path);
+        assert_eq!(migrated.language.as_deref(), Some("en"));
+        assert_eq!(migrated.audio_retention, AudioRetention::OneWeek);
+        assert_eq!(migrated.media_action, MediaAction::Keep);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
