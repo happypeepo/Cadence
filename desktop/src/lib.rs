@@ -15,8 +15,6 @@ pub mod engine;
 pub mod history;
 pub mod insert;
 pub mod ipc;
-pub mod mcp;
-pub mod plugin_install;
 #[cfg(unix)]
 pub mod signals;
 pub mod hotkey;
@@ -24,7 +22,6 @@ pub mod media;
 pub mod modkey;
 pub mod segment;
 pub mod vad;
-pub mod vocab;
 pub mod wakeword;
 mod settings;
 mod view;

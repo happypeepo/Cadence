@@ -6,7 +6,7 @@ alwaysApply: false
 
 # Cadence Voice Assistant Rules
 
-When the user asks to use voice input, pull a recent dictation, search spoken notes, or improve transcription accuracy for this codebase, use the `cadence` MCP server (`cadence-desktop --mcp`).
+When the user asks to use voice input, pull a recent dictation, search spoken notes, or improve transcription accuracy for this codebase, use the optional `cadence` MCP server (`cadence-mcp`).
 
 ## Key Tools
 

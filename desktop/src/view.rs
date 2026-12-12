@@ -303,7 +303,7 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
             let sock_label = if app.ipc_active { "socket active" } else { "socket off" };
             ui.row().gap(4).items_center().children(|ui| {
                 ui.text("  integrations").muted().w(KEY_WIDTH);
-                ui.text(format_args!("{sock_label} · cadence-desktop --mcp")).muted().text_sm().truncate();
+                ui.text(format_args!("{sock_label} · local IPC (optional cadence-mcp)")).muted().text_sm().truncate();
             });
 
             if let Some(e) = &app.save_error {

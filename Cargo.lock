@@ -661,6 +661,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadence-mcp"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "cadence-nano"
 version = "0.1.0"
 dependencies = [

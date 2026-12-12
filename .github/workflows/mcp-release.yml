@@ -1,0 +1,75 @@
+# Optional standalone release workflow for cadence-mcp (coding-agent MCP server & plugin installer).
+# Triggered on mcp-v* tags so it stays separate from the main Cadence desktop installers (v*).
+name: mcp-release
+
+on:
+  push:
+    tags: ["mcp-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            arch: aarch64-macos
+            ext: ""
+          - os: windows-latest
+            arch: x64-windows
+            ext: ".exe"
+          - os: ubuntu-24.04
+            arch: x86_64-linux
+            ext: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build cadence-mcp
+        run: cargo build --release -p cadence-mcp
+
+      - name: Package optional archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/cadence-mcp/Cargo.toml | head -1)
+          name="cadence-mcp_${version}_${{ matrix.arch }}"
+          mkdir -p "dist/$name"
+          cp "target/release/cadence-mcp${{ matrix.ext }}" "dist/$name/"
+          cp -R integrations "dist/$name/integrations"
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            codesign --force --sign - --timestamp=none "dist/$name/cadence-mcp"
+          fi
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            (cd dist && 7z a -tzip "$name.zip" "$name")
+          else
+            tar -czf "dist/$name.tar.gz" -C dist "$name"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cadence-mcp-${{ matrix.arch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: dist/*

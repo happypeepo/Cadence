@@ -77,7 +77,7 @@ pub(crate) fn install_plugin_in(
             &home.join(".claude.json"),
             "mcpServers",
             "cadence",
-            json!({ "command": exe_str, "args": ["--mcp"] }),
+            json!({ "command": exe_str, "args": [] }),
             dry_run,
         ),
         Target::Antigravity => merge_json_file(
@@ -85,7 +85,7 @@ pub(crate) fn install_plugin_in(
             &home.join(".gemini/antigravity/mcp_config.json"),
             "mcpServers",
             "cadence",
-            json!({ "command": exe_str, "args": ["--mcp"] }),
+            json!({ "command": exe_str, "args": [] }),
             dry_run,
         ),
         Target::Cursor => merge_json_file(
@@ -93,7 +93,7 @@ pub(crate) fn install_plugin_in(
             &home.join(".cursor/mcp.json"),
             "mcpServers",
             "cadence",
-            json!({ "command": exe_str, "args": ["--mcp"] }),
+            json!({ "command": exe_str, "args": [] }),
             dry_run,
         ),
         Target::Windsurf => merge_json_file(
@@ -101,7 +101,7 @@ pub(crate) fn install_plugin_in(
             &home.join(".codeium/windsurf/mcp_config.json"),
             "mcpServers",
             "cadence",
-            json!({ "command": exe_str, "args": ["--mcp"] }),
+            json!({ "command": exe_str, "args": [] }),
             dry_run,
         ),
         Target::Zed => {
@@ -115,7 +115,7 @@ pub(crate) fn install_plugin_in(
                 &app_data.join(rel),
                 "context_servers",
                 "cadence",
-                json!({ "source": "custom", "command": exe_str, "args": ["--mcp"] }),
+                json!({ "source": "custom", "command": exe_str, "args": [] }),
                 dry_run,
             )
         }
@@ -124,7 +124,7 @@ pub(crate) fn install_plugin_in(
             &app_data.join("Code/User/mcp.json"),
             "servers",
             "cadence",
-            json!({ "type": "stdio", "command": exe_str, "args": ["--mcp"] }),
+            json!({ "type": "stdio", "command": exe_str, "args": [] }),
             dry_run,
         ),
         Target::Codex => merge_codex_toml(&home.join(".codex/config.toml"), exe_str, dry_run),
@@ -134,7 +134,8 @@ pub(crate) fn install_plugin_in(
             } else {
                 app_data.join("raycast/scripts")
             };
-            install_raycast_scripts(&dir, exe_str, dry_run)
+            let desktop_exe = desktop_exe_for_scripts(exe_path);
+            install_raycast_scripts(&dir, &desktop_exe, dry_run)
         }
     }
 }
@@ -225,10 +226,7 @@ fn merge_codex_toml(path: &Path, exe_str: &str, dry_run: bool) -> Result<String>
 
     let mut cadence_tbl = toml::Table::new();
     cadence_tbl.insert("command".into(), toml::Value::String(exe_str.to_string()));
-    cadence_tbl.insert(
-        "args".into(),
-        toml::Value::Array(vec![toml::Value::String("--mcp".into())]),
-    );
+    cadence_tbl.insert("args".into(), toml::Value::Array(Vec::new()));
     let desired = toml::Value::Table(cadence_tbl);
 
     let servers_val = root
@@ -249,6 +247,25 @@ fn merge_codex_toml(path: &Path, exe_str: &str, dry_run: bool) -> Result<String>
     }
 
     write_with_backup("codex", path, out.as_bytes(), dry_run)
+}
+
+fn desktop_exe_for_scripts(mcp_exe: &Path) -> String {
+    let bin_name = if cfg!(windows) {
+        "cadence-desktop.exe"
+    } else {
+        "cadence-desktop"
+    };
+    let sibling = mcp_exe.with_file_name(bin_name);
+    if sibling.exists() {
+        return sibling.to_string_lossy().into_owned();
+    }
+    if cfg!(target_os = "macos") {
+        let app_bin = Path::new("/Applications/Cadence.app/Contents/MacOS/cadence-desktop");
+        if app_bin.exists() {
+            return app_bin.to_string_lossy().into_owned();
+        }
+    }
+    "cadence-desktop".to_string()
 }
 
 fn install_raycast_scripts(dir: &Path, exe_str: &str, dry_run: bool) -> Result<String> {
@@ -385,7 +402,7 @@ mod tests {
     #[test]
     fn json_merge_is_idempotent_preserves_servers_and_creates_backup() {
         let (root, home, app_data) = temp_dirs("json");
-        let exe = Path::new("/Applications/Cadence.app/Contents/MacOS/cadence-desktop");
+        let exe = Path::new("/usr/local/bin/cadence-mcp");
         let claude_path = home.join(".claude.json");
 
         std::fs::write(
@@ -418,7 +435,7 @@ mod tests {
             parsed["mcpServers"]["cadence"]["command"],
             exe.to_string_lossy().as_ref()
         );
-        assert_eq!(parsed["mcpServers"]["cadence"]["args"], json!(["--mcp"]));
+        assert_eq!(parsed["mcpServers"]["cadence"]["args"], json!([]));
 
         // Second run is idempotent and does not touch .bak.
         std::fs::write(backup_path(&claude_path), b"sentinel-bak").unwrap();
@@ -435,7 +452,7 @@ mod tests {
     #[test]
     fn codex_toml_merge_is_idempotent_and_preserves_existing_servers() {
         let (root, home, app_data) = temp_dirs("codex");
-        let exe = Path::new("/usr/local/bin/cadence-desktop");
+        let exe = Path::new("/usr/local/bin/cadence-mcp");
         let codex_path = home.join(".codex/config.toml");
         std::fs::create_dir_all(codex_path.parent().unwrap()).unwrap();
         std::fs::write(
@@ -457,8 +474,9 @@ mod tests {
         );
         assert_eq!(
             tbl["mcp_servers"]["cadence"]["command"].as_str(),
-            Some("/usr/local/bin/cadence-desktop")
+            Some("/usr/local/bin/cadence-mcp")
         );
+        assert_eq!(tbl["mcp_servers"]["cadence"]["args"].as_array().map(Vec::len), Some(0));
 
         let res2 = install_plugin_in("codex", exe, &home, &app_data, false).unwrap();
         assert!(res2.contains("already configured"));
@@ -469,7 +487,7 @@ mod tests {
     #[test]
     fn installs_all_supported_targets_and_rejects_unknown() {
         let (root, home, app_data) = temp_dirs("all");
-        let exe = Path::new("/tmp/My App/cadence-desktop");
+        let exe = Path::new("/tmp/My App/cadence-mcp");
 
         for target in [
             "claude",
@@ -514,7 +532,8 @@ mod tests {
             let mode = std::fs::metadata(&script).unwrap().permissions().mode() & 0o111;
             assert_ne!(mode, 0);
             let body = std::fs::read_to_string(&script).unwrap();
-            assert!(body.contains("'/tmp/My App/cadence-desktop' --toggle"));
+            assert!(body.contains("--toggle"));
+            assert!(!body.contains("cadence-mcp"));
         }
 
         assert!(install_plugin_in("nonexistent", exe, &home, &app_data, true).is_err());

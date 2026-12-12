@@ -1,12 +1,11 @@
 // No console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use cadence_desktop_lib::config_dir;
 use cadence_desktop_lib::ipc::{self, IpcClient, IpcMethod};
-use cadence_desktop_lib::{config_dir, mcp, plugin_install};
 
 const EXIT_OK: u8 = 0;
 const EXIT_ERR: u8 = 1;
@@ -18,11 +17,6 @@ enum CliCmd {
     RunGui,
     Help,
     Version,
-    Mcp,
-    InstallPlugin {
-        target: String,
-        dry_run: bool,
-    },
     Control(IpcMethod),
     Status {
         json: bool,
@@ -62,12 +56,6 @@ fn parse_args(args: &[String]) -> Result<CliCmd, String> {
                 return Err("unexpected extra arguments after --version".into());
             }
             Ok(CliCmd::Version)
-        }
-        "--mcp" => {
-            if filtered.len() > 1 {
-                return Err("unexpected extra arguments after --mcp".into());
-            }
-            Ok(CliCmd::Mcp)
         }
         "--toggle" => expect_no_extra(&filtered[1..], CliCmd::Control(IpcMethod::Toggle)),
         "--start" => expect_no_extra(&filtered[1..], CliCmd::Control(IpcMethod::Start)),
@@ -145,23 +133,6 @@ fn parse_args(args: &[String]) -> Result<CliCmd, String> {
                 timeout_s: timeout_s.clamp(1, 300),
             })
         }
-        "--install-plugin" => {
-            let mut target: Option<String> = None;
-            let mut dry_run = false;
-            for &arg in &filtered[1..] {
-                if arg == "--dry-run" {
-                    dry_run = true;
-                } else if !arg.starts_with('-') && target.is_none() {
-                    target = Some(arg.to_string());
-                } else {
-                    return Err(format!("unknown argument for --install-plugin: {arg}"));
-                }
-            }
-            let target = target.ok_or_else(|| {
-                "missing target after --install-plugin (e.g. claude, antigravity, cursor, codex, windsurf, zed, vscode, raycast)".to_string()
-            })?;
-            Ok(CliCmd::InstallPlugin { target, dry_run })
-        }
         other => Err(format!("unknown option `{other}` (run with --help for usage)")),
     }
 }
@@ -189,9 +160,6 @@ fn print_help() {
          \t--history [N] [--json]            Show recent N dictation entries (default 20)\n\
          \t--dictate [--no-paste] [--lang CODE] [--timeout SECS]\n\
          \t                                  Capture one utterance and print transcript\n\
-         \t--mcp                             Run stdio MCP server (JSON-RPC 2.0)\n\
-         \t--install-plugin <target> [--dry-run]\n\
-         \t                                  Install MCP/script integration (claude, antigravity, cursor, codex, windsurf, zed, vscode, raycast)\n\
          \t-h, --help                        Print this help\n\
          \t-V, --version                     Print version",
         env!("CARGO_PKG_VERSION")
@@ -241,26 +209,6 @@ fn run_cli(cmd: CliCmd) -> u8 {
         CliCmd::Version => {
             println!("cadence-desktop {}", env!("CARGO_PKG_VERSION"));
             EXIT_OK
-        }
-        CliCmd::Mcp => match mcp::run_stdio(&sock) {
-            Ok(()) => EXIT_OK,
-            Err(e) => {
-                eprintln!("cadence mcp: {e:#}");
-                EXIT_ERR
-            }
-        },
-        CliCmd::InstallPlugin { target, dry_run } => {
-            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("cadence-desktop"));
-            match plugin_install::install_plugin(&target, &exe, dry_run) {
-                Ok(msg) => {
-                    println!("{msg}");
-                    EXIT_OK
-                }
-                Err(e) => {
-                    eprintln!("install-plugin error: {e:#}");
-                    EXIT_ERR
-                }
-            }
         }
         CliCmd::Control(method) => match client.call(&method) {
             Ok(_) => EXIT_OK,
@@ -383,7 +331,7 @@ mod tests {
         assert_eq!(parse_args(&s(&["-psn_0_12345"])), Ok(CliCmd::RunGui));
         assert_eq!(parse_args(&s(&["--help"])), Ok(CliCmd::Help));
         assert_eq!(parse_args(&s(&["--version"])), Ok(CliCmd::Version));
-        assert_eq!(parse_args(&s(&["--mcp"])), Ok(CliCmd::Mcp));
+        assert!(parse_args(&s(&["--mcp"])).is_err());
         assert_eq!(
             parse_args(&s(&["--toggle"])),
             Ok(CliCmd::Control(IpcMethod::Toggle))
@@ -435,13 +383,7 @@ mod tests {
                 timeout_s: 45
             })
         );
-        assert_eq!(
-            parse_args(&s(&["--install-plugin", "claude", "--dry-run"])),
-            Ok(CliCmd::InstallPlugin {
-                target: "claude".into(),
-                dry_run: true
-            })
-        );
+        assert!(parse_args(&s(&["--install-plugin", "claude", "--dry-run"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert!(parse_args(&s(&["--install-plugin"])).is_err());
     }

@@ -1,21 +1,30 @@
 # Cadence Integrations & Quick-Start Guide
 
-Cadence (`v0.2.0`) exposes a local **Model Context Protocol (MCP)** server (`cadence-desktop --mcp`), local **CLI control flags**, and **Unix signals** (`SIGUSR1` / `SIGUSR2`) so coding agents, editors, launchers, and Linux Wayland compositors can drive offline dictation without sending any audio or text to the cloud.
+Cadence (`v0.2.0`) exposes local **CLI control flags** and **Unix signals** (`SIGUSR1` / `SIGUSR2`) on `cadence-desktop`, plus an **optional separate MCP add-on binary** (`cadence-mcp`, not bundled in the main desktop installers) so coding agents, editors, launchers, and Linux Wayland compositors can drive offline dictation without sending any audio or text to the cloud.
 
 ## Prerequisites
 
 1. **Cadence desktop app is running** (from `/Applications/Cadence.app`, your OS package, or `cadence-desktop`).
-2. **`cadence-desktop` is on your `PATH`** (or replace `"cadence-desktop"` in any config below with the full binary path):
+2. **For Raycast / Wayland CLI shortcuts, `cadence-desktop` is on your `PATH`** (or replace `"cadence-desktop"` with the full path):
    - **macOS (`.app` bundle):** `/Applications/Cadence.app/Contents/MacOS/cadence-desktop`
      ```bash
      sudo ln -sf /Applications/Cadence.app/Contents/MacOS/cadence-desktop /usr/local/bin/cadence-desktop
      ```
    - **Linux:** `/usr/bin/cadence-desktop` (`.deb`) or wherever you unpacked `cadence-desktop`.
    - **Windows:** `%LOCALAPPDATA%\Programs\Cadence\cadence-desktop.exe` (or add its folder to `PATH`).
+3. **For coding-agent MCP integrations (`cadence-mcp`, optional download):**
+   - Download the standalone `cadence-mcp` archive for your OS from the optional `mcp-v0.2.0` GitHub release (separate from the main desktop installers) and place `cadence-mcp` on your `PATH`, **or** build/install it directly from source:
+     ```bash
+     cargo install --path crates/cadence-mcp
+     ```
+   - Configure any supported editor/agent automatically with:
+     ```bash
+     cadence-mcp --install-plugin <claude|antigravity|cursor|codex|windsurf|zed|vscode|raycast> [--dry-run]
+     ```
 
 ### Available MCP Tools & Resources
 
-When launched with `cadence-desktop --mcp`, Cadence speaks JSON-RPC 2.0 over stdio and bridges to the running desktop app over the local Unix socket / Windows named pipe:
+When launched (`cadence-mcp` / `cadence-mcp --stdio`), the optional MCP server speaks JSON-RPC 2.0 over stdio and bridges to the running `cadence-desktop` app over the local Unix socket / Windows named pipe:
 
 | Tool / Resource | Purpose |
 |---|---|
@@ -37,7 +46,7 @@ This repo ships a ready-to-use plugin under [`integrations/claude-code/`](claude
 
 - **Add via CLI:**
   ```bash
-  claude mcp add cadence -- cadence-desktop --mcp
+  claude mcp add cadence -- cadence-mcp
   ```
 - **Or load the plugin bundle directly:**
   Point Claude Code at `integrations/claude-code` (contains `.claude-plugin/plugin.json`, `.mcp.json`, and skills `/voice`, `/voice-sync`, `/voice-history`), or copy `integrations/claude-code/skills/*` into `~/.claude/skills/`.
@@ -57,8 +66,8 @@ This repo ships a ready-to-use plugin under [`integrations/claude-code/`](claude
    {
      "mcpServers": {
        "cadence": {
-         "command": "cadence-desktop",
-         "args": ["--mcp"]
+         "command": "cadence-mcp",
+         "args": []
        }
      }
    }
@@ -70,8 +79,8 @@ This repo ships a ready-to-use plugin under [`integrations/claude-code/`](claude
 1. Append [`integrations/codex/config.toml`](codex/config.toml) to `~/.codex/config.toml`:
    ```toml
    [mcp_servers.cadence]
-   command = "cadence-desktop"
-   args = ["--mcp"]
+   command = "cadence-mcp"
+   args = []
    ```
 2. Copy [`integrations/codex/skills/cadence-voice/SKILL.md`](codex/skills/cadence-voice/SKILL.md) to `~/.codex/skills/cadence-voice/SKILL.md` (or `.agents/skills/cadence-voice/SKILL.md`).
 
@@ -83,8 +92,8 @@ Add Cadence to `~/.codeium/windsurf/mcp_config.json`:
 {
   "mcpServers": {
     "cadence": {
-      "command": "cadence-desktop",
-      "args": ["--mcp"]
+      "command": "cadence-mcp",
+      "args": []
     }
   }
 }
@@ -98,8 +107,8 @@ Add Cadence to `~/.config/zed/settings.json` under `context_servers`:
 {
   "context_servers": {
     "cadence": {
-      "command": "cadence-desktop",
-      "args": ["--mcp"]
+      "command": "cadence-mcp",
+      "args": []
     }
   }
 }
@@ -114,8 +123,8 @@ Add Cadence to `.vscode/mcp.json` (workspace) or your VS Code user `mcp.json`:
   "servers": {
     "cadence": {
       "type": "stdio",
-      "command": "cadence-desktop",
-      "args": ["--mcp"]
+      "command": "cadence-mcp",
+      "args": []
     }
   }
 }

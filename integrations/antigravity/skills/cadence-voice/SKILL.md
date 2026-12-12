@@ -5,7 +5,7 @@ description: Capture spoken prompts, retrieve recent local dictations, search vo
 
 # Cadence Voice Integration for Antigravity
 
-Use the `cadence` MCP server (`cadence-desktop --mcp`) whenever the user wants to dictate a prompt, pull their latest spoken note, search dictation history, or adapt Cadence's vocabulary to the current codebase.
+Use the optional `cadence` MCP server (`cadence-mcp`) whenever the user wants to dictate a prompt, pull their latest spoken note, search dictation history, or adapt Cadence's vocabulary to the current codebase.
 
 ## Available Tools & Resources
 
