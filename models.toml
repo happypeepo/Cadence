@@ -29,22 +29,6 @@ source = "https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit/reso
 "tokenizer.json" = "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5"
 "tokenizer_config.json" = "9acb489676f6933e83f121cb0974d1f055b283dca5b7bf7c99cc647c7942abc3"
 
-# Opt-in compact 2-bit MLX tier: smaller download (191 MB) and lowest MLX RAM (~250 MB idle / 270 MB peak).
-[nano-q2]
-family = "cohere"
-model = "models/nano-q2"
-license = "Apache-2.0"
-runtime = "rust"
-source = "https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-2bit/resolve/b313db429a68ce68ed4ef641508bd4b591602ce0"
-[nano-q2.files]
-"config.json" = "515fc7e6fbfda8e11aa8ab90e9dfef3f0707719eec40a30d14591df4b0e3d893"
-"generation_config.json" = "66f1c7bee7c16a0ec29b660a9c178693aa3aebc527b5b49491eae5485f947bf4"
-"model.safetensors" = "063096001c9e062c8541582aaece8479ea94845d497c638133061ebd6ae1f802"
-"processor_config.json" = "c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773"
-"special_tokens_map.json" = "d385b32b139031cd70ae6d5010b6ad47803e4e5e672418a8e2a10353eddb09bf"
-"tokenizer.json" = "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5"
-"tokenizer_config.json" = "9acb489676f6933e83f121cb0974d1f055b283dca5b7bf7c99cc647c7942abc3"
-
 # Default on Windows and Linux: the same model at 4-bit (Q4_K_M) on transcribe.cpp (GGUF/ggml), the runtime
 # Handy 0.10 uses. CPU there; Metal on Apple Silicon. Needs `cargo build --release -p cadence-gguf`.
 [nano-q4-gguf]
