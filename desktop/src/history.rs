@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
 const WAV_SAMPLE_RATE: u32 = 16_000;
@@ -84,18 +84,81 @@ pub struct HistoryEntry {
     pub is_command: bool,
     pub paste_failed: bool,
     pub clip_file: Option<String>,
+    pub captured_samples: Option<usize>,
+    pub retained_samples: Option<usize>,
+    pub capture_gap: bool,
+    pub clip_expires_at_ms: Option<u64>,
+    pub revision: Option<Revision>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Revision {
+    pub raw_text: String,
+    pub text: String,
+    pub engine: String,
+    pub language: Option<String>,
+}
+
+impl HistoryEntry {
+    /// Legacy entries lack sample counts. Do not infer completeness from rounded seconds.
+    pub fn clip_complete(&self) -> bool {
+        self.clip_file.is_some()
+            && !self.capture_gap
+            && self
+                .captured_samples
+                .is_some_and(|n| n > 0 && self.retained_samples == Some(n))
+    }
+
+    pub fn effective_text(&self) -> &str {
+        self.revision.as_ref().map_or(&self.text, |v| &v.text)
+    }
+
+    pub fn effective_raw_text(&self) -> &str {
+        self.revision.as_ref().map_or(&self.raw_text, |v| &v.raw_text)
+    }
+
+    pub fn effective_engine(&self) -> &str {
+        self.revision.as_ref().map_or(&self.engine, |v| &v.engine)
+    }
+
+    pub fn effective_language(&self) -> Option<&str> {
+        self.revision
+            .as_ref()
+            .map_or(self.language.as_deref(), |v| v.language.as_deref())
+    }
+
+    fn detach_clip(&mut self) {
+        self.clip_file = None;
+        self.retained_samples = None;
+        self.clip_expires_at_ms = None;
+    }
 }
 
 pub struct HistoryStore {
     dir: PathBuf,
     entries: Vec<HistoryEntry>,
     next_seq: u64,
+    clip_generation: u64,
 }
 
 impl HistoryStore {
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
         let dir = dir.as_ref().to_path_buf();
-        fs::create_dir_all(dir.join("clips"))?;
+        let clips = dir.join("clips");
+        fs::create_dir_all(&clips)?;
+        ensure!(!clips.is_symlink(), "history clips directory cannot be a symlink");
+        // Neither type of temporary file is authoritative after an interrupted write.
+        remove_if_present(&dir.join("history.jsonl.tmp"))?;
+        for item in fs::read_dir(&clips)? {
+            let path = item?.path();
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".wav.tmp"))
+            {
+                remove_if_present(&path)?;
+            }
+        }
 
         let mut entries = Vec::new();
         let jsonl_path = dir.join("history.jsonl");
@@ -108,8 +171,8 @@ impl HistoryStore {
                 }
                 match serde_json::from_str::<HistoryEntry>(trimmed) {
                     Ok(entry) => entries.push(entry),
-                    Err(err) => {
-                        eprintln!("history: skipping corrupt line {}: {err}", idx + 1);
+                    Err(_) => {
+                        eprintln!("history: skipping corrupt line {}", idx + 1);
                     }
                 }
             }
@@ -118,7 +181,12 @@ impl HistoryStore {
         entries.reverse();
         let next_seq = entries.len() as u64 + 1;
 
-        Ok(Self { dir, entries, next_seq })
+        Ok(Self {
+            dir,
+            entries,
+            next_seq,
+            clip_generation: 0,
+        })
     }
 
     pub fn now_ms() -> u64 {
@@ -143,46 +211,28 @@ impl HistoryStore {
         retention: AudioRetention,
         max_entries: usize,
     ) -> Result<()> {
-        if entry.id.is_empty() {
-            entry.id = format!("{}-{}", entry.created_at_ms, self.next_seq);
-        }
-        self.next_seq += 1;
-
-        if retention == AudioRetention::Off {
-            entry.clip_file = None;
-        } else if let Some(pcm) = samples.filter(|s| !s.is_empty()) {
-            let safe_id = sanitize_id(&entry.id);
-            let rel = format!("clips/{safe_id}.wav");
-            let abs = self.dir.join(&rel);
-            write_wav_16k_mono(&abs, pcm)?;
-            entry.clip_file = Some(rel);
-        }
-
         if max_entries == 0 {
-            if let Some(rel) = entry.clip_file.take() {
-                self.remove_clip_file(&rel);
-            }
-            if !self.entries.is_empty() {
-                for old in self.entries.drain(..) {
-                    if let Some(rel) = old.clip_file {
-                        remove_clip_file_in(&self.dir, &rel);
-                    }
-                }
-                self.rewrite_jsonl()?;
-            }
             return Ok(());
         }
-
-        self.entries.insert(0, entry);
-        if self.entries.len() > max_entries {
-            for evicted in self.entries.drain(max_entries..) {
-                if let Some(rel) = evicted.clip_file {
-                    remove_clip_file_in(&self.dir, &rel);
-                }
-            }
-            self.rewrite_jsonl()?;
-        } else {
-            self.append_jsonl_line(&self.entries[0])?;
+        if entry.id.is_empty() {
+            entry.id = self.next_entry_id(entry.created_at_ms);
+        }
+        ensure!(
+            !self.entries.iter().any(|e| e.id == entry.id),
+            "duplicate history entry"
+        );
+        let id = entry.id.clone();
+        entry.detach_clip();
+        entry.clip_expires_at_ms = expiry(entry.created_at_ms, retention);
+        let mut next = self.entries.clone();
+        next.insert(0, entry);
+        let evicted = next.split_off(next.len().min(max_entries));
+        self.commit(next)?;
+        for old in evicted {
+            self.remove_entry_clip(&old)?;
+        }
+        if let Some(pcm) = samples.filter(|p| !p.is_empty() && retention != AudioRetention::Off) {
+            self.save_clip(&id, self.clip_generation, pcm)?;
         }
         Ok(())
     }
@@ -196,6 +246,9 @@ impl HistoryStore {
             .iter()
             .filter(|e| {
                 q.is_empty()
+                    || e.revision
+                        .as_ref()
+                        .is_some_and(|v| v.text.to_lowercase().contains(&q) || v.raw_text.to_lowercase().contains(&q))
                     || e.text.to_lowercase().contains(&q)
                     || e.raw_text.to_lowercase().contains(&q)
             })
@@ -203,22 +256,35 @@ impl HistoryStore {
             .collect()
     }
 
-    pub fn update_retranscribed(
-        &mut self,
-        id: &str,
-        raw_text: String,
-        text: String,
-        engine: String,
-        language: Option<String>,
-    ) -> Result<bool> {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) else {
+    pub fn load_retry_samples(&self, id: &str) -> Result<Vec<f32>> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .context("History entry unavailable")?;
+        ensure!(entry.clip_complete(), "Incomplete or unverified recording");
+        let clip = entry.clip_file.as_deref().context("Missing clip")?;
+        let samples = self.load_clip_samples(clip)?;
+        ensure!(
+            Some(samples.len()) == entry.captured_samples,
+            "Recording length changed"
+        );
+        Ok(samples)
+    }
+
+    /// Accepting a preview changes only the displayed revision. Restoring the original
+    /// must still work after audio expiry or deletion.
+    pub fn set_revision(&mut self, id: &str, revision: Option<Revision>) -> Result<bool> {
+        let Some(pos) = self.entries.iter().position(|e| e.id == id) else {
             return Ok(false);
         };
-        entry.raw_text = raw_text;
-        entry.text = text;
-        entry.engine = engine;
-        entry.language = language;
-        self.rewrite_jsonl()?;
+        if let Some(v) = &revision {
+            ensure!(!v.text.trim().is_empty(), "Empty retry result");
+            self.load_retry_samples(id)?;
+        }
+        let mut next = self.entries.clone();
+        next[pos].revision = revision;
+        self.commit(next)?;
         Ok(true)
     }
 
@@ -228,20 +294,38 @@ impl HistoryStore {
         id
     }
 
-    pub fn clip_path_for_id(&self, id: &str) -> (String, PathBuf) {
-        let safe_id = sanitize_id(id);
-        let rel = format!("clips/{safe_id}.wav");
-        let abs = self.dir.join(&rel);
-        (rel, abs)
+    pub fn clip_generation(&self) -> u64 {
+        self.clip_generation
     }
 
-    pub fn set_clip_file(&mut self, id: &str, clip_file: String) -> Result<bool> {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) else {
-            self.remove_clip_file(&clip_file);
+    pub fn invalidate_clip_writes(&mut self) {
+        self.clip_generation += 1;
+    }
+
+    /// The caller holds the history lock from generation check through WAV promotion
+    /// and association. Clear, revocation and deletion cannot race between those steps.
+    pub fn save_clip(&mut self, id: &str, generation: u64, pcm: &[f32]) -> Result<bool> {
+        if generation != self.clip_generation || pcm.is_empty() {
+            return Ok(false);
+        }
+        let Some(pos) = self.entries.iter().position(|e| e.id == id) else {
             return Ok(false);
         };
-        entry.clip_file = Some(clip_file);
-        self.rewrite_jsonl()?;
+        let entry = &self.entries[pos];
+        if entry.clip_expires_at_ms.is_none() || entry.clip_file.is_some() {
+            return Ok(false);
+        }
+        let rel = format!("clips/{}.wav", sanitize_id(id));
+        let path = resolve_clip_path_in(&self.dir, &rel)?;
+        ensure!(!path.try_exists()?, "A recording for this entry already exists");
+        write_wav_16k_mono(&path, pcm)?;
+        let mut next = self.entries.clone();
+        next[pos].clip_file = Some(rel);
+        next[pos].retained_samples = Some(pcm.len());
+        if let Err(err) = self.commit(next) {
+            remove_if_present(&path).context("Failed to remove unsaved clip")?;
+            return Err(err);
+        }
         Ok(true)
     }
 
@@ -249,95 +333,86 @@ impl HistoryStore {
         let Some(pos) = self.entries.iter().position(|e| e.id == id) else {
             return Ok(false);
         };
-        let removed = self.entries.remove(pos);
-        if let Some(rel) = removed.clip_file {
-            self.remove_clip_file(&rel);
-        }
-        self.rewrite_jsonl()?;
+        let mut next = self.entries.clone();
+        let removed = next.remove(pos);
+        self.commit(next)?;
+        self.remove_entry_clip(&removed)?;
         Ok(true)
     }
 
     pub fn clear_all(&mut self) -> Result<()> {
-        for entry in self.entries.drain(..) {
-            if let Some(rel) = entry.clip_file {
-                remove_clip_file_in(&self.dir, &rel);
-            }
-        }
-        let _ = remove_all_wavs(&self.clips_dir());
-        self.rewrite_jsonl()
+        self.invalidate_clip_writes();
+        self.commit(Vec::new())?;
+        remove_all_wavs(&self.clips_dir())?;
+        Ok(())
     }
 
     pub fn clear_clips(&mut self) -> Result<usize> {
-        let mut removed = 0usize;
-        let mut changed = false;
-        for entry in &mut self.entries {
-            if let Some(rel) = entry.clip_file.take() {
-                changed = true;
-                if remove_clip_file_in(&self.dir, &rel) {
-                    removed += 1;
-                }
-            }
+        self.invalidate_clip_writes();
+        let mut next = self.entries.clone();
+        for entry in &mut next {
+            entry.detach_clip();
         }
-        removed += remove_all_wavs(&self.clips_dir());
-        if changed {
-            self.rewrite_jsonl()?;
-        }
-        Ok(removed)
+        self.commit(next)?;
+        remove_all_wavs(&self.clips_dir())
     }
 
-    pub fn prune_expired_audio(&mut self, retention: AudioRetention, now_ms: u64) -> usize {
-        let Some(max_age) = retention.duration() else {
-            // AudioRetention::Off stops saving new clips without wiping existing ones.
-            return 0;
-        };
-        let max_age_ms = max_age.as_millis() as u64;
-        let mut removed = 0usize;
+    pub fn try_prune_expired_audio(&mut self, retention: AudioRetention, now_ms: u64) -> Result<usize> {
+        ensure!(!self.clips_dir().is_symlink(), "Invalid recordings directory");
+        let mut next = self.entries.clone();
+        let mut expired = Vec::new();
+        let mut active = HashSet::new();
         let mut changed = false;
-        let mut active_clips = HashSet::new();
-
-        for entry in &mut self.entries {
+        for entry in &mut next {
             let Some(rel) = entry.clip_file.as_deref() else {
                 continue;
             };
-            if now_ms.saturating_sub(entry.created_at_ms) > max_age_ms {
-                let rel_owned = entry.clip_file.take().unwrap();
+            let path = resolve_clip_path_in(&self.dir, rel)?;
+            // Never extend an existing deadline. Off preserves it. Leave unknown
+            // legacy ages alone until the user picks a duration or clears clips.
+            if entry.created_at_ms > 0 {
+                if let Some(deadline) = expiry(entry.created_at_ms, retention) {
+                    if entry.clip_expires_at_ms.is_none_or(|old| deadline < old) {
+                        entry.clip_expires_at_ms = Some(deadline);
+                        changed = true;
+                    }
+                }
+            }
+            if entry.clip_expires_at_ms.is_some_and(|end| now_ms >= end) {
+                expired.push(path);
+                entry.detach_clip();
                 changed = true;
-                if remove_clip_file_in(&self.dir, &rel_owned) {
-                    removed += 1;
-                }
-            } else if let Ok(abs) = resolve_clip_path_in(&self.dir, rel) {
-                active_clips.insert(abs);
+            } else {
+                active.insert(path);
             }
         }
-
-        if let Ok(read_dir) = fs::read_dir(self.clips_dir()) {
-            for item in read_dir.flatten() {
-                let path = item.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("wav") {
-                    continue;
-                }
-                if active_clips.contains(&path) {
-                    continue;
-                }
-                let mtime_ms = item
-                    .metadata()
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(now_ms);
-                if now_ms.saturating_sub(mtime_ms) > max_age_ms && fs::remove_file(&path).is_ok() {
-                    removed += 1;
-                }
-            }
-        }
-
         if changed {
-            if let Err(err) = self.rewrite_jsonl() {
-                eprintln!("history: failed to rewrite jsonl after pruning: {err}");
+            self.commit(next)?;
+        }
+        let mut removed = 0;
+        for path in expired {
+            if !active.contains(&path) && remove_if_present(&path)? {
+                removed += 1;
             }
         }
-        removed
+        if retention != AudioRetention::Off {
+            for item in fs::read_dir(self.clips_dir())? {
+                let item = item?;
+                let path = item.path();
+                if path.extension().is_none_or(|ext| ext != "wav") || active.contains(&path) {
+                    continue;
+                }
+                let Ok(modified) = item.metadata()?.modified()?.duration_since(UNIX_EPOCH) else {
+                    continue;
+                };
+                if expiry(modified.as_millis() as u64, retention).is_some_and(|end| now_ms >= end)
+                    && remove_if_present(&path)?
+                {
+                    removed += 1;
+                }
+            }
+        }
+        Ok(removed)
     }
 
     pub fn clip_disk_usage(&self) -> (usize, u64) {
@@ -370,54 +445,74 @@ impl HistoryStore {
         self.dir.join("clips")
     }
 
-    fn remove_clip_file(&self, clip_file: &str) -> bool {
-        remove_clip_file_in(&self.dir, clip_file)
-    }
-
-    fn append_jsonl_line(&self, entry: &HistoryEntry) -> Result<()> {
-        let path = self.dir.join("history.jsonl");
-        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-        let line = serde_json::to_string(entry)?;
-        writeln!(file, "{line}")?;
-        Ok(())
-    }
-
-    fn rewrite_jsonl(&self) -> Result<()> {
-        let path = self.dir.join("history.jsonl");
-        let tmp = self.dir.join("history.jsonl.tmp");
-        let mut buf = String::new();
-        for entry in self.entries.iter().rev() {
-            buf.push_str(&serde_json::to_string(entry)?);
-            buf.push('\n');
+    fn remove_entry_clip(&self, entry: &HistoryEntry) -> Result<()> {
+        if let Some(rel) = &entry.clip_file {
+            remove_if_present(&resolve_clip_path_in(&self.dir, rel)?)?;
         }
-        fs::write(&tmp, buf)?;
-        fs::rename(tmp, path)?;
         Ok(())
     }
+
+    /// Publish a change in memory only after the full JSONL snapshot is on disk.
+    fn commit(&mut self, entries: Vec<HistoryEntry>) -> Result<()> {
+        let mut data = Vec::new();
+        for entry in entries.iter().rev() {
+            serde_json::to_writer(&mut data, entry)?;
+            data.push(b'\n');
+        }
+        write_atomic(&self.dir.join("history.jsonl"), &data)?;
+        self.entries = entries;
+        Ok(())
+    }
+}
+
+fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        remove_if_present(Path::new(&tmp))?;
+    }
+    Ok(result?)
+}
+
+fn expiry(created_at_ms: u64, retention: AudioRetention) -> Option<u64> {
+    Some(created_at_ms.saturating_add(retention.duration()?.as_millis() as u64))
 }
 
 fn resolve_clip_path_in(dir: &Path, clip_file: &str) -> Result<PathBuf> {
     let rel = Path::new(clip_file);
-    if rel.is_absolute()
-        || rel
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-    {
-        bail!("invalid clip path: {clip_file}");
-    }
-    let direct = dir.join(rel);
-    if direct.exists() || rel.components().count() > 1 {
-        Ok(direct)
-    } else {
-        Ok(dir.join("clips").join(rel))
-    }
+    let name = rel.strip_prefix("clips").unwrap_or(rel);
+    ensure!(
+        matches!(name.components().next(), Some(Component::Normal(_)))
+            && name.components().count() == 1
+            && name.extension().is_some_and(|ext| ext == "wav"),
+        "Invalid history clip path"
+    );
+    let clips = dir.join("clips");
+    let path = clips.join(name);
+    ensure!(!clips.is_symlink() && !path.is_symlink(), "Invalid recording link");
+    Ok(path)
 }
 
-fn remove_clip_file_in(dir: &Path, clip_file: &str) -> bool {
-    let Ok(path) = resolve_clip_path_in(dir, clip_file) else {
-        return false;
-    };
-    fs::remove_file(path).is_ok()
+fn remove_if_present(path: &Path) -> Result<bool> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn sanitize_id(id: &str) -> String {
@@ -439,18 +534,16 @@ fn sanitize_id(id: &str) -> String {
     }
 }
 
-fn remove_all_wavs(clips_dir: &Path) -> usize {
-    let Ok(read_dir) = fs::read_dir(clips_dir) else {
-        return 0;
-    };
-    let mut removed = 0usize;
-    for item in read_dir.flatten() {
-        let path = item.path();
-        if path.extension().and_then(|e| e.to_str()) == Some("wav") && fs::remove_file(path).is_ok() {
+fn remove_all_wavs(clips_dir: &Path) -> Result<usize> {
+    ensure!(!clips_dir.is_symlink(), "Invalid recordings directory");
+    let mut removed = 0;
+    for item in fs::read_dir(clips_dir)? {
+        let path = item?.path();
+        if path.extension().is_some_and(|ext| ext == "wav") && remove_if_present(&path)? {
             removed += 1;
         }
     }
-    removed
+    Ok(removed)
 }
 
 pub fn write_wav_16k_mono(path: &Path, samples: &[f32]) -> Result<()> {
@@ -462,9 +555,7 @@ pub fn write_wav_16k_mono(path: &Path, samples: &[f32]) -> Result<()> {
         .checked_mul(2)
         .and_then(|n| u32::try_from(n).ok())
         .context("WAV audio too large")?;
-    let riff_size = 36u32
-        .checked_add(data_bytes)
-        .context("WAV RIFF size overflow")?;
+    let riff_size = 36u32.checked_add(data_bytes).context("WAV RIFF size overflow")?;
     let byte_rate = WAV_SAMPLE_RATE * u32::from(WAV_CHANNELS) * u32::from(WAV_BITS_PER_SAMPLE / 8);
     let block_align = WAV_CHANNELS * (WAV_BITS_PER_SAMPLE / 8);
 
@@ -489,10 +580,7 @@ pub fn write_wav_16k_mono(path: &Path, samples: &[f32]) -> Result<()> {
         out.extend_from_slice(&pcm.to_le_bytes());
     }
 
-    let tmp = path.with_extension("wav.tmp");
-    fs::write(&tmp, out)?;
-    fs::rename(tmp, path)?;
-    Ok(())
+    write_atomic(path, &out)
 }
 
 pub fn read_wav_16k_mono(path: &Path) -> Result<Vec<f32>> {
@@ -501,6 +589,10 @@ pub fn read_wav_16k_mono(path: &Path) -> Result<Vec<f32>> {
         bail!("invalid WAV header: {}", path.display());
     }
 
+    ensure!(
+        u32::from_le_bytes(bytes[4..8].try_into()?) as usize == bytes.len() - 8,
+        "Invalid WAV length"
+    );
     let mut pos = 12usize;
     let mut fmt_ok = false;
     let mut data_slice: Option<&[u8]> = None;
@@ -582,6 +674,16 @@ mod tests {
             is_command: false,
             paste_failed: false,
             clip_file: None,
+            ..Default::default()
+        }
+    }
+
+    fn revision() -> Revision {
+        Revision {
+            raw_text: "revised".into(),
+            text: "Revised".into(),
+            engine: "apple-speech".into(),
+            language: Some("fr".into()),
         }
     }
 
@@ -589,10 +691,22 @@ mod tests {
     fn retention_durations_labels_and_serde() {
         assert_eq!(AudioRetention::default(), AudioRetention::OneWeek);
         assert_eq!(AudioRetention::Off.duration(), None);
-        assert_eq!(AudioRetention::OneWeek.duration(), Some(Duration::from_secs(7 * 86_400)));
-        assert_eq!(AudioRetention::OneMonth.duration(), Some(Duration::from_secs(30 * 86_400)));
-        assert_eq!(AudioRetention::ThreeMonths.duration(), Some(Duration::from_secs(90 * 86_400)));
-        assert_eq!(AudioRetention::SixMonths.duration(), Some(Duration::from_secs(180 * 86_400)));
+        assert_eq!(
+            AudioRetention::OneWeek.duration(),
+            Some(Duration::from_secs(7 * 86_400))
+        );
+        assert_eq!(
+            AudioRetention::OneMonth.duration(),
+            Some(Duration::from_secs(30 * 86_400))
+        );
+        assert_eq!(
+            AudioRetention::ThreeMonths.duration(),
+            Some(Duration::from_secs(90 * 86_400))
+        );
+        assert_eq!(
+            AudioRetention::SixMonths.duration(),
+            Some(Duration::from_secs(180 * 86_400))
+        );
 
         assert_eq!(AudioRetention::Off.label(), "off");
         assert_eq!(AudioRetention::OneWeek.label(), "1 week");
@@ -637,13 +751,26 @@ mod tests {
         let mut store = HistoryStore::open(&dir).unwrap();
 
         store
-            .append(make_entry("e1", 1000, "hello world"), Some(&[0.1, -0.1]), AudioRetention::OneWeek, 3)
+            .append(
+                make_entry("e1", 1000, "hello world"),
+                Some(&[0.1, -0.1]),
+                AudioRetention::OneWeek,
+                3,
+            )
             .unwrap();
         store
             .append(make_entry("e2", 2000, "rust dictation"), None, AudioRetention::Off, 3)
             .unwrap();
         store
-            .append(make_entry("e3", 3000, "cadence notes"), Some(&[0.2, 0.3]), AudioRetention::OneWeek, 3)
+            .append(
+                HistoryEntry {
+                    captured_samples: Some(2),
+                    ..make_entry("e3", 3000, "cadence notes")
+                },
+                Some(&[0.2, 0.3]),
+                AudioRetention::OneWeek,
+                3,
+            )
             .unwrap();
 
         assert_eq!(store.entries().len(), 3);
@@ -661,20 +788,18 @@ mod tests {
         assert_eq!(store.search("dictation", 10).len(), 1);
         assert_eq!(store.search("", 2).len(), 2);
 
-        // Update retranscribed text.
-        assert!(store
-            .update_retranscribed(
-                "e2",
-                "rusty dictation".into(),
-                "Rusty dictation".into(),
-                "whisper".into(),
-                Some("en".into()),
-            )
-            .unwrap());
+        // A retry is a reversible revision, never a rewrite of the original.
+        assert!(store.set_revision("e3", Some(revision())).unwrap());
+        assert_eq!(store.search("revised", 10).len(), 1);
 
         // Appending e4 with max_entries=3 evicts e1 and removes e1's WAV.
         store
-            .append(make_entry("e4", 4000, "fourth"), Some(&[0.5]), AudioRetention::OneWeek, 3)
+            .append(
+                make_entry("e4", 4000, "fourth"),
+                Some(&[0.5]),
+                AudioRetention::OneWeek,
+                3,
+            )
             .unwrap();
         assert_eq!(store.entries().len(), 3);
         assert!(!dir.join("clips/e1.wav").exists());
@@ -689,8 +814,11 @@ mod tests {
 
         let mut reopened = HistoryStore::open(&dir).unwrap();
         assert_eq!(reopened.entries().len(), 3);
-        assert_eq!(reopened.entries()[2].text, "Rusty dictation");
-        assert_eq!(reopened.entries()[2].engine, "whisper");
+        assert_eq!(reopened.entries()[1].effective_text(), "Revised");
+        assert_eq!(reopened.entries()[1].effective_engine(), "apple-speech");
+        assert_eq!(reopened.entries()[1].effective_language(), Some("fr"));
+        assert_eq!(reopened.entries()[1].text, "cadence notes");
+        assert_eq!(reopened.entries()[1].engine, "nano-q4");
 
         // Delete removes entry and its WAV clip.
         assert!(reopened.delete("e3").unwrap());
@@ -705,7 +833,12 @@ mod tests {
         let dir = temp_dir("clear");
         let mut store = HistoryStore::open(&dir).unwrap();
         store
-            .append(make_entry("c1", 1000, "keep text"), Some(&[0.1, 0.2]), AudioRetention::OneWeek, 10)
+            .append(
+                make_entry("c1", 1000, "keep text"),
+                Some(&[0.1, 0.2]),
+                AudioRetention::OneWeek,
+                10,
+            )
             .unwrap();
         assert_eq!(store.clip_disk_usage().0, 1);
 
@@ -749,15 +882,17 @@ mod tests {
                 .append(make_entry("old", old_ts, "old transcript"), Some(&[0.1]), retention, 10)
                 .unwrap();
             store
-                .append(make_entry("fresh", fresh_ts, "fresh transcript"), Some(&[0.2]), retention, 10)
+                .append(
+                    make_entry("fresh", fresh_ts, "fresh transcript"),
+                    Some(&[0.2]),
+                    retention,
+                    10,
+                )
                 .unwrap();
 
-            // AudioRetention::Off must NOT wipe previously saved clips.
-            assert_eq!(store.prune_expired_audio(AudioRetention::Off, now_ms), 0);
-            assert_eq!(store.clip_disk_usage().0, 2);
-
-            // Prune with the retention window removes only the expired WAV while preserving text.
-            assert_eq!(store.prune_expired_audio(retention, now_ms), 1);
+            // Disabling future writes preserves earlier deadlines.
+            assert_eq!(store.try_prune_expired_audio(AudioRetention::Off, now_ms).unwrap(), 1);
+            assert_eq!(store.try_prune_expired_audio(retention, now_ms).unwrap(), 0);
             assert_eq!(store.entries().len(), 2);
             let old_entry = store.entries().iter().find(|e| e.id == "old").unwrap();
             let fresh_entry = store.entries().iter().find(|e| e.id == "fresh").unwrap();
@@ -776,18 +911,200 @@ mod tests {
 
         // Inside 7-day window: kept.
         assert_eq!(
-            store.prune_expired_audio(AudioRetention::OneWeek, now_ms + 2 * day_ms),
+            store
+                .try_prune_expired_audio(AudioRetention::OneWeek, now_ms + 2 * day_ms)
+                .unwrap(),
             0
         );
         assert!(orphan_wav.exists());
 
         // Past 7-day window: deleted.
         assert_eq!(
-            store.prune_expired_audio(AudioRetention::OneWeek, now_ms + 8 * day_ms),
+            store
+                .try_prune_expired_audio(AudioRetention::OneWeek, now_ms + 8 * day_ms)
+                .unwrap(),
             1
         );
         assert!(!orphan_wav.exists());
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn retry_requires_exact_sample_count_even_at_retention_boundary() {
+        let cap = 300 * 16_000;
+        let dir = temp_dir("retention-cap");
+        let mut store = HistoryStore::open(&dir).unwrap();
+        let samples = vec![0.01f32; cap];
+        for count in [299 * 16_000, cap - 1, cap, cap + 1, 301 * 16_000, 360 * 16_000] {
+            let id = count.to_string();
+            let entry = HistoryEntry {
+                captured_samples: Some(count),
+                audio_s: count as f64 / 16_000.0,
+                ..make_entry(&id, 1000, "begin ... closing phrase")
+            };
+            store
+                .append(entry, Some(&samples[..count.min(cap)]), AudioRetention::OneWeek, 1)
+                .unwrap();
+            assert_eq!(store.entries()[0].clip_complete(), count <= cap);
+            assert_eq!(store.load_retry_samples(&id).is_ok(), count <= cap);
+            assert_eq!(store.set_revision(&id, Some(revision())).is_ok(), count <= cap);
+            let reopened = HistoryStore::open(&dir).unwrap();
+            let saved = &reopened.entries()[0];
+            assert_eq!(saved.revision.is_some(), count <= cap);
+            assert_eq!(saved.text, "begin ... closing phrase");
+            assert_eq!(saved.raw_text, "begin ... closing phrase");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_interrupted_and_damaged_audio_cannot_replace_text() {
+        let dir = temp_dir("legacy");
+        fs::create_dir_all(dir.join("clips")).unwrap();
+        fs::write(
+            dir.join("history.jsonl"),
+            r#"{"id":"legacy","text":"old","clip_file":"legacy.wav"}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("history.jsonl.tmp"), b"incomplete").unwrap();
+        fs::write(dir.join("clips/incomplete.wav.tmp"), b"incomplete").unwrap();
+        write_wav_16k_mono(&dir.join("clips/legacy.wav"), &[0.1]).unwrap();
+        let mut store = HistoryStore::open(&dir).unwrap();
+        assert!(!dir.join("history.jsonl.tmp").exists());
+        assert!(!dir.join("clips/incomplete.wav.tmp").exists());
+        assert_eq!(store.load_clip_samples("legacy.wav").unwrap().len(), 1);
+        assert!(store.load_retry_samples("legacy").is_err());
+        assert!(store.set_revision("legacy", Some(revision())).is_err());
+        assert!(store.load_clip_samples("../legacy.wav").is_err());
+        assert!(store.load_clip_samples("clips/../history.jsonl").is_err());
+        assert!(store.load_clip_samples("history.jsonl").is_err());
+
+        for (id, capture_gap) in [("gap", true), ("damaged", false)] {
+            let row = HistoryEntry {
+                captured_samples: Some(2),
+                capture_gap,
+                ..make_entry(id, 2000, "original")
+            };
+            store
+                .append(row, Some(&[0.1, 0.2]), AudioRetention::OneWeek, 10)
+                .unwrap();
+        }
+        assert!(store.load_retry_samples("gap").is_err());
+        let path = dir.join("clips/damaged.wav");
+        write_wav_16k_mono(&path, &[0.1]).unwrap();
+        assert!(store.load_retry_samples("damaged").is_err());
+        fs::write(&path, b"fragment").unwrap();
+        assert!(store.set_revision("damaged", Some(revision())).is_err());
+        assert_eq!(store.entries()[0].text, "original");
+        assert!(store.entries()[0].revision.is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn delayed_writer_cannot_resurrect_a_clip_or_override_revocation() {
+        let dir = temp_dir("late-save");
+        let mut store = HistoryStore::open(&dir).unwrap();
+        for id in ["clips", "revoke", "delete", "all"] {
+            store
+                .append(make_entry(id, 123, id), None, AudioRetention::OneWeek, 10)
+                .unwrap();
+            let generation = store.clip_generation();
+            match id {
+                "clips" => {
+                    store.clear_clips().unwrap();
+                }
+                "revoke" => store.invalidate_clip_writes(),
+                "delete" => {
+                    store.delete(id).unwrap();
+                }
+                _ => store.clear_all().unwrap(),
+            }
+            assert!(!store.save_clip(id, generation, &[0.1]).unwrap());
+            assert_eq!(store.clip_disk_usage(), (0, 0));
+            assert!(HistoryStore::open(&dir)
+                .unwrap()
+                .entries()
+                .iter()
+                .all(|e| e.clip_file.is_none()));
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_failure_does_not_change_memory_or_disk_and_restore_survives_expiry() {
+        let dir = temp_dir("revision");
+        let mut store = HistoryStore::open(&dir).unwrap();
+        let row = HistoryEntry {
+            captured_samples: Some(1),
+            ..make_entry("id", 500, "original")
+        };
+        store.append(row, None, AudioRetention::OneWeek, 10).unwrap();
+        let before = fs::read(dir.join("history.jsonl")).unwrap();
+        let blocker = dir.join("history.jsonl.tmp");
+        fs::create_dir(&blocker).unwrap();
+        assert!(store.save_clip("id", store.clip_generation(), &[0.2]).is_err());
+        assert_eq!(store.clip_disk_usage(), (0, 0));
+        assert_eq!(fs::read(dir.join("history.jsonl")).unwrap(), before);
+        fs::remove_dir(&blocker).unwrap();
+        assert!(store.save_clip("id", store.clip_generation(), &[0.2]).unwrap());
+
+        let before = fs::read(dir.join("history.jsonl")).unwrap();
+        fs::create_dir(&blocker).unwrap();
+        assert!(store.set_revision("id", Some(revision())).is_err());
+        assert!(store.delete("id").is_err());
+        assert!(store.clear_all().is_err());
+        assert!(store
+            .append(make_entry("new", 501, "new"), None, AudioRetention::Off, 1)
+            .is_err());
+        assert_eq!(store.clip_disk_usage().0, 1);
+        assert_eq!(store.entries()[0].effective_text(), "original");
+        assert_eq!(fs::read(dir.join("history.jsonl")).unwrap(), before);
+        fs::remove_dir(&blocker).unwrap();
+
+        assert!(store.set_revision("id", Some(revision())).unwrap());
+        assert_eq!(
+            store
+                .try_prune_expired_audio(AudioRetention::Off, 500 + 7 * 86_400_000)
+                .unwrap(),
+            1
+        );
+        let mut reopened = HistoryStore::open(&dir).unwrap();
+        assert_eq!(reopened.entries()[0].effective_text(), "Revised");
+        assert!(reopened.set_revision("id", None).unwrap());
+        assert_eq!(
+            HistoryStore::open(&dir).unwrap().entries()[0].effective_text(),
+            "original"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn known_expiry_can_be_shortened_but_never_extended() {
+        let dir = temp_dir("expiry");
+        let mut store = HistoryStore::open(&dir).unwrap();
+        let day = 86_400_000;
+        store
+            .append(
+                make_entry("clip", day, "text"),
+                Some(&[0.1]),
+                AudioRetention::OneMonth,
+                10,
+            )
+            .unwrap();
+        assert_eq!(
+            store.try_prune_expired_audio(AudioRetention::OneWeek, 3 * day).unwrap(),
+            0
+        );
+        let mut reopened = HistoryStore::open(&dir).unwrap();
+        assert_eq!(reopened.entries()[0].clip_expires_at_ms, Some(8 * day));
+        assert_eq!(
+            reopened
+                .try_prune_expired_audio(AudioRetention::SixMonths, 8 * day)
+                .unwrap(),
+            1
+        );
+        assert_eq!(reopened.entries()[0].text, "text");
         fs::remove_dir_all(&dir).unwrap();
     }
 }
