@@ -1,7 +1,7 @@
 """Trivial dictation target for testing the end-to-end harness: a Python stand-in, not the Cadence app.
 
 Driven over stdin ("press" / "release" lines). Records from the named input device while pressed, then on
-release transcribes with nano-q4 through EngineManager and inserts the text at the cursor of the focused
+release transcribes with nano-q3 through EngineManager and inserts the text at the cursor of the focused
 field with `axtool insert` (the AX path step 3 plans for the real app). Prints "ready" once warm.
 """
 
@@ -29,7 +29,7 @@ def main():
     rate = int(dev["default_samplerate"])
     hints = Hints(transcript_mode=TRANSCRIPT_MODE)
     with EngineManager(manifest=str(ROOT / "models.toml"), ready_timeout=120) as m:
-        m.start("nano-q4")
+        m.start("nano-q3")
         m.transcribe(np.zeros(SR, np.float32), a.lang, hints)
         chunks, stream = [], None
         print("ready", flush=True)

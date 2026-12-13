@@ -23,7 +23,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=20)
     ap.add_argument("--langs", default="en,de,ja,ar,vi")
-    ap.add_argument("--engine", default="nano-q4")
+    ap.add_argument("--engine", default="nano-q3")
     a = ap.parse_args()
     hints = Hints(transcript_mode=TRANSCRIPT_MODE)
     rows = []

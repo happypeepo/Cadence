@@ -1,14 +1,14 @@
-"""Load Nano q4 and transcribe one FLEURS clip per language. Apple Silicon only: uv run pytest -m models -v"""
+"""Exercise the Q3 release host and the separate Q4 Python reference. Apple Silicon only: uv run pytest -m models -v"""
 
 from functools import cache
 
 import pytest
 
 from bench.common import ROOT, errors, load_fleurs
-from bench.run_mlx import transcribe
 
 pytestmark = pytest.mark.models
 MAX_CLIP_ERR = 0.3  # one clip: loose enough for noise, tight enough to catch garbage output
+NANO_Q3 = ROOT / "models" / "nano-q3"
 NANO_Q4 = ROOT / "models" / "nano-q4"
 
 
@@ -22,8 +22,10 @@ def model():
 
 @pytest.mark.parametrize("lang", ["en", "de", "ja", "ar"])
 def test_nano_q4(lang):
+    reference = model()
+    from bench.run_mlx import transcribe
     c = load_fleurs(lang, 1)[0]
-    hyp, _ = transcribe(model(), "cohere", c["audio"], lang)
+    hyp, _ = transcribe(reference, "cohere", c["audio"], lang)
     e, n = errors(c["ref"], hyp, lang)
     assert hyp, "empty transcript"
     assert e / n <= MAX_CLIP_ERR, f"err={e / n:.2f} ref={c['ref']!r} hyp={hyp!r}"
@@ -35,44 +37,43 @@ def test_nano_q4_empty_input_returns_empty_text():
 
 
 def test_rust_host_through_engine_manager():
-    """The Rust Nano host (cargo build --release -p cadence-nano) behind EngineManager, swapped with Python."""
+    """The Rust Nano host (cargo build --release -p cadence-nano) behind EngineManager. No Q4 or Python MLX needed."""
     import numpy as np
 
     from cadence.asr.base import Hints
     from cadence.host.client import EngineError
     from cadence.host.manager import RUST_HOST, EngineManager
 
-    if not RUST_HOST.exists() or not (NANO_Q4 / "config.json").exists():
-        pytest.skip("build the Rust host and models/nano-q4 first")
+    if not RUST_HOST.exists() or not (NANO_Q3 / "config.json").exists():
+        pytest.skip("build the Rust host and provision models/nano-q3 first")
     c = load_fleurs("en", 1)[0]
     with EngineManager(manifest=str(ROOT / "models.toml"), ready_timeout=60) as m:
-        m.start("nano-q4")
+        m.start("nano-q3")
         info = m._current.client.info()
-        assert info.id == "nano-q4" and info.family == "cohere" and len(info.capabilities.languages) == 14
+        assert info.id == "nano-q3" and info.family == "cohere" and len(info.capabilities.languages) == 14
         rust = m.transcribe(c["audio"], "en", Hints(transcript_mode="verbatim"))
-        assert rust.engine_id == "nano-q4" and rust.hints_used == ("transcript_mode",) and rust.latency_s > 0
+        assert rust.engine_id == "nano-q3" and rust.hints_used == ("transcript_mode",) and rust.latency_s > 0
         assert m.transcribe(np.zeros(0, np.float32), "en").text == ""
         with pytest.raises(EngineError) as e:
             m.transcribe(c["audio"], "xx")
         assert e.value.type == "UnsupportedLanguage"
-        m.swap("nano-q4-python")  # Python host, same model
-        py = m.transcribe(c["audio"], "en", Hints(transcript_mode="verbatim"))
-        assert py.engine_id == "nano-q4-python" and py.text == rust.text
-        m.swap("nano-q4")
+        m.restart()
         assert m.transcribe(c["audio"], "en", Hints(transcript_mode="verbatim")).text == rust.text
 
 
 def test_mlx_swap_returns_memory_to_baseline():
-    """Swapping nano-q4 -> nano-q4-python -> nano-q4 retires the Python host and returns RSS near baseline."""
+    """Swapping nano-q3 -> nano-q4-python -> nano-q3 retires the Python host and returns RSS near baseline."""
     import psutil
 
     from cadence.host.manager import RUST_HOST, EngineManager
 
-    if not RUST_HOST.exists() or not (NANO_Q4 / "config.json").exists():
-        pytest.skip("build the Rust host and models/nano-q4 first")
+    if not RUST_HOST.exists() or not (NANO_Q3 / "config.json").exists():
+        pytest.skip("build the Rust host and provision models/nano-q3 first")
+    if not (NANO_Q4 / "config.json").exists():
+        pytest.skip("provision the separate Q4 Python reference for swap tests")
     audio = load_fleurs("en", 1)[0]["audio"]
     with EngineManager(manifest=str(ROOT / "models.toml"), ready_timeout=60) as m:
-        m.start("nano-q4")
+        m.start("nano-q3")
         assert m.transcribe(audio, "en").text
         baseline = psutil.Process(m._current.proc.pid).memory_info().rss
 
@@ -80,7 +81,7 @@ def test_mlx_swap_returns_memory_to_baseline():
         assert m.transcribe(audio, "en").text
         py_pid = m._current.proc.pid
 
-        m.swap("nano-q4")
+        m.swap("nano-q3")
         m.wait_retired()
         assert not psutil.pid_exists(py_pid)
         assert m.transcribe(audio, "en").text

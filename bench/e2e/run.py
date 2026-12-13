@@ -158,7 +158,7 @@ class FakeApp(App):
         return [self.proc.pid]
 
     def disk(self):
-        return {"bundle": 0, "models": du([ROOT / "models" / "nano-q4"])}
+        return {"bundle": 0, "models": du([ROOT / "models" / "nano-q3"])}
 
     def press(self, lang):
         self.proc.stdin.write("press\n")

@@ -3,7 +3,7 @@
 uv run python -m bench.rust_parity [--n 50]   (cargo build --release -p cadence-nano first)
 
 Any two manifest engines, e.g. the GGUF host on the CPU against MLX:
-CADENCE_GGUF_BACKEND=cpu uv run python -m bench.rust_parity --engines nano-q4 nano-q4-gguf --langs en de es ja --out gguf_cpu
+CADENCE_GGUF_BACKEND=cpu uv run python -m bench.rust_parity --engines nano-q3 nano-q4-gguf --langs en de es ja --out gguf_cpu
 
 Keeps both hosts loaded and alternates clips between them (one request at a time), and
 writes results/<out>/{rows.jsonl,summary.json}: identical-transcript rate, error rate per engine,
@@ -20,7 +20,7 @@ from bench.common import LANGS, RESULTS, ROOT, TRANSCRIPT_MODE, errors, load_fle
 from cadence.asr.base import Hints
 from cadence.host.manager import EngineManager
 
-ENGINES = ["nano-q4", "nano-q4-python"]
+ENGINES = ["nano-q3", "nano-q4-python"]
 
 
 def run(clips):

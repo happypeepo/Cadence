@@ -207,7 +207,7 @@ def e2e_rows():
         apps[meta["app"]] = (meta, scored(read_jsonl(E2E / f"{meta['app']}.jsonl")))
     out, notes = [], []
     names = ["cadence", *APPS]
-    # Until the desktop app exists, the Python stand-in (nano-q4 on the Rust host, AX insert) fills Cadence's cells;
+    # Until the desktop app exists, the Python stand-in (Rust host, AX insert) fills Cadence's cells;
     # its verdicts are tagged so they don't count as product results.
     stand_in = "cadence" not in apps and "fake" in apps
     if stand_in:
@@ -247,7 +247,7 @@ def e2e_rows():
         if app == "fake" and stand_in:
             continue
         x = [r["eos_to_final_ms"] for r in rows if r["eos_to_final_ms"] is not None]
-        who = ("Cadence stand-in (`fake`: Python, nano-q4 on the Rust host, AX insert; not the desktop app)"
+        who = ("Cadence stand-in (`fake`: Python, Rust host, AX insert; not the desktop app)"
                if app == "cadence" and stand_in else TITLES.get(app, app))
         notes.append(f"- {who}: {len(rows)} clips ({meta['sets']}), "
                      f"end of speech to text p50 {np.median(x):.0f} ms, p95 {np.percentile(x, 95):.0f} ms; "
@@ -269,7 +269,7 @@ def main():
     table += [("Wake word false accepts / h, miss rate", "not built yet", *na, "not counted"),
               ("Voice command accuracy", "not built yet", *na, "not counted")]
     heads = [TITLES[a] for a in APPS]
-    lines += ["Lower is better unless stated. Offline rows compare Cadence (nano-q4, Rust host) with the better of Parakeet v3 and "
+    lines += ["Lower is better unless stated. Offline rows compare Cadence (" + meta.get("models", {}).get("cadence", "engine unknown") + ") with the better of Parakeet v3 and "
               "Whisper large-v3-turbo (mlx-audio ports) on the same clips, interleaved. No other app is compared end to end.", "",
               "| Metric | Cadence | " + " | ".join(heads) + " | " + " | ".join(f"vs {h}" for h in heads) + " | Notes |",
               "|---|---|" + "---|" * (2 * len(heads)) + "---|"]
@@ -291,7 +291,8 @@ def main():
     if detail:
         lines += ["", f"Transcript mode `{meta['transcript_mode']}`.", "", "## Offline detail: FLEURS error % by language [95% CI]", ""] + detail
     lines += ["", "## End-to-end", ""] + (notes or ["No end-to-end runs yet."])
-    out = RESULTS / "step2_report.md"
+    out = RESULTS / "step2" / "report.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
 
