@@ -3,12 +3,12 @@
 //! Uses Unix domain sockets (0600) on Unix and named pipes on Windows. Never binds TCP.
 
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -17,11 +17,78 @@ use serde_json::{json, Value};
 const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CONCURRENT_CONNS: usize = 64;
 const DEFAULT_CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
-const REPLY_WAIT_TIMEOUT: Duration = Duration::from_secs(180);
+/// The session gets a fixed allowance after the recording deadline. Leave room for
+/// the desktop to reply before server expiry and for transport before client expiry.
+pub fn finalization_timeout() -> Duration {
+    Duration::from_secs(12)
+}
+
+fn reply_timeout(method: &IpcMethod) -> Duration {
+    match method {
+        IpcMethod::Dictate { timeout_s, .. } =>
+            Duration::from_secs((*timeout_s).clamp(1, 300) + 2) + finalization_timeout(),
+        _ => DEFAULT_CLIENT_TIMEOUT - Duration::from_secs(1),
+    }
+}
 
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
 
-pub type IpcResponder = mpsc::Sender<std::result::Result<Value, (i32, String)>>;
+type Reply = std::result::Result<Value, (i32, String)>;
+#[cfg(unix)]
+type Peer = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type Peer = std::fs::File;
+
+/// The desktop can discard queued or in-flight work when its requester has gone away.
+pub struct IpcResponder {
+    tx: mpsc::Sender<Reply>,
+    peer: Option<Arc<Peer>>,
+    deadline: Option<Instant>,
+}
+
+impl From<mpsc::Sender<Reply>> for IpcResponder {
+    fn from(tx: mpsc::Sender<Reply>) -> Self {
+        Self { tx, peer: None, deadline: None }
+    }
+}
+
+impl IpcResponder {
+    pub fn send(&self, reply: Reply) -> std::result::Result<(), mpsc::SendError<Reply>> {
+        self.tx.send(reply)
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.deadline.is_some_and(|end| Instant::now() >= end)
+            || self.peer.as_deref().is_some_and(peer_closed)
+    }
+}
+
+#[cfg(unix)]
+fn peer_closed(peer: &Peer) -> bool {
+    use std::os::fd::AsRawFd;
+    // A nonblocking peek does not consume the next JSON-RPC line or alter shared fd flags.
+    extern "C" {
+        fn recv(fd: i32, buf: *mut u8, len: usize, flags: i32) -> isize;
+    }
+    const MSG_PEEK: i32 = 2;
+    #[cfg(target_os = "macos")]
+    const MSG_DONTWAIT: i32 = 0x80;
+    #[cfg(not(target_os = "macos"))]
+    const MSG_DONTWAIT: i32 = 0x40; // Linux
+    let mut byte = 0u8;
+    match unsafe { recv(peer.as_raw_fd(), &mut byte, 1, MSG_PEEK | MSG_DONTWAIT) } {
+        0 => true,
+        -1 => !matches!(std::io::Error::last_os_error().kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted),
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn peer_closed(peer: &Peer) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    win_pipe::closed(peer.as_raw_handle())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IpcMethod {
@@ -119,6 +186,11 @@ impl IpcMethod {
 
     pub fn from_wire(method: &str, params: Value) -> std::result::Result<Self, (i32, String)> {
         let invalid = |msg: String| (-32602, msg);
+        if matches!(method, "start" | "toggle" | "cancel" | "stop")
+            && !params.is_null() && !params.as_object().is_some_and(|m| m.is_empty())
+        {
+            return Err(invalid("control takes no arguments".into()));
+        }
         match method {
             "focus" => Ok(Self::Focus),
             "toggle" => Ok(Self::Toggle),
@@ -140,8 +212,9 @@ impl IpcMethod {
             }
             "dictate" => {
                 #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
                 struct Params {
-                    #[serde(default)]
+                    #[serde(default = "return_only")]
                     no_paste: bool,
                     #[serde(default)]
                     language: Option<String>,
@@ -151,6 +224,11 @@ impl IpcMethod {
                     source: String,
                 }
                 let p: Params = parse_params(params).map_err(invalid)?;
+                if !(1..=300).contains(&p.timeout_s)
+                    || p.language.as_deref().is_some_and(|l| !valid_language(l))
+                {
+                    return Err(invalid("expected a language code and a timeout of 1 to 300 seconds".into()));
+                }
                 Ok(Self::Dictate {
                     no_paste: p.no_paste,
                     language: p.language,
@@ -273,6 +351,17 @@ impl OneOrManyStrings {
 
 fn default_history_limit() -> usize {
     20
+}
+
+fn return_only() -> bool {
+    true
+}
+
+fn valid_language(lang: &str) -> bool {
+    let mut parts = lang.split('-');
+    parts.next().is_some_and(|l| (2..=3).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphabetic()))
+        && lang.len() <= 35
+        && parts.all(|part| (1..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 fn default_dictate_timeout() -> u64 {
@@ -408,7 +497,7 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, buf: &mut String, max_bytes: us
     }
 }
 
-fn process_json_rpc_line<F>(line: &str, dispatch: &Arc<Mutex<F>>) -> Option<String>
+fn process_json_rpc_line<F>(line: &str, dispatch: &Arc<Mutex<F>>, peer: &Arc<Peer>) -> Option<String>
 where
     F: FnMut(IpcMethod, IpcResponder) + Send + 'static,
 {
@@ -428,16 +517,19 @@ where
         Err((code, msg)) => return Some(rpc_err(id, code, msg)),
     };
 
+    let timeout = reply_timeout(&ipc_method);
     let (tx, rx) = mpsc::channel();
     {
         let mut guard = match dispatch.lock() {
             Ok(g) => g,
             Err(_) => return Some(rpc_err(id, -32603, "IPC dispatcher lock poisoned")),
         };
-        guard(ipc_method, tx);
+        guard(ipc_method, IpcResponder {
+            tx, peer: Some(Arc::clone(peer)), deadline: Some(Instant::now() + timeout),
+        });
     }
 
-    match rx.recv_timeout(REPLY_WAIT_TIMEOUT) {
+    match rx.recv_timeout(timeout) {
         Ok(Ok(val)) => Some(rpc_ok(id, val)),
         Ok(Err((code, msg))) => Some(rpc_err(id, code, msg)),
         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -588,10 +680,12 @@ where
     handle_rw_pair(stream, writer_stream, dispatch);
 }
 
-fn handle_rw_pair<R: Read, W: Write, F>(reader: R, mut writer: W, dispatch: Arc<Mutex<F>>)
+fn handle_rw_pair<F>(reader: Peer, mut writer: Peer, dispatch: Arc<Mutex<F>>)
 where
     F: FnMut(IpcMethod, IpcResponder) + Send + 'static,
 {
+    let Ok(peer) = reader.try_clone() else { return };
+    let peer = Arc::new(peer);
     let mut buf_reader = BufReader::new(reader);
     let mut line = String::new();
     loop {
@@ -610,7 +704,7 @@ where
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(resp) = process_json_rpc_line(trimmed, &dispatch) {
+        if let Some(resp) = process_json_rpc_line(trimmed, &dispatch, &peer) {
             if writeln!(writer, "{resp}").is_err() || writer.flush().is_err() {
                 break;
             }
@@ -654,6 +748,22 @@ mod win_pipe {
     const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
     const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
     const PIPE_WAIT: u32 = 0x0000_0000;
+    const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
+    const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
+
+    #[repr(C)]
+    struct SecurityAttributes {
+        size: u32,
+        descriptor: *mut c_void,
+        inherit: i32,
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text: *const u16, revision: u32, out: *mut *mut c_void, size: *mut u32
+        ) -> i32;
+    }
     const PIPE_UNLIMITED_INSTANCES: u32 = 255;
     const ERROR_PIPE_CONNECTED: u32 = 535;
     const INVALID_HANDLE_VALUE: isize = -1;
@@ -668,8 +778,11 @@ mod win_pipe {
             nOutBufferSize: u32,
             nInBufferSize: u32,
             nDefaultTimeOut: u32,
-            lpSecurityAttributes: *const c_void,
+            lpSecurityAttributes: *const SecurityAttributes,
         ) -> RawHandle;
+        fn PeekNamedPipe(handle: RawHandle, buffer: *mut c_void, size: u32, read: *mut u32,
+            available: *mut u32, left: *mut u32) -> i32;
+        fn LocalFree(handle: *mut c_void) -> *mut c_void;
         fn ConnectNamedPipe(hNamedPipe: RawHandle, lpOverlapped: *mut c_void) -> i32;
         fn DisconnectNamedPipe(hNamedPipe: RawHandle) -> i32;
         fn FlushFileBuffers(hFile: RawHandle) -> i32;
@@ -680,21 +793,43 @@ mod win_pipe {
         path.as_os_str().encode_wide().chain(Some(0)).collect()
     }
 
-    pub fn create_instance(wide_name: &[u16]) -> std::io::Result<OwnedHandle> {
+    pub fn closed(handle: RawHandle) -> bool {
+        let null = std::ptr::null_mut;
+        unsafe { PeekNamedPipe(handle, std::ptr::null_mut(), 0, null(), null(), null()) == 0 }
+    }
+
+    pub fn create_instance(wide_name: &[u16], first: bool) -> std::io::Result<OwnedHandle> {
+        // Protected DACL granting only the owner access. Reject remote clients independently.
+        let sddl: Vec<_> = "D:P(A;;GA;;;OW)".encode_utf16().chain(Some(0)).collect();
+        let mut attrs = SecurityAttributes {
+            size: std::mem::size_of::<SecurityAttributes>() as u32,
+            descriptor: std::ptr::null_mut(),
+            inherit: 0,
+        };
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(), 1, &mut attrs.descriptor, std::ptr::null_mut()
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
         let handle = unsafe {
             CreateNamedPipeW(
                 wide_name.as_ptr(),
-                PIPE_ACCESS_DUPLEX,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 },
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 64 * 1024,
                 64 * 1024,
                 0,
-                std::ptr::null(),
+                &attrs,
             )
         };
+        let err = std::io::Error::last_os_error();
+        unsafe { LocalFree(attrs.descriptor); }
         if handle as isize == INVALID_HANDLE_VALUE {
-            return Err(std::io::Error::last_os_error());
+            return Err(err);
         }
         Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
     }
@@ -733,7 +868,7 @@ where
 
     let wide = win_pipe::to_wide(path);
     // Create the first pipe instance synchronously so the endpoint exists before start() returns.
-    let first = win_pipe::create_instance(&wide)
+    let first = win_pipe::create_instance(&wide, true)
         .with_context(|| format!("creating Windows named pipe at {}", path.display()))?;
     let active = Arc::new(AtomicUsize::new(0));
 
@@ -744,7 +879,7 @@ where
             while !shutdown.load(Ordering::SeqCst) {
                 let pipe = match next_pipe.take() {
                     Some(p) => p,
-                    None => match win_pipe::create_instance(&wide) {
+                    None => match win_pipe::create_instance(&wide, false) {
                         Ok(p) => p,
                         Err(_) => break,
                     },
@@ -766,12 +901,11 @@ where
                     .name("cadence-ipc-conn".into())
                     .spawn(move || {
                         let _guard = active_guard;
-                        let raw = pipe.as_raw_handle();
                         let file: std::fs::File = pipe.into();
-                        if let Ok(writer) = file.try_clone() {
-                            handle_rw_pair(file, writer, dispatch);
+                        if let (Ok(reader), Ok(writer)) = (file.try_clone(), file.try_clone()) {
+                            handle_rw_pair(reader, writer, dispatch);
                         }
-                        win_pipe::finish_instance(raw);
+                        win_pipe::finish_instance(file.as_raw_handle());
                     });
             }
         })
@@ -806,6 +940,10 @@ impl IpcClient {
 
     pub fn call(&self, method: &IpcMethod) -> Result<Value> {
         let (name, params) = method.to_wire();
+        if matches!(method, IpcMethod::Dictate { .. }) {
+            let timeout = reply_timeout(method) + Duration::from_secs(3);
+            return self.clone().with_timeout(timeout).request(name, params);
+        }
         self.request(name, params)
     }
 
@@ -983,9 +1121,52 @@ mod tests {
     }
 
     #[test]
+    fn dictate_lifetime_covers_long_recordings_and_default_is_text_only() {
+        for secs in [1, 179, 180, 181, 300] {
+            let method = IpcMethod::from_wire("dictate", json!({"timeout_s": secs})).unwrap();
+            assert!(matches!(method, IpcMethod::Dictate { no_paste: true, .. }));
+            let budget = reply_timeout(&method);
+            assert_eq!(budget, Duration::from_secs(secs + 14));
+            assert!(budget > Duration::from_secs(secs) + finalization_timeout());
+        }
+        for invalid in [
+            json!({"timeout_s": 0}), json!({"timeout_s": 301}), json!({"no_paste": 0}),
+            json!({"language": ""}), json!({"language":"en-US "}), json!({"no_past": true})
+        ] {
+            assert!(IpcMethod::from_wire("dictate", invalid).is_err());
+        }
+        assert!(IpcMethod::from_wire("start", json!({"no_paste":true})).is_err());
+        assert!(IpcMethod::from_wire("dictate", json!({"language":"en-GB"})).is_ok());
+        assert!(reply_timeout(&IpcMethod::Status) < DEFAULT_CLIENT_TIMEOUT);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn responder_detects_disconnect_and_expiry_without_consuming_requests() {
+        use std::io::Read;
+        let (mut client, mut server) = Peer::pair().unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let mut reply = IpcResponder { tx, peer: Some(Arc::new(server.try_clone().unwrap())), deadline: None };
+        assert!(!reply.is_closed());
+        client.write_all(b"X").unwrap();
+        assert!(!reply.is_closed());
+        let mut byte = [0];
+        server.read_exact(&mut byte).unwrap();
+        assert_eq!(byte[0], b'X');
+        reply.deadline = Some(Instant::now());
+        assert!(reply.is_closed());
+        reply.deadline = None;
+        drop(client);
+        assert!(reply.is_closed());
+    }
+
+    #[test]
     fn server_and_client_round_trip_and_cleanup_stale_socket() {
         let dir = temp_dir("roundtrip");
+        #[cfg(unix)]
         let sock = dir.join("ctl.sock");
+        #[cfg(windows)]
+        let sock = windows_pipe_path(Some(&format!("test-{}", std::process::id())));
 
         // Pre-create a stale socket file by binding and dropping a listener without unlinking.
         #[cfg(unix)]

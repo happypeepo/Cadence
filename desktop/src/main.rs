@@ -151,15 +151,15 @@ fn print_help() {
          USAGE:\n\
          \tcadence-desktop [OPTIONS]\n\n\
          OPTIONS:\n\
-         \t--toggle                          Toggle active dictation on the running app\n\
+         \t--toggle                          Toggle an external dictation session\n\
          \t--start                           Start dictation on the running app\n\
          \t--stop                            Stop dictation and transcribe\n\
          \t--cancel                          Cancel active dictation without transcribing\n\
          \t--status [--json]                 Show app/engine status\n\
-         \t--last                            Print the most recent dictated text\n\
+         \t--last                            Print the most recent saved text\n\
          \t--history [N] [--json]            Show recent N dictation entries (default 20)\n\
          \t--dictate [--no-paste] [--lang CODE] [--timeout SECS]\n\
-         \t                                  Capture one utterance and print transcript\n\
+         \t                                  Record one utterance with external mic permission\n\
          \t-h, --help                        Print this help\n\
          \t-V, --version                     Print version",
         env!("CARGO_PKG_VERSION")
@@ -285,8 +285,7 @@ fn run_cli(cmd: CliCmd) -> u8 {
             language,
             timeout_s,
         } => {
-            let timed = client.with_timeout(Duration::from_secs(timeout_s.saturating_add(15)));
-            match timed.call(&IpcMethod::Dictate {
+            match client.call(&IpcMethod::Dictate {
                 no_paste,
                 language,
                 timeout_s,
