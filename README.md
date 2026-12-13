@@ -30,7 +30,7 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 </p>
 
 - **macOS 26 (Apple Silicon, default):** Apple SpeechAnalyzer (`apple-speech`) — **0 MB** download, **~100 MB** RAM, 9 languages.
-- **macOS (Apple Silicon, optional / pre-26 default):** Cohere Transcribe Nano 3-bit MLX GPU (`nano-q3`) — **219 MB** once, **~280 MB** RAM (`297 MB` peak), all 14 languages.
+- **macOS (Apple Silicon, optional / pre-26 default):** Cohere Transcribe Nano 3-bit MLX GPU (`nano-q3`) — **219 MB** once, **~280 MB** RAM (`297 MB` peak), all 14 languages. Optional low-memory tier (`nano-q2`): **191 MB** download, **~250 MB** RAM (`270 MB` peak), `7.02%` 14-lang FLEURS, `92–116×` real-time.
 - **Windows & Linux (x64):** Cohere Transcribe Nano `Q4_K_M` GGUF CPU via `transcribe.cpp` (`nano-q4-gguf`) — **335 MB** download (319 MB on disk), **~422 MB** peak RAM, all 14 languages.
 
 **Get started:**
@@ -111,7 +111,7 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 | **Where it runs** | **100% local** (macOS, Win, Linux) | Cloud only (Mac, Win, iOS, Android) | Hybrid: local + cloud (Mac, Win, iOS, Android, Linux) |
 | **Works offline** | **Yes** (all features) | No | Yes (local Whisper / Parakeet / Cohere) |
 | **Price** | **Free, unlimited** | Weekly word cap; Pro **$15/mo** ($12/mo yr) | Free raw Whisper; Pro **$8.49/mo** / $84.99/yr / $250 life |
-| **Local footprint** | **0 MB** (macOS 26) or **219–335 MB** (14 langs) | N/A (cloud) | 75–500 MB (Free); 494 MB–3.0 GB (Pro) |
+| **Local footprint** | **0 MB** (macOS 26) or **191–335 MB** (14 langs) | N/A (cloud) | 75–500 MB (Free); 494 MB–3.0 GB (Pro) |
 | **ESB Open Bench** | **2.90%** LS-Other · **7.76%** AMI · **8.49%** Earn22 | 3.5% LS-Other · 10.6% AMI · 8.6% Earn22 *(raw)* | 2.2% LS-Other · 7.5% AMI · 8.3% Earn22 *(S1 cloud)* |
 | **Speed (RTFx)** | **101–127×** (local MLX GPU) | 5.1× (raw app, 1.28 s wait) | 26× (S1 cloud) · 24× (Cohere) · 118× (Parakeet) |
 | **Hands-free & AI** | **"hey cadence"** + commands + local dict/snippets | Hands-free + "Hey Flow" + cloud LLM rewrite | AI Super Modes + Meetings + local/cloud LLMs (Pro) |

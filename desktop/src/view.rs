@@ -38,6 +38,7 @@ fn engine_name(id: &str) -> &str {
     match id {
         "apple-speech" => "apple speech",
         "nano-q3" => "nano",
+        "nano-q2" => "nano (compact)",
         "nano-q4-gguf" => "nano (cpu)",
         "nano-q4-python" => "nano (python, for testing)",
         other => other,
@@ -52,6 +53,8 @@ fn engine_cost(id: &str) -> Option<(&'static str, &'static str)> {
             "built into macOS 26 · ~100 MB memory while dictating · 7.7% word errors (FLEURS en)"),
         "nano-q3" => ("219 MB download · ~280 MB memory",
             "downloads 219 MB once · ~280 MB memory while running · 5.5% word errors (FLEURS en)"),
+        "nano-q2" => ("191 MB download · ~250 MB memory",
+            "downloads 191 MB once · ~250 MB memory while running · 5.8% word errors (FLEURS en)"),
         "nano-q4-gguf" => ("335 MB download · ~380 MB memory",
             "downloads 335 MB once · ~380 MB memory while running · 5.9% word errors (FLEURS en)"),
         _ => return None,

@@ -197,7 +197,7 @@ def test_repo_manifest_parses_and_builds_without_loading():
     p = Path(__file__).resolve().parent.parent / "models.toml"
     manifest = load_manifest(p)
     # Apple SpeechAnalyzer (macOS 26 default), MLX, GGUF (Windows/Linux), Python reference
-    assert list(manifest) == ["apple-speech", "nano-q3", "nano-q4-gguf", "nano-q4-python"]
+    assert list(manifest) == ["apple-speech", "nano-q3", "nano-q2", "nano-q4-gguf", "nano-q4-python"]
     for id, e in manifest.items():
         if e["family"] in ("router", "apple"):
             continue
