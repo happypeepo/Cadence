@@ -130,12 +130,23 @@ struct HostConfig: Sendable {
 }
 
 @Sendable func info(_ cfg: HostConfig) throws -> [String: Any] {
-    let languages = try blocking {
-        Set(await AppleSpeech.supportedLocales().compactMap { $0.language.languageCode?.identifier }).sorted()
+    // Resolve exactly the same locales that transcribe() uses, including the system default.
+    let (languages, installed, systemLocale) = try blocking {
+        let supported = Set(await AppleSpeech.supportedLocales().compactMap { $0.language.languageCode?.identifier }).sorted()
+        var available: [String] = []
+        for code in supported {
+            if let locale = await resolveLocale(for: code), await AppleSpeech.status(locale) == .installed {
+                available.append(code)
+            }
+        }
+        let system = await resolveLocale(for: nil)
+        if let system, await AppleSpeech.status(system) == .installed { available.append("system") }
+        return (supported, available, system?.identifier(.bcp47) ?? "")
     }
     return ["id": cfg.engineID, "family": "apple", "model": "SpeechTranscriber", "license": cfg.license,
             "disk_bytes": NSNull(),
-            "capabilities": ["languages": languages, "auto_language": false, "hotwords": false,
+            "capabilities": ["languages": languages, "installed": installed, "system_locale": systemLocale,
+                             "auto_language": false, "hotwords": false,
                              "streaming": false, "word_timestamps": false]]
 }
 
@@ -151,7 +162,7 @@ struct HostConfig: Sendable {
         ["text": text, "language": language ?? NSNull(), "engine_id": cfg.engineID, "latency_s": latency,
          "words": NSNull(), "hints_used": [String]()]
     }
-    if samples.isEmpty { return transcript("", 0) }
+    if samples.allSatisfy({ $0 == 0 }) { return transcript("", 0) }
     let start = Date()
     let engineID = cfg.engineID
     let text = try blocking { () async throws -> String in

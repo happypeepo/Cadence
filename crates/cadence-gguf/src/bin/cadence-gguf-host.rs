@@ -211,6 +211,9 @@ fn transcribe_with(
         return Ok(transcript(String::new(), 0.0, vec![]));
     }
     let audio: Vec<f32> = payload.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    if audio.iter().all(|x| *x == 0.0) {
+        return Ok(transcript(String::new(), 0.0, vec![]));
+    }
     // Hints() default is "clean", as in the MLX host.
     let style = match header["hints"]["transcript_mode"].as_str().unwrap_or("clean") {
         "verbatim" => TranscriptStyle::Verbatim,
@@ -427,9 +430,9 @@ mod tests {
     }
 
     #[test]
-    fn short_audio_guard_skips_session_below_320_samples() {
+    fn short_audio_and_digital_silence_skip_inference_but_quiet_audio_passes() {
         let header = json!({"op": "transcribe", "language": "en"});
-        for n_samples in [0usize, 1, 319] {
+        for n_samples in [0usize, 1, 319, 320, 4000, 8000, 24000] {
             let payload = vec![0u8; n_samples * 4];
             let res = transcribe_with("gguf-test", &header, &payload, |_, _| {
                 panic!("session should not run for {n_samples} samples");
@@ -441,7 +444,7 @@ mod tests {
             assert_eq!(res["hints_used"], json!([]));
         }
 
-        let payload_320 = vec![0u8; 320 * 4];
+        let payload_320 = 0.00001_f32.to_le_bytes().repeat(320);
         let mut called = false;
         let res = transcribe_with("gguf-test", &header, &payload_320, |audio, opts| {
             called = true;

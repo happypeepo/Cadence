@@ -325,6 +325,11 @@ impl Dictionary {
             };
         }
 
+        self.replace_words(text)
+    }
+
+    /// No snippets or clipboard access for return-only requests and retries.
+    pub fn replace_words(&mut self, text: &str) -> ApplyOutcome {
         if self.dirty {
             self.matcher = ReplacementMatcher::build(&self.config.replacements, &self.workspace_overlay);
             self.dirty = false;
@@ -334,7 +339,7 @@ impl Dictionary {
         ApplyOutcome { text, matched_snippet: None, replacements_applied }
     }
 
-    fn match_snippet(&self, text: &str) -> Option<&SnippetRule> {
+    pub(crate) fn match_snippet(&self, text: &str) -> Option<&SnippetRule> {
         if self.config.snippets.is_empty() {
             return None;
         }
@@ -630,6 +635,16 @@ case_sensitive = false
         assert_eq!(after.text, "edit insert dot rs in CadenceUser");
 
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn return_only_applies_vocabulary_without_expanding_a_matching_snippet() {
+        let mut dict = Dictionary::load(std::path::PathBuf::new());
+        dict.add_snippet("hello".into(), "{{clipboard}}".into(), false);
+        dict.add_replacement(vec!["hello".into()], "Hello!".into(), false);
+        assert_eq!(dict.apply("hello", Some("private")).text, "private");
+        assert_eq!(dict.replace_words("hello").text, "Hello!");
+        assert!(dict.replace_words("hello").matched_snippet.is_none());
     }
 
     #[test]

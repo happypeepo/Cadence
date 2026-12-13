@@ -191,7 +191,7 @@ impl Engine {
             json!({"text": text, "language": language, "engine_id": self.a.engine_id, "latency_s": latency,
                    "words": null, "hints_used": used})
         };
-        if audio.is_empty() {
+        if audio.iter().all(|x| *x == 0.0) {
             return Ok(transcript(String::new(), 0.0, vec![]));
         }
         let mode = header["hints"]["transcript_mode"].as_str().unwrap_or("clean"); // Hints() default
