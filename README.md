@@ -30,7 +30,7 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 </p>
 
 - **macOS 26 (Apple Silicon, default):** Apple SpeechAnalyzer (`apple-speech`) — **0 MB** download, **~100 MB** RAM, 9 languages.
-- **macOS (Apple Silicon, optional / pre-26 default):** Cohere Transcribe Nano 3-bit MLX GPU (`nano-q3`) — **219 MB** once, **~280 MB** RAM (`297 MB` peak), all 14 languages.
+- **macOS (Apple Silicon, optional / pre-26 default):** [Cohere Transcribe Nano 3-bit MLX GPU](https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit) (`nano-q3`) — **219 MB** once, **~280 MB** RAM (`297 MB` peak), all 14 languages.
 - **Windows & Linux (x64):** Cohere Transcribe Nano `Q4_K_M` GGUF CPU via `transcribe.cpp` (`nano-q4-gguf`) — **335 MB** download (319 MB on disk), **~422 MB** peak RAM, all 14 languages.
 
 **Get started:**
@@ -44,7 +44,7 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 - **Unsigned builds:** On macOS, open **System Settings → Privacy & Security → Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/Cadence.app`). On Windows SmartScreen, choose **More info → Run anyway**.
 - **Permissions:** Allow Microphone access everywhere. On macOS, grant **Accessibility** so Cadence can paste, listen for global `Esc` cancel, and bind bare-modifier push-to-talk.
 - **Linux:** Needs X11 or Wayland libraries, ALSA, and `libxdo` (the `.deb` installs them). Wayland paste uses `wl-copy` with `wtype` / `ydotool` / `dotool`, or bind `cadence-desktop --toggle` / `SIGUSR1`.
-- **Verification status:** `nano-q3` MLX is verified end-to-end (ESB + 14-language FLEURS holdouts, release runtime host); `apple-speech` is verified over its socket on macOS 26.6; Windows & Linux GGUF builds are CI-built only (not yet run on real Windows/Linux hardware). Intel Macs and Windows/Linux GPU backends (Vulkan, CUDA) are not built. Models verify SHA-256 on download and run offline afterward.
+- **Verification status:** `nano-q3` MLX is verified end-to-end (ESB + 14-language FLEURS holdouts, release runtime host); `apple-speech` is verified over its socket on macOS 26.6; Windows & Linux GGUF builds are CI-built only (not yet run on real Windows/Linux hardware). Intel Macs and Windows/Linux GPU backends (Vulkan, CUDA) are not built. Models verify SHA-256 on download and run offline afterward. Standalone 2-bit MLX weights ([`cohere-transcribe-2.0-nano-2bit`](https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-2bit), `191 MB`) are also published on Hugging Face for custom use (not bundled in the app).
 
 </details>
 
@@ -140,7 +140,7 @@ flowchart LR
 
 - **Two-process isolation:** The Rust [cpui](https://github.com/DEEIX-AI/cpui) desktop app owns capture, VAD, wake word, pause segmentation, dictionary, history, and non-destructive paste; `EngineManager` supervises the speech host over a Unix socket / loopback TCP with health checks and zero-downtime hot-swap.
 - **Pluggable hosts ([`models.toml`](models.toml)):** `cadence-nano` (MLX GPU, Apple Silicon), `cadence-apple-host` (Swift, macOS 26 SpeechAnalyzer), and `cadence-gguf` (`Q4_K_M` CPU, Windows/Linux).
-- **Reference parity:** Rust MLX matches the Python `mlx-audio` reference on 96.4% of 140 test clips (6.37% vs 6.29% error).
+- **Reference parity:** Rust MLX matches the Python `mlx-audio` reference on 96.4% of 140 test clips (6.37% vs 6.29% error, measured on Q4).
 
 <details>
 <summary>Tech stack & repository layout</summary>
