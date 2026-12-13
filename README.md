@@ -166,10 +166,6 @@ Full decisions and architecture: [`docs/plan.md`](docs/plan.md) · [`docs/v0.2-p
 
 </details>
 
-Full decisions and architecture: [`docs/plan.md`](docs/plan.md)
-
-</details>
-
 ## License
 
 PolyForm Noncommercial 1.0.0 — see [`LICENSE`](LICENSE). Model weights retain their respective licenses (listed in [`models.toml`](models.toml) and [`docs/plan.md`](docs/plan.md)).
