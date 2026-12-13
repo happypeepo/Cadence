@@ -1,0 +1,19 @@
+{
+  "name": "cadence",
+  "version": "0.2.0",
+  "description": "Local offline voice dictation, workspace vocabulary sync, custom snippets, and searchable dictation history for Claude Code via Cadence.",
+  "author": {
+    "name": "Cadence",
+    "url": "https://github.com/happypeepo/Cadence"
+  },
+  "repository": "https://github.com/happypeepo/Cadence",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "keywords": [
+    "voice",
+    "dictation",
+    "speech-to-text",
+    "local",
+    "offline",
+    "mcp"
+  ]
+}

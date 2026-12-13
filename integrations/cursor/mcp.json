@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "cadence": {
+      "command": "cadence-mcp",
+      "args": []
+    }
+  }
+}

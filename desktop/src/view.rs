@@ -9,8 +9,10 @@ use cadence_notch::{bar_heights, level_from_rms, Phase};
 use cpui::{BaseColor, Color, FontSpec, Options, Theme, Ui};
 
 use crate::commands::language_name;
-use crate::hotkey::{self, Mode};
-use crate::{Cadence, CalibrationState, EngineState, ENROLL_TAKES, LANGUAGES};
+use crate::history::{AudioRetention, HistoryEntry};
+use crate::hotkey::{self, Mode, ModifierKey};
+use crate::media::MediaAction;
+use crate::{Cadence, CalibrationState, EngineState, Tab, ENROLL_TAKES, LANGUAGES};
 
 const KEY_WIDTH: f32 = 112.0;
 const VALUE_WIDTH: f32 = 230.0;
@@ -78,10 +80,39 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
     }
 
     let keys_text = hotkey::display(&app.settings.hotkey);
+    let prev_tab = app.tab;
 
-    ui.column().w_fill().h_fill().p(PAD).gap(16).children(|ui| {
-        wordmark(ui, ok);
+    ui.column().w_fill().h_fill().p(PAD).gap(12).children(|ui| {
+        ui.row().w_fill().items_center().justify_between().children(|ui| {
+            wordmark(ui, ok);
+        });
 
+        ui.tabs(
+            &mut app.tab,
+            &[(Tab::Home, "home"), (Tab::History, "history"), (Tab::Dictionary, "dictionary")],
+        )
+        .line();
+
+        if prev_tab != app.tab {
+            match app.tab {
+                Tab::History => app.refresh_clip_usage(),
+                Tab::Dictionary => {
+                    app.dictionary.reload_if_changed();
+                }
+                Tab::Home => {}
+            }
+        }
+
+        match app.tab {
+            Tab::Home => draw_home(app, ui, &keys_text, &t, ok, bad),
+            Tab::History => draw_history(app, ui, ok, bad),
+            Tab::Dictionary => draw_dictionary(app, ui, bad),
+        }
+    });
+}
+
+fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok: Color, bad: Color) {
+    ui.scroll().w_fill().h_fill().gap(14).scrollbar_gutter().children(|ui| {
         // welcome box, like a terminal app's banner
         ui.column().w_fill().px(16).py(12).gap(6).border(1, ok).rounded(8).children(|ui| {
             ui.row().gap(8).children(|ui| {
@@ -123,7 +154,7 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
             None => {
                 ui.column().gap(4).children(|ui| {
                     ui.text("Tips for getting started:").muted();
-                    ui.text(format_args!(" 1. Click into any app where you type")).muted();
+                    ui.text(" 1. Click into any app where you type").muted();
                     ui.text(format_args!(" 2. Hold {keys_text} and talk, then let go")).muted();
                     ui.text(" 3. Your words are typed in for you").muted();
                 });
@@ -143,13 +174,29 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
                         app.capturing_hotkey = false;
                     }
                 } else {
-                    ui.text(&keys_text).w(VALUE_WIDTH);
+                    ui.text(keys_text).w(VALUE_WIDTH);
                     if ui.button("change").ghost().small().aria_label("Change the dictation shortcut").clicked() {
                         app.save_error = None;
                         app.capturing_hotkey = true;
                     }
                 }
             });
+
+            if app.capturing_hotkey {
+                ui.row().gap(6).items_center().children(|ui| {
+                    ui.text("  quick pick").muted().w(KEY_WIDTH);
+                    for (mk, label) in [
+                        (ModifierKey::RightOption, "Right ⌥"),
+                        (ModifierKey::Fn, "Fn"),
+                        (ModifierKey::CapsLock, "Caps Lock"),
+                    ] {
+                        if ui.button(label).outline().small().clicked() {
+                            app.capturing_hotkey = false;
+                            next.hotkey = mk.canonical().to_string();
+                        }
+                    }
+                });
+            }
 
             const MODES: [(Mode, &str); 2] = [
                 (Mode::Hold, "hold to talk"),
@@ -223,6 +270,42 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
                 }
             });
 
+            cycle_row(ui, "sound cues", &mut next.sound_cues, &TOGGLES);
+
+            const MEDIA_OPTS: [(MediaAction, &str); 3] = [
+                (MediaAction::Keep, "keep"),
+                (MediaAction::Duck, "duck"),
+                (MediaAction::Pause, "pause"),
+            ];
+            cycle_row(ui, "media audio", &mut next.media_action, &MEDIA_OPTS);
+
+            const RETENTION_OPTS: [(AudioRetention, &str); 5] = [
+                (AudioRetention::Off, "off"),
+                (AudioRetention::OneWeek, "1 week"),
+                (AudioRetention::OneMonth, "1 month"),
+                (AudioRetention::ThreeMonths, "3 months"),
+                (AudioRetention::SixMonths, "6 months"),
+            ];
+            cycle_row(ui, "audio clips", &mut next.audio_retention, &RETENTION_OPTS);
+            let (clip_count, clip_bytes) = app.clip_usage;
+            let clip_mb = clip_bytes as f64 / 1_000_000.0;
+            ui.row().gap(6).items_center().children(|ui| {
+                ui.text("").w(KEY_WIDTH);
+                ui.text(format_args!("{clip_count} clips · {clip_mb:.1} MB")).muted().text_sm();
+                if clip_count > 0 && ui.button("clear clips").ghost().small().clicked() {
+                    app.clear_history_clips();
+                }
+            });
+
+            cycle_row(ui, "launch at login", &mut next.launch_at_login, &TOGGLES);
+            cycle_row(ui, "agent mic access", &mut next.allow_agent_mic_trigger, &TOGGLES);
+
+            let sock_label = if app.ipc_active { "socket active" } else { "socket off" };
+            ui.row().gap(4).items_center().children(|ui| {
+                ui.text("  integrations").muted().w(KEY_WIDTH);
+                ui.text(format_args!("{sock_label} · local IPC (optional cadence-mcp)")).muted().text_sm().truncate();
+            });
+
             if let Some(e) = &app.save_error {
                 ui.text(format_args!("  ✗ {e}")).text_color(bad);
             }
@@ -230,63 +313,354 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
                 app.apply(next);
             }
         });
+    });
 
-        ui.spacer();
-
-        // the prompt box: what to do right now
-        ui.column().w_fill().gap(6).children(|ui| {
-            if let EngineState::Failed(e) = app.engine.clone() {
-                ui.row().gap(8).items_center().children(|ui| {
-                    ui.text(format_args!("✗ engine stopped: {e}")).text_color(bad).truncate();
-                    if ui.button("retry").ghost().small().clicked() {
-                        app.start_engine();
-                    }
-                });
-            }
-            let starting = matches!(app.engine, EngineState::Starting);
-            if let Some(note) = app.note.as_ref().filter(|_| !starting) {
-                ui.text(format_args!("✗ {note}")).text_color(bad);
-            }
-            let (border, prompt) = match (&app.engine, &app.calibration, app.listening, app.transcribing, app.settings.mode) {
-                (_, CalibrationState::Preparing, ..) => (ok, "preparing wake-word calibration…".to_string()),
-                (_, CalibrationState::Listening { done, total, hint }, ..) => (bad, format!("({}/{total}) {hint}", done + 1)),
-                (_, CalibrationState::Saving, ..) => (ok, "saving your voice profile…".to_string()),
-                (_, _, true, _, Mode::Hold) => (bad, format!("listening… let go of {keys_text} to finish")),
-                (_, _, true, _, Mode::Toggle) => (bad, format!("listening… press {keys_text} to finish")),
-                (_, _, _, true, _) => (ok, "turning speech into text…".to_string()),
-                // the note is the model download's progress while it lasts
-                (EngineState::Starting, ..) => (t.border, app.note.clone().unwrap_or_else(|| "loading the speech model…".into())),
-                (EngineState::Failed(_), ..) => (t.border, "dictation is off until the engine runs".to_string()),
-                (_, _, _, _, Mode::Hold) if app.settings.wake_word => (t.border_strong, format!("say \"hey cadence\" or hold {keys_text}")),
-                (_, _, _, _, Mode::Toggle) if app.settings.wake_word => (t.border_strong, format!("say \"hey cadence\" or press {keys_text}")),
-                (_, _, _, _, Mode::Hold) => (t.border_strong, format!("hold {keys_text} and talk")),
-                (_, _, _, _, Mode::Toggle) => (t.border_strong, format!("press {keys_text} and talk")),
-            };
-            ui.row().w_fill().px(12).py(10).gap(8).border(1, border).rounded(8).children(|ui| {
-                ui.text(">").text_color(ok);
-                ui.text(prompt);
-            });
-            if starting {
-                if let Some(f) = app.startup_progress {
-                    ui.progress(f as f64).w_fill();
+    // the prompt box: what to do right now
+    ui.column().w_fill().gap(6).children(|ui| {
+        if let EngineState::Failed(e) = app.engine.clone() {
+            ui.row().gap(8).items_center().children(|ui| {
+                ui.text(format_args!("✗ engine stopped: {e}")).text_color(bad).truncate();
+                if ui.button("retry").ghost().small().clicked() {
+                    app.start_engine();
                 }
-            }
-            let (dot, colour, state) = match (&app.engine, app.listening, app.transcribing) {
-                (EngineState::Failed(_), ..) => ("✗", bad, "engine stopped"),
-                (EngineState::Starting, ..) => ("◌", t.muted_foreground, "starting"),
-                (_, true, _) => ("●", bad, "listening"),
-                (_, _, true) => ("◐", ok, "transcribing"),
-                (EngineState::Ready(_), ..) => ("●", ok, "ready"),
-            };
-            ui.row().w_fill().px(4).justify_between().children(|ui| {
-                ui.row().gap(6).children(|ui| {
-                    ui.text(dot).text_color(colour).text_sm();
-                    ui.text(state).muted().text_sm();
-                });
-                ui.text("nothing leaves this computer").muted().text_sm();
             });
+        }
+        let starting = matches!(app.engine, EngineState::Starting);
+        if let Some(note) = app.note.as_ref().filter(|_| !starting) {
+            ui.text(format_args!("✗ {note}")).text_color(bad);
+        }
+        let (border, prompt) = match (&app.engine, &app.calibration, app.listening, app.transcribing, app.settings.mode) {
+            (_, CalibrationState::Preparing, ..) => (ok, "preparing wake-word calibration…".to_string()),
+            (_, CalibrationState::Listening { done, total, hint }, ..) => (bad, format!("({}/{total}) {hint}", done + 1)),
+            (_, CalibrationState::Saving, ..) => (ok, "saving your voice profile…".to_string()),
+            (_, _, true, _, Mode::Hold) => (bad, format!("listening… let go of {keys_text} to finish")),
+            (_, _, true, _, Mode::Toggle) => (bad, format!("listening… press {keys_text} to finish")),
+            (_, _, _, true, _) => (ok, "turning speech into text…".to_string()),
+            // the note is the model download's progress while it lasts
+            (EngineState::Starting, ..) => (t.border, app.note.clone().unwrap_or_else(|| "loading the speech model…".into())),
+            (EngineState::Failed(_), ..) => (t.border, "dictation is off until the engine runs".to_string()),
+            (_, _, _, _, Mode::Hold) if app.settings.wake_word => (t.border_strong, format!("say \"hey cadence\" or hold {keys_text}")),
+            (_, _, _, _, Mode::Toggle) if app.settings.wake_word => (t.border_strong, format!("say \"hey cadence\" or press {keys_text}")),
+            (_, _, _, _, Mode::Hold) => (t.border_strong, format!("hold {keys_text} and talk")),
+            (_, _, _, _, Mode::Toggle) => (t.border_strong, format!("press {keys_text} and talk")),
+        };
+        ui.row().w_fill().px(12).py(10).gap(8).border(1, border).rounded(8).children(|ui| {
+            ui.text(">").text_color(ok);
+            ui.text(prompt);
+        });
+        if starting {
+            if let Some(f) = app.startup_progress {
+                ui.progress(f as f64).w_fill();
+            }
+        }
+        let (dot, colour, state) = match (&app.engine, app.listening, app.transcribing) {
+            (EngineState::Failed(_), ..) => ("✗", bad, "engine stopped"),
+            (EngineState::Starting, ..) => ("◌", t.muted_foreground, "starting"),
+            (_, true, _) => ("●", bad, "listening"),
+            (_, _, true) => ("◐", ok, "transcribing"),
+            (EngineState::Ready(_), ..) => ("●", ok, "ready"),
+        };
+        ui.row().w_fill().px(4).justify_between().children(|ui| {
+            ui.row().gap(6).children(|ui| {
+                ui.text(dot).text_color(colour).text_sm();
+                ui.text(state).muted().text_sm();
+            });
+            ui.text("nothing leaves this computer").muted().text_sm();
         });
     });
+}
+
+fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>, ok: Color, bad: Color) {
+    let (entries, total): (Vec<HistoryEntry>, usize) = match &app.history {
+        Some(h) => {
+            let guard = h.lock().unwrap();
+            let items = guard.search(&app.history_query, 200).into_iter().cloned().collect();
+            (items, guard.entries().len())
+        }
+        None => (Vec::new(), 0),
+    };
+
+    ui.row().w_fill().gap(6).items_center().children(|ui| {
+        ui.text_input(&mut app.history_query)
+            .placeholder("search history…")
+            .small()
+            .clearable()
+            .w_fill();
+        if ui.button("clear clips").ghost().small().disabled(app.clip_usage.0 == 0).clicked() {
+            app.clear_history_clips();
+        }
+        if ui.button("clear all").ghost().small().disabled(total == 0).clicked() {
+            app.clear_history_all();
+        }
+    });
+
+    if let Some(note) = &app.note {
+        ui.text(format_args!("✗ {note}")).text_color(bad).text_sm();
+    }
+
+    let engine_ready = matches!(app.engine, EngineState::Ready(_));
+    let any_retranscribing = app.retranscribing_id.is_some();
+
+    ui.scroll().w_fill().h_fill().gap(8).scrollbar_gutter().children(|ui| {
+        if entries.is_empty() {
+            let msg = if app.history_query.trim().is_empty() {
+                "no dictation history yet"
+            } else {
+                "no matching transcripts"
+            };
+            ui.text(msg).muted();
+            return;
+        }
+
+        for entry in &entries {
+            let id = entry.id.clone();
+            let text = entry.text.clone();
+            let has_clip = entry.clip_file.is_some();
+            let is_playing = app.playing_clip_id.as_deref() == Some(id.as_str());
+            let is_retranscribing = app.retranscribing_id.as_deref() == Some(id.as_str());
+            let copied = app
+                .history_copied_id
+                .as_ref()
+                .is_some_and(|(cid, at)| cid == &id && at.elapsed() < Duration::from_millis(1500));
+
+            ui.key(&id, |ui| {
+                ui.column().w_fill().px(10).py(8).gap(4).bordered().children(|ui| {
+                    ui.row().w_fill().gap(8).items_center().justify_between().children(|ui| {
+                        let ts = format_timestamp_ms(entry.created_at_ms);
+                        let lang = entry.language.as_deref().unwrap_or("auto");
+                        let mut meta = format!("{ts} · {} · {lang}", engine_name(&entry.engine));
+                        if entry.is_command {
+                            meta.push_str(" · cmd");
+                        }
+                        if entry.paste_failed {
+                            meta.push_str(" · paste failed");
+                        }
+                        ui.text(meta).muted().text_sm().truncate();
+                        if is_retranscribing {
+                            ui.text("re-transcribing…").text_color(ok).text_sm();
+                        }
+                    });
+
+                    let display_text = if text.is_empty() { "(no speech heard)" } else { text.as_str() };
+                    ui.text(display_text).selectable();
+
+                    ui.row().w_fill().gap(4).items_center().children(|ui| {
+                        if ui.button(if copied { "copied" } else { "copy" }).ghost().small().clicked() {
+                            ui.copy_text(&text);
+                            app.history_copied_id = Some((id.clone(), std::time::Instant::now()));
+                            ui.request_repaint_after(Duration::from_millis(1600));
+                        }
+                        if ui.button("paste").ghost().small().disabled(text.is_empty()).clicked() {
+                            app.paste_history_text(&text);
+                        }
+                        if has_clip {
+                            let play_label = if is_playing { "■" } else { "▶" };
+                            if ui
+                                .button(play_label)
+                                .ghost()
+                                .small()
+                                .aria_label(if is_playing { "Stop replay" } else { "Replay clip" })
+                                .clicked()
+                            {
+                                app.toggle_replay(&id);
+                            }
+                            if ui
+                                .button("↻")
+                                .ghost()
+                                .small()
+                                .disabled(!engine_ready || any_retranscribing)
+                                .aria_label("Re-transcribe clip")
+                                .clicked()
+                            {
+                                app.retranscribe_entry(&id);
+                            }
+                        }
+                        ui.spacer();
+                        if ui.button("×").ghost().small().aria_label("Delete entry").clicked() {
+                            app.delete_history_entry(&id);
+                        }
+                    });
+                });
+            });
+        }
+    });
+}
+
+fn draw_dictionary(app: &mut Cadence, ui: &mut Ui<'_>, bad: Color) {
+    let overlay_count = app.dictionary.workspace_overlay().len();
+    ui.row().w_fill().gap(8).items_center().justify_between().children(|ui| {
+        let ws_label = match &app.workspace_vocab_name {
+            Some(ws) => format!("workspace overlay: {overlay_count} rules ({ws})"),
+            None => format!("workspace overlay: {overlay_count} rules"),
+        };
+        ui.text(ws_label).muted().text_sm().truncate();
+        if ui.button("open dictionary.toml").outline().small().clicked() {
+            app.open_dictionary_file();
+        }
+    });
+
+    if let Some(e) = &app.save_error {
+        ui.text(format_args!("✗ {e}")).text_color(bad).text_sm();
+    }
+
+    let replacements = app.dictionary.replacements().to_vec();
+    let snippets = app.dictionary.snippets().to_vec();
+
+    ui.scroll().w_fill().h_fill().gap(14).scrollbar_gutter().children(|ui| {
+        ui.column().w_fill().gap(6).children(|ui| {
+            ui.text("Replacements").font_semibold();
+            let mut add_rep = false;
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                ui.text_input(&mut app.dict_from_input)
+                    .placeholder("spoken (a, b)")
+                    .small()
+                    .w_fill();
+                ui.text("→").muted();
+                if ui
+                    .text_input(&mut app.dict_to_input)
+                    .placeholder("written")
+                    .small()
+                    .w_fill()
+                    .submitted()
+                {
+                    add_rep = true;
+                }
+                if ui.button("add").outline().small().clicked() {
+                    add_rep = true;
+                }
+            });
+            if add_rep {
+                let from = std::mem::take(&mut app.dict_from_input);
+                let to = std::mem::take(&mut app.dict_to_input);
+                app.add_dictionary_replacement(&from, &to);
+            }
+
+            if replacements.is_empty() {
+                ui.text("no custom replacements yet").muted().text_sm();
+            } else {
+                for (idx, rule) in replacements.iter().enumerate() {
+                    ui.key(("rep", idx), |ui| {
+                        ui.row().w_fill().px(8).py(4).gap(8).items_center().bordered().children(|ui| {
+                            let from_str = rule.from.join(", ");
+                            ui.text(format_args!("{from_str} → {}", rule.to)).truncate().w_fill();
+                            if ui.button("×").ghost().small().aria_label("Remove replacement").clicked() {
+                                app.remove_dictionary_replacement(idx);
+                            }
+                        });
+                    });
+                }
+            }
+        });
+
+        ui.column().w_fill().gap(6).children(|ui| {
+            ui.text("Snippets").font_semibold();
+            let mut add_snip = false;
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                ui.text_input(&mut app.snippet_trigger_input)
+                    .placeholder("trigger")
+                    .small()
+                    .w(140);
+                if ui
+                    .text_input(&mut app.snippet_body_input)
+                    .placeholder("body ({{date}}, {{clipboard}})")
+                    .small()
+                    .w_fill()
+                    .submitted()
+                {
+                    add_snip = true;
+                }
+                if ui.button("add").outline().small().clicked() {
+                    add_snip = true;
+                }
+            });
+            if add_snip {
+                let trigger = std::mem::take(&mut app.snippet_trigger_input);
+                let body = std::mem::take(&mut app.snippet_body_input);
+                app.add_dictionary_snippet(&trigger, &body);
+            }
+
+            if snippets.is_empty() {
+                ui.text("no voice snippets yet").muted().text_sm();
+            } else {
+                for (idx, snip) in snippets.iter().enumerate() {
+                    ui.key(("snip", idx), |ui| {
+                        ui.row().w_fill().px(8).py(4).gap(8).items_center().bordered().children(|ui| {
+                            ui.text(format_args!("{} → {}", snip.trigger, snip.body)).truncate().w_fill();
+                            if ui.button("×").ghost().small().aria_label("Remove snippet").clicked() {
+                                app.remove_dictionary_snippet(idx);
+                            }
+                        });
+                    });
+                }
+            }
+        });
+    });
+}
+
+fn format_timestamp_ms(ms: u64) -> String {
+    let secs = (ms / 1000) as i64;
+    #[cfg(unix)]
+    if let Some(formatted) = unix_format_ts(secs) {
+        return formatted;
+    }
+    utc_format_ts(secs)
+}
+
+#[cfg(unix)]
+fn unix_format_ts(secs: i64) -> Option<String> {
+    use std::ffi::{c_char, c_int, c_long};
+    #[repr(C)]
+    struct Tm {
+        tm_sec: c_int,
+        tm_min: c_int,
+        tm_hour: c_int,
+        tm_mday: c_int,
+        tm_mon: c_int,
+        tm_year: c_int,
+        tm_wday: c_int,
+        tm_yday: c_int,
+        tm_isdst: c_int,
+        tm_gmtoff: c_long,
+        tm_zone: *const c_char,
+    }
+    unsafe extern "C" {
+        fn localtime_r(timep: *const c_long, result: *mut Tm) -> *mut Tm;
+    }
+    let timep = c_long::try_from(secs).ok()?;
+    let mut out = std::mem::MaybeUninit::<Tm>::zeroed();
+    let ptr = unsafe { localtime_r(&timep, out.as_mut_ptr()) };
+    if ptr.is_null() {
+        return None;
+    }
+    let tm = unsafe { out.assume_init() };
+    Some(format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    ))
+}
+
+fn utc_format_ts(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let day_secs = secs.rem_euclid(86_400);
+    let hour = day_secs / 3600;
+    let min = (day_secs % 3600) / 60;
+    let sec = day_secs % 60;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02}")
 }
 
 /// CADENCE in 5-row block letters: `#` is a filled cell.

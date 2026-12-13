@@ -6,11 +6,20 @@
 //! from the standalone `tray-icon` and `global-hotkey` crates. Everything that touches them, AppKit or cpui
 //! runs on the main thread in `App::update` / `App::ui`; worker threads only send a `Msg` and wake the app.
 
+pub mod audio_out;
+pub mod autostart;
 pub mod capture;
 pub mod commands;
+pub mod dictionary;
 pub mod engine;
+pub mod history;
 pub mod insert;
+pub mod ipc;
+#[cfg(unix)]
+pub mod signals;
 pub mod hotkey;
+pub mod media;
+pub mod modkey;
 pub mod segment;
 pub mod vad;
 pub mod wakeword;
@@ -30,19 +39,42 @@ use std::time::{Duration, Instant};
 use cpui::{App, AppControl, Options, Ui, Waker, Window};
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use serde_json::json;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{TrayIcon, TrayIconBuilder};
 
+use audio_out::{AudioOut, SoundCue};
 use cadence_notch::{Notch, Phase};
 use commands::Command;
+use dictionary::{Dictionary, ReplacementRule};
 use engine::{EngineError, EngineManager, Entry};
-use hotkey::Action;
+use history::{AudioRetention, HistoryEntry, HistoryStore, UtteranceSource};
+use hotkey::{Action, HotkeySpec};
+use ipc::{IpcMethod, IpcResponder, IpcServer};
+use media::{MediaAction, MediaGuard};
+use modkey::ModKeyWatcher;
 use segment::Segmenter;
 use settings::Settings;
+#[cfg(unix)]
+use signals::{PidFile, SignalAction, SignalWatcher};
 use vad::{EndpointPipeline, SileroVad, TurnConfig, TurnEvent};
 use wakeword::{WakeWordConfig, WakeWordDetector, WakeWordProfile};
 
 pub const ENROLL_TAKES: usize = 5;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Home,
+    History,
+    Dictionary,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopMode {
+    Transcribe,
+    Cancel,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CalibrationState {
@@ -134,6 +166,7 @@ pub fn config_dir() -> PathBuf {
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Last {
     pub text: String,
+    pub raw_text: String,
     pub audio_s: f64,
     /// Engine time for the whole utterance (sum of segments).
     pub engine_ms: f64,
@@ -151,9 +184,16 @@ pub enum EngineState {
     Failed(String),
 }
 
+struct PendingDictate {
+    gen: u64,
+    no_paste: bool,
+    reply: IpcResponder,
+}
+
 enum Msg {
     Hotkey(bool),
     StopRecording,
+    CancelRecording,
     Menu(String),
     Engine { gen: u64, id: String, swap_from: Option<String>, result: Result<String, String> },
     /// Model download or host startup progress for engine `id`.
@@ -166,7 +206,16 @@ enum Msg {
     WakeTriggered,
     WakeTranscribing,
     DevicesChanged,
-    Transcribed(Result<Last, String>),
+    Transcribed(Result<(Last, Option<Vec<f32>>), String>),
+    ClipSaved { id: String, clip_file: String },
+    HistoryPruned,
+    ReplayFinished(String),
+    Retranscribed { id: String, engine: String, language: Option<String>, result: Result<String, String> },
+    Ipc(IpcMethod, IpcResponder),
+    #[cfg(unix)]
+    Signal(SignalAction),
+    DictateTimeout(u64),
+    PruneAudio,
     PasteFailed(String),
     RestoreClipboard { text: String, saved: insert::Saved },
     HideNotchMessage(u64),
@@ -175,6 +224,8 @@ enum Msg {
 enum DeadlineJob {
     RestoreClipboard { text: String, saved: insert::Saved },
     HideNotchMessage { gen: u64 },
+    DictateTimeout { gen: u64 },
+    PruneAudio,
 }
 
 struct DeadlineState {
@@ -243,6 +294,8 @@ impl DeadlineWorker {
                     let msg = match job {
                         DeadlineJob::RestoreClipboard { text, saved } => Msg::RestoreClipboard { text, saved },
                         DeadlineJob::HideNotchMessage { gen } => Msg::HideNotchMessage(gen),
+                        DeadlineJob::DictateTimeout { gen } => Msg::DictateTimeout(gen),
+                        DeadlineJob::PruneAudio => Msg::PruneAudio,
                     };
                     let _ = tx.send(msg);
                 }
@@ -271,6 +324,34 @@ impl DeadlineWorker {
         if !st.stop {
             st.jobs.retain(|(_, j)| !matches!(j, DeadlineJob::HideNotchMessage { .. }));
             st.jobs.push((Instant::now() + delay, DeadlineJob::HideNotchMessage { gen }));
+            cvar.notify_one();
+        }
+    }
+
+    fn schedule_dictate_timeout(&mut self, delay: Duration, gen: u64) {
+        self.ensure_started();
+        let (lock, cvar) = &*self.state;
+        let mut st = lock.lock().unwrap();
+        if !st.stop {
+            st.jobs.retain(|(_, j)| !matches!(j, DeadlineJob::DictateTimeout { .. }));
+            st.jobs.push((Instant::now() + delay, DeadlineJob::DictateTimeout { gen }));
+            cvar.notify_one();
+        }
+    }
+
+    fn clear_dictate_timeout(&mut self) {
+        let (lock, _) = &*self.state;
+        let mut st = lock.lock().unwrap();
+        st.jobs.retain(|(_, j)| !matches!(j, DeadlineJob::DictateTimeout { .. }));
+    }
+
+    fn schedule_daily_prune(&mut self) {
+        self.ensure_started();
+        let (lock, cvar) = &*self.state;
+        let mut st = lock.lock().unwrap();
+        if !st.stop {
+            st.jobs.retain(|(_, j)| !matches!(j, DeadlineJob::PruneAudio));
+            st.jobs.push((Instant::now() + Duration::from_secs(86_400), DeadlineJob::PruneAudio));
             cvar.notify_one();
         }
     }
@@ -416,6 +497,8 @@ struct StandbyHandle {
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     hands_free_stop: Arc<AtomicBool>,
+    hands_free_cancel: Arc<AtomicBool>,
+    keep_audio: Arc<AtomicBool>,
     engine_ready: Arc<AtomicBool>,
     language: Arc<Mutex<Option<String>>>,
     bus: Arc<capture::AudioBus>,
@@ -443,6 +526,7 @@ impl Drop for StandbyHandle {
 pub struct Cadence {
     pub settings: Settings,
     settings_path: PathBuf,
+    pub tab: Tab,
     pub engines: Vec<String>,
     pub microphones: Vec<String>,
     pub engine: EngineState,
@@ -460,6 +544,21 @@ pub struct Cadence {
     pub calibration: CalibrationState,
     pub startup_progress: Option<f32>,
 
+    pub dictionary: Dictionary,
+    pub history: Option<Arc<Mutex<HistoryStore>>>,
+    pub clip_usage: (usize, u64),
+    pub history_query: String,
+    pub history_copied_id: Option<(String, Instant)>,
+    pub dict_from_input: String,
+    pub dict_to_input: String,
+    pub snippet_trigger_input: String,
+    pub snippet_body_input: String,
+    pub workspace_vocab_name: Option<String>,
+    pub playing_clip_id: Option<String>,
+    pub retranscribing_id: Option<String>,
+    pub ipc_socket_path: PathBuf,
+    pub ipc_active: bool,
+
     manager: Arc<EngineManager>,
     /// Counts engine starts; a start that a newer one replaced (say, mid-download) exits without swapping.
     starts: Arc<std::sync::atomic::AtomicU64>,
@@ -469,13 +568,26 @@ pub struct Cadence {
     calibration_stop: Option<Arc<AtomicBool>>,
     calibration_gen: u64,
     reader: Option<capture::AudioReader>,
-    stop_tx: Option<Sender<()>>,
+    stop_tx: Option<Sender<StopMode>>,
     standby: Option<StandbyHandle>,
     standby_starting: bool,
     standby_gen: u64,
     pressed_at: Option<Instant>,
     last_inserted: Option<String>,
     notch_msg_gen: u64,
+    audio_out: AudioOut,
+    esc_enabled: Arc<AtomicBool>,
+    modkey: Option<ModKeyWatcher>,
+    media_guard: Option<MediaGuard>,
+    ipc_server: Option<IpcServer>,
+    #[cfg(unix)]
+    signal_watcher: Option<SignalWatcher>,
+    #[cfg(unix)]
+    pid_file: Option<PidFile>,
+    pending_dictate: Option<PendingDictate>,
+    dictate_gen: u64,
+    active_source: UtteranceSource,
+    active_language_override: Option<String>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     waker: Option<Waker>,
@@ -500,10 +612,18 @@ impl Cadence {
         let engines: Vec<String> = runnable_engines().iter().map(|e| e.id.clone()).collect();
         let mut settings = Settings::load(&settings_path);
         settings.engine = resolve_engine(&settings.engine, &Settings::default().engine, &engines);
+        let dictionary = Dictionary::load(dir.join("dictionary.toml"));
+        let history = HistoryStore::open(dir.join("history"))
+            .map_err(|e| eprintln!("history: {e:#}"))
+            .ok()
+            .map(|store| Arc::new(Mutex::new(store)));
+        let clip_usage = history.as_ref().map(|h| h.lock().unwrap().clip_disk_usage()).unwrap_or((0, 0));
+        let ipc_socket_path = ipc::default_socket_path(&dir);
         let deadline = DeadlineWorker::new(tx.clone());
         Self {
             settings,
             settings_path,
+            tab: Tab::Home,
             engines,
             microphones: capture::devices(),
             engine: EngineState::Starting,
@@ -519,6 +639,20 @@ impl Cadence {
             wake_calibrated,
             calibration: CalibrationState::Idle,
             startup_progress: None,
+            dictionary,
+            history,
+            clip_usage,
+            history_query: String::new(),
+            history_copied_id: None,
+            dict_from_input: String::new(),
+            dict_to_input: String::new(),
+            snippet_trigger_input: String::new(),
+            snippet_body_input: String::new(),
+            workspace_vocab_name: None,
+            playing_clip_id: None,
+            retranscribing_id: None,
+            ipc_socket_path,
+            ipc_active: false,
             manager: Arc::new(EngineManager::new(None, Duration::from_secs(120))),
             starts: Arc::default(),
             live_engine: None,
@@ -534,6 +668,19 @@ impl Cadence {
             pressed_at: None,
             last_inserted: None,
             notch_msg_gen: 0,
+            audio_out: AudioOut::new(),
+            esc_enabled: Arc::new(AtomicBool::new(false)),
+            modkey: None,
+            media_guard: None,
+            ipc_server: None,
+            #[cfg(unix)]
+            signal_watcher: None,
+            #[cfg(unix)]
+            pid_file: None,
+            pending_dictate: None,
+            dictate_gen: 0,
+            active_source: UtteranceSource::Hotkey,
+            active_language_override: None,
             tx,
             rx,
             waker: None,
@@ -596,11 +743,51 @@ impl Cadence {
             .ok();
 
         self.hotkeys = GlobalHotKeyManager::new().map_err(|e| eprintln!("hotkeys: {e}")).ok();
+        let initial_modkey = match hotkey::parse_spec(&self.settings.hotkey) {
+            HotkeySpec::ModifierOnly(mk) => Some(mk),
+            HotkeySpec::Combo(_) => None,
+        };
+        let send_hk = self.send();
+        let send_cancel = self.send();
+        self.modkey = ModKeyWatcher::start(
+            initial_modkey,
+            self.esc_enabled.clone(),
+            move |pressed| send_hk(Msg::Hotkey(pressed)),
+            move || send_cancel(Msg::CancelRecording),
+        )
+        .map_err(|e| eprintln!("modkey watcher: {e:#}"))
+        .ok();
+
         let accelerator = self.settings.hotkey.clone();
         if let Err(e) = self.register_hotkey(&accelerator) {
             self.hotkey_error = Some(e.clone());
             self.note = Some(e);
         }
+
+        let actual_autostart = autostart::is_enabled();
+        if self.settings.launch_at_login != actual_autostart {
+            self.settings.launch_at_login = actual_autostart;
+            let _ = self.settings.save(&self.settings_path);
+        }
+
+        if self.settings.ipc_enabled {
+            self.start_ipc_server();
+        }
+
+        #[cfg(unix)]
+        {
+            self.pid_file = PidFile::create(&config_dir())
+                .map_err(|e| eprintln!("pid file: {e:#}"))
+                .ok();
+            let send_sig = self.send();
+            self.signal_watcher = SignalWatcher::start(move |action| send_sig(Msg::Signal(action)))
+                .map_err(|e| eprintln!("signals: {e:#}"))
+                .ok();
+        }
+
+        self.spawn_prune_audio(self.settings.audio_retention);
+        self.deadline.schedule_daily_prune();
+
         self.start_engine();
         if self.settings.wake_word {
             self.start_standby();
@@ -608,16 +795,54 @@ impl Cadence {
         app.open_window(Window::MAIN, window_options());
     }
 
-    fn register_hotkey(&mut self, accelerator: &str) -> Result<(), String> {
-        let manager = self.hotkeys.as_ref().ok_or("global hotkeys unavailable")?;
-        let key = HotKey::from_str(accelerator).map_err(|e| format!("{accelerator}: {e}"))?;
-        if let Some(old) = self.hotkey.take() {
-            let _ = manager.unregister(old);
+    fn start_ipc_server(&mut self) {
+        if self.ipc_server.is_some() {
+            return;
         }
-        manager.register(key).map_err(|e| format!("{accelerator}: {e}"))?;
-        self.hotkey = Some(key);
-        self.hotkey_error = None;
-        Ok(())
+        let send = self.send();
+        match IpcServer::start(&self.ipc_socket_path, move |method, reply| {
+            send(Msg::Ipc(method, reply));
+        }) {
+            Ok(srv) => {
+                self.ipc_server = Some(srv);
+                self.ipc_active = true;
+            }
+            Err(e) => {
+                self.ipc_active = false;
+                eprintln!("ipc: {e:#}");
+            }
+        }
+    }
+
+    fn register_hotkey(&mut self, accelerator: &str) -> Result<(), String> {
+        match hotkey::parse_spec(accelerator) {
+            HotkeySpec::ModifierOnly(mk) => {
+                let watcher = self
+                    .modkey
+                    .as_ref()
+                    .ok_or_else(|| "modifier-only hotkeys unavailable on this system".to_string())?;
+                if let (Some(manager), Some(old)) = (&self.hotkeys, self.hotkey.take()) {
+                    let _ = manager.unregister(old);
+                }
+                watcher.set_active_key(Some(mk));
+                self.hotkey_error = None;
+                Ok(())
+            }
+            HotkeySpec::Combo(acc) => {
+                if let Some(watcher) = &self.modkey {
+                    watcher.set_active_key(None);
+                }
+                let manager = self.hotkeys.as_ref().ok_or("global hotkeys unavailable")?;
+                let key = HotKey::from_str(&acc).map_err(|e| format!("{acc}: {e}"))?;
+                if let Some(old) = self.hotkey.take() {
+                    let _ = manager.unregister(old);
+                }
+                manager.register(key).map_err(|e| format!("{acc}: {e}"))?;
+                self.hotkey = Some(key);
+                self.hotkey_error = None;
+                Ok(())
+            }
+        }
     }
 
     /// Starts (or swaps to) the configured engine host in the background.
@@ -692,6 +917,7 @@ impl Cadence {
         let mic = self.settings.microphone.clone();
         let initial_mic = mic.clone();
         let lang = self.settings.language.clone();
+        let keep_audio_init = self.settings.history_enabled && self.settings.audio_retention != AudioRetention::Off;
         let engine_is_ready = matches!(self.engine, EngineState::Ready(_));
         let profile_path = self.profile_path.clone();
         let manager = self.manager.clone();
@@ -723,6 +949,8 @@ impl Cadence {
                 let stop = Arc::new(AtomicBool::new(false));
                 let paused = Arc::new(AtomicBool::new(false));
                 let hands_free_stop = Arc::new(AtomicBool::new(false));
+                let hands_free_cancel = Arc::new(AtomicBool::new(false));
+                let keep_audio = Arc::new(AtomicBool::new(keep_audio_init));
                 let engine_ready = Arc::new(AtomicBool::new(engine_is_ready));
                 let language = Arc::new(Mutex::new(lang));
                 let (chunk_tx, chunk_rx) = channel::<Vec<f32>>();
@@ -735,18 +963,44 @@ impl Cadence {
                     move || send_dev(Msg::DevicesChanged),
                 )?);
 
-                let (bus_w, stop_w, paused_w, hf_w, er_w, lang_w) = (
+                let (bus_w, stop_w, paused_w, hf_w, hfc_w, ka_w, er_w, lang_w) = (
                     bus.clone(),
                     stop.clone(),
                     paused.clone(),
                     hands_free_stop.clone(),
+                    hands_free_cancel.clone(),
+                    keep_audio.clone(),
                     engine_ready.clone(),
                     language.clone(),
                 );
                 let worker = std::thread::spawn(move || {
-                    run_standby(bus_w, chunk_rx, detector, endpointer, manager, stop_w, paused_w, hf_w, er_w, lang_w, send_worker);
+                    run_standby(
+                        bus_w,
+                        chunk_rx,
+                        detector,
+                        endpointer,
+                        manager,
+                        stop_w,
+                        paused_w,
+                        hf_w,
+                        hfc_w,
+                        ka_w,
+                        er_w,
+                        lang_w,
+                        send_worker,
+                    );
                 });
-                Ok(StandbyHandle { stop, paused, hands_free_stop, engine_ready, language, bus, worker: Some(worker) })
+                Ok(StandbyHandle {
+                    stop,
+                    paused,
+                    hands_free_stop,
+                    hands_free_cancel,
+                    keep_audio,
+                    engine_ready,
+                    language,
+                    bus,
+                    worker: Some(worker),
+                })
             });
             send(Msg::StandbyStarted { gen, initial_mic, result: res.map_err(|e| format!("{e:#}")) });
         });
@@ -761,6 +1015,8 @@ impl Cadence {
         }
         if self.listening && self.stop_tx.is_none() {
             self.listening = false;
+            self.esc_enabled.store(false, Ordering::Relaxed);
+            self.media_guard = None;
             self.hide_indicator();
         }
     }
@@ -858,11 +1114,21 @@ impl Cadence {
                 return;
             }
         }
+        if new.launch_at_login != self.settings.launch_at_login {
+            if let Err(e) = autostart::set_enabled(new.launch_at_login) {
+                self.save_error = Some(format!("couldn't update launch at login: {e}"));
+                return;
+            }
+        }
         let old_engine = self.settings.engine.clone();
         let engine_changed = new.engine != old_engine;
         let mic_changed = new.microphone != self.settings.microphone;
         let lang_changed = new.language != self.settings.language;
         let wake_changed = new.wake_word != self.settings.wake_word;
+        let ipc_changed = new.ipc_enabled != self.settings.ipc_enabled;
+        let old_retention = self.settings.audio_retention;
+        let new_retention = new.audio_retention;
+        let retention_changed = new_retention != old_retention || new.history_enabled != self.settings.history_enabled;
 
         if let Err(e) = new.save(&self.settings_path) {
             self.save_error = Some(format!("couldn't save settings: {e}"));
@@ -882,12 +1148,36 @@ impl Cadence {
             if lang_changed {
                 *s.language.lock().unwrap() = self.settings.language.clone();
             }
+            if retention_changed {
+                s.keep_audio.store(
+                    self.settings.history_enabled && self.settings.audio_retention != AudioRetention::Off,
+                    Ordering::Relaxed,
+                );
+            }
         }
         if wake_changed {
             if self.settings.wake_word {
                 self.start_standby();
             } else {
                 self.stop_standby();
+            }
+        }
+        if ipc_changed {
+            if self.settings.ipc_enabled {
+                self.start_ipc_server();
+            } else {
+                self.ipc_server = None;
+                self.ipc_active = false;
+            }
+        }
+        if new_retention != old_retention && new_retention != AudioRetention::Off {
+            let shortened = match (old_retention.duration(), new_retention.duration()) {
+                (None, Some(_)) => true,
+                (Some(old_d), Some(new_d)) => new_d < old_d,
+                _ => false,
+            };
+            if shortened {
+                self.spawn_prune_audio(new_retention);
             }
         }
     }
@@ -942,18 +1232,252 @@ impl Cadence {
         }
     }
 
+    fn play_cue(&self, cue: SoundCue) {
+        if self.settings.sound_cues {
+            self.audio_out.play_cue(cue, self.settings.sound_volume);
+        }
+    }
+
+    pub fn refresh_clip_usage(&mut self) {
+        self.clip_usage = self
+            .history
+            .as_ref()
+            .map(|h| h.lock().unwrap().clip_disk_usage())
+            .unwrap_or((0, 0));
+    }
+
+    fn spawn_prune_audio(&self, retention: AudioRetention) {
+        let Some(history) = self.history.clone() else {
+            return;
+        };
+        if retention == AudioRetention::Off {
+            return;
+        }
+        let send = self.send();
+        std::thread::spawn(move || {
+            let now_ms = HistoryStore::now_ms();
+            let removed = history.lock().unwrap().prune_expired_audio(retention, now_ms);
+            if removed > 0 {
+                send(Msg::HistoryPruned);
+            }
+        });
+    }
+
+    pub fn toggle_replay(&mut self, id: &str) {
+        if self.playing_clip_id.as_deref() == Some(id) {
+            self.audio_out.stop_playback();
+            self.playing_clip_id = None;
+            return;
+        }
+        self.audio_out.stop_playback();
+        self.playing_clip_id = None;
+        let Some(history) = &self.history else {
+            return;
+        };
+        let loaded = {
+            let guard = history.lock().unwrap();
+            let clip_file = guard
+                .entries()
+                .iter()
+                .find(|e| e.id == id)
+                .and_then(|e| e.clip_file.clone());
+            clip_file.map(|cf| guard.load_clip_samples(&cf))
+        };
+        match loaded {
+            Some(Ok(samples)) if !samples.is_empty() => {
+                self.playing_clip_id = Some(id.to_string());
+                let send = self.send();
+                let done_id = id.to_string();
+                self.audio_out.play_pcm_16k(
+                    id.to_string(),
+                    samples,
+                    Box::new(move || send(Msg::ReplayFinished(done_id))),
+                );
+            }
+            Some(Ok(_)) => {}
+            Some(Err(e)) => {
+                self.note = Some(format!("couldn't play clip: {e}"));
+                self.play_cue(SoundCue::Error);
+            }
+            None => {}
+        }
+    }
+
+    pub fn retranscribe_entry(&mut self, id: &str) {
+        if !matches!(self.engine, EngineState::Ready(_)) || self.retranscribing_id.is_some() {
+            return;
+        }
+        let Some(history) = self.history.clone() else {
+            return;
+        };
+        let clip_file = {
+            let guard = history.lock().unwrap();
+            guard
+                .entries()
+                .iter()
+                .find(|e| e.id == id)
+                .and_then(|e| e.clip_file.clone())
+        };
+        let Some(clip_file) = clip_file else {
+            return;
+        };
+        self.retranscribing_id = Some(id.to_string());
+        let id_owned = id.to_string();
+        let manager = self.manager.clone();
+        let language = self.settings.language.clone();
+        let engine_id = self.live_engine.clone().unwrap_or_else(|| self.settings.engine.clone());
+        let send = self.send();
+        std::thread::spawn(move || {
+            let res = (|| -> anyhow::Result<String> {
+                let samples = history.lock().unwrap().load_clip_samples(&clip_file)?;
+                let v = transcribe_with_restart(&manager, &samples, language.as_deref())?;
+                Ok(v["text"].as_str().unwrap_or_default().to_string())
+            })();
+            send(Msg::Retranscribed {
+                id: id_owned,
+                engine: engine_id,
+                language,
+                result: res.map_err(|e| format!("{e:#}")),
+            });
+        });
+    }
+
+    pub fn delete_history_entry(&mut self, id: &str) {
+        if self.playing_clip_id.as_deref() == Some(id) {
+            self.audio_out.stop_playback();
+            self.playing_clip_id = None;
+        }
+        if let Some(history) = &self.history {
+            if let Err(e) = history.lock().unwrap().delete(id) {
+                self.note = Some(format!("couldn't delete history entry: {e}"));
+            }
+        }
+        self.refresh_clip_usage();
+    }
+
+    pub fn clear_history_clips(&mut self) {
+        self.audio_out.stop_playback();
+        self.playing_clip_id = None;
+        if let Some(history) = &self.history {
+            if let Err(e) = history.lock().unwrap().clear_clips() {
+                self.note = Some(format!("couldn't clear clips: {e}"));
+            }
+        }
+        self.refresh_clip_usage();
+    }
+
+    pub fn clear_history_all(&mut self) {
+        self.audio_out.stop_playback();
+        self.playing_clip_id = None;
+        if let Some(history) = &self.history {
+            if let Err(e) = history.lock().unwrap().clear_all() {
+                self.note = Some(format!("couldn't clear history: {e}"));
+            }
+        }
+        self.refresh_clip_usage();
+    }
+
+    pub fn paste_history_text(&mut self, text: &str) {
+        match insert::paste(text) {
+            Ok(Some(saved)) => {
+                self.last_inserted = Some(text.to_string());
+                self.deadline.schedule_restore(insert::RESTORE_DELAY, text.to_string(), saved);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                self.play_cue(SoundCue::Error);
+                self.handle_state(Msg::PasteFailed(format!("{e:#}")));
+            }
+        }
+    }
+
+    pub fn add_dictionary_replacement(&mut self, spoken: &str, written: &str) {
+        let from: Vec<String> = spoken
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let to = written.trim().to_string();
+        if from.is_empty() || to.is_empty() {
+            self.save_error = Some("enter both spoken phrase and written replacement".into());
+            return;
+        }
+        self.save_error = None;
+        self.dictionary.reload_if_changed();
+        self.dictionary.add_replacement(from, to, false);
+        if let Err(e) = self.dictionary.save() {
+            self.save_error = Some(format!("couldn't save dictionary: {e}"));
+        }
+    }
+
+    pub fn remove_dictionary_replacement(&mut self, idx: usize) {
+        self.dictionary.reload_if_changed();
+        if self.dictionary.remove_replacement(idx).is_some() {
+            if let Err(e) = self.dictionary.save() {
+                self.save_error = Some(format!("couldn't save dictionary: {e}"));
+            }
+        }
+    }
+
+    pub fn add_dictionary_snippet(&mut self, trigger: &str, body: &str) {
+        let trigger = trigger.trim().to_string();
+        let body = body.trim().to_string();
+        if trigger.is_empty() || body.is_empty() {
+            self.save_error = Some("enter both snippet trigger and body".into());
+            return;
+        }
+        self.save_error = None;
+        self.dictionary.reload_if_changed();
+        self.dictionary.add_snippet(trigger, body, false);
+        if let Err(e) = self.dictionary.save() {
+            self.save_error = Some(format!("couldn't save dictionary: {e}"));
+        }
+    }
+
+    pub fn remove_dictionary_snippet(&mut self, idx: usize) {
+        self.dictionary.reload_if_changed();
+        if self.dictionary.remove_snippet(idx).is_some() {
+            if let Err(e) = self.dictionary.save() {
+                self.save_error = Some(format!("couldn't save dictionary: {e}"));
+            }
+        }
+    }
+
+    pub fn open_dictionary_file(&mut self) {
+        if !self.dictionary.path().exists() {
+            if let Err(e) = self.dictionary.save() {
+                self.save_error = Some(format!("couldn't create dictionary.toml: {e}"));
+                return;
+            }
+        }
+        let path = self.dictionary.path().to_path_buf();
+        #[cfg(target_os = "macos")]
+        let res = std::process::Command::new("open").arg(&path).spawn();
+        #[cfg(target_os = "windows")]
+        let res = std::process::Command::new("cmd").args(["/C", "start", ""]).arg(&path).spawn();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let res = std::process::Command::new("xdg-open").arg(&path).spawn();
+        if let Err(e) = res {
+            self.save_error = Some(format!("couldn't open dictionary.toml: {e}"));
+        }
+    }
+
     /// Stops an active dictation session (called from hotkey stop, macOS notch stop, or floating pill stop).
     pub fn stop_dictation(&mut self) {
         if !self.listening {
             return;
         }
         self.listening = false;
+        self.esc_enabled.store(false, Ordering::Relaxed);
+        self.deadline.clear_dictate_timeout();
         self.stop_meter();
         self.reader = None;
+        self.media_guard = None;
+        self.play_cue(SoundCue::Stop);
         if let Some(tx) = self.stop_tx.take() {
             self.transcribing = true;
             self.show_indicator(Phase::Transcribing);
-            let _ = tx.send(());
+            let _ = tx.send(StopMode::Transcribe);
         } else if let Some(s) = &self.standby {
             s.hands_free_stop.store(true, Ordering::Relaxed);
             self.transcribing = true;
@@ -961,8 +1485,41 @@ impl Cadence {
         }
     }
 
+    /// Cancels an active dictation session without transcribing or pasting.
+    pub fn cancel_dictation(&mut self) {
+        if !self.listening {
+            return;
+        }
+        self.listening = false;
+        self.esc_enabled.store(false, Ordering::Relaxed);
+        self.deadline.clear_dictate_timeout();
+        self.stop_meter();
+        self.reader = None;
+        self.media_guard = None;
+        self.hide_indicator();
+        self.play_cue(SoundCue::Cancel);
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(StopMode::Cancel);
+            if let Some(s) = &self.standby {
+                s.set_paused(false);
+            }
+        } else if let Some(s) = &self.standby {
+            s.hands_free_cancel.store(true, Ordering::Relaxed);
+        }
+        self.active_source = UtteranceSource::Hotkey;
+        self.active_language_override = None;
+        if let Some(pending) = self.pending_dictate.take() {
+            let _ = pending.reply.send(Err((-32002, "dictation cancelled".into())));
+        }
+    }
+
     fn start_dictation(&mut self) {
+        self.start_dictation_with(UtteranceSource::Hotkey, None);
+    }
+
+    fn start_dictation_with(&mut self, source: UtteranceSource, language_override: Option<String>) {
         if !matches!(self.engine, EngineState::Ready(_)) {
+            self.play_cue(SoundCue::Error);
             self.note = Some("engine is not ready yet".into());
             self.notch_message("Engine not ready");
             return;
@@ -981,7 +1538,16 @@ impl Cadence {
                 let rms_bits = reader.rms_bits();
                 self.reader = Some(reader);
                 self.listening = true;
+                self.esc_enabled.store(true, Ordering::Relaxed);
+                self.active_source = source;
+                self.active_language_override = language_override.clone();
                 self.show_indicator(Phase::Recording);
+                self.play_cue(SoundCue::Start);
+                #[cfg(target_os = "macos")]
+                if self.settings.sound_cues && self.settings.media_action == MediaAction::Duck {
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                self.media_guard = MediaGuard::engage(self.settings.media_action, self.settings.duck_volume);
                 #[cfg(target_os = "macos")]
                 self.start_meter(rms_bits);
                 #[cfg(not(target_os = "macos"))]
@@ -990,13 +1556,16 @@ impl Cadence {
                 std::thread::spawn(move || mgr.warm());
                 let (stop_tx, stop_rx) = channel();
                 self.stop_tx = Some(stop_tx);
-                let (language, manager, send) = (self.settings.language.clone(), self.manager.clone(), self.send());
-                std::thread::spawn(move || run_utterance(rec, stop_rx, language, manager, send));
+                let language = language_override.or_else(|| self.settings.language.clone());
+                let keep_audio = self.settings.history_enabled && self.settings.audio_retention != AudioRetention::Off;
+                let (manager, send) = (self.manager.clone(), self.send());
+                std::thread::spawn(move || run_utterance(rec, stop_rx, language, keep_audio, manager, send));
             }
             Err(e) => {
                 if let Some(s) = &self.standby {
                     s.set_paused(false);
                 }
+                self.play_cue(SoundCue::Error);
                 self.note = Some(format!("microphone: {e:#}"));
                 self.notch_message("Microphone unavailable");
             }
@@ -1018,7 +1587,7 @@ impl Cadence {
         }
     }
 
-    fn handle_command(&mut self, cmd: Command, last: &mut Last) {
+    fn handle_command(&mut self, cmd: Command, last: &mut Last) -> bool {
         let label = commands::label(&cmd);
         match cmd {
             Command::StopListening => {
@@ -1029,12 +1598,14 @@ impl Cadence {
                     self.apply(next);
                 }
                 last.text = label;
+                true
             }
             Command::SwitchLanguage(lang) => {
                 let mut next = self.settings.clone();
                 next.language = lang;
                 self.apply(next);
                 last.text = label;
+                true
             }
             other => match insert::execute_command(&other, self.last_inserted.as_deref()) {
                 Ok(outcome) => {
@@ -1045,38 +1616,410 @@ impl Cadence {
                         self.deadline.schedule_restore(insert::RESTORE_DELAY, text, saved);
                     }
                     last.text = label;
+                    true
                 }
                 Err(e) => {
+                    self.play_cue(SoundCue::Error);
                     self.note = Some(format!("couldn't run command: {e:#}"));
                     self.notch_message("Couldn't run command");
+                    false
                 }
             },
         }
     }
 
+    fn record_history(
+        &mut self,
+        last: &Last,
+        source: UtteranceSource,
+        language: Option<String>,
+        is_command: bool,
+        paste_failed: bool,
+        audio_opt: Option<Vec<f32>>,
+    ) {
+        if !self.settings.history_enabled {
+            return;
+        }
+        let Some(history) = self.history.clone() else {
+            return;
+        };
+        let retention = self.settings.audio_retention;
+        let max_entries = self.settings.history_max_entries;
+        let engine = self.live_engine.clone().unwrap_or_else(|| self.settings.engine.clone());
+        let created_at_ms = HistoryStore::now_ms();
+        let entry_id;
+        let clip_target: Option<(String, PathBuf, Vec<f32>)>;
+        {
+            let mut store = history.lock().unwrap();
+            entry_id = store.next_entry_id(created_at_ms);
+            let entry = HistoryEntry {
+                id: entry_id.clone(),
+                created_at_ms,
+                raw_text: last.raw_text.clone(),
+                text: last.text.clone(),
+                engine,
+                language,
+                audio_s: last.audio_s,
+                engine_ms: last.engine_ms,
+                stop_to_text_ms: last.stop_to_text_ms,
+                source,
+                is_command,
+                paste_failed,
+                clip_file: None,
+            };
+            if let Err(e) = store.append(entry, None, retention, max_entries) {
+                eprintln!("history append: {e:#}");
+                return;
+            }
+            clip_target = if retention != AudioRetention::Off && max_entries > 0 {
+                audio_opt.filter(|pcm| !pcm.is_empty()).map(|pcm| {
+                    let (rel, abs) = store.clip_path_for_id(&entry_id);
+                    (rel, abs, pcm)
+                })
+            } else {
+                None
+            };
+        }
+        if let Some((rel, abs, pcm)) = clip_target {
+            let send = self.send();
+            std::thread::spawn(move || {
+                if let Err(e) = history::write_wav_16k_mono(&abs, &pcm) {
+                    eprintln!("history wav write: {e:#}");
+                    return;
+                }
+                send(Msg::ClipSaved { id: entry_id, clip_file: rel });
+            });
+        }
+        self.refresh_clip_usage();
+    }
+
     fn handle(&mut self, msg: Msg, app: &mut AppControl<'_>) {
         match msg {
             Msg::Menu(id) if id == "quit" => {
+                self.esc_enabled.store(false, Ordering::Relaxed);
+                self.media_guard = None;
+                self.audio_out.stop_playback();
+                if let Some(pending) = self.pending_dictate.take() {
+                    let _ = pending.reply.send(Err((-32002, "dictation cancelled: app quitting".into())));
+                }
+                self.ipc_server = None;
+                self.ipc_active = false;
+                #[cfg(unix)]
+                {
+                    self.signal_watcher = None;
+                    self.pid_file = None;
+                }
+                self.modkey = None;
                 self.stop_meter();
                 self.deadline.flush_and_stop();
                 app.quit();
             }
             Msg::Menu(_) => {
-                self.microphones = capture::devices();
-                app.open_window(Window::MAIN, window_options());
-                app.focus_window(Window::MAIN);
-                #[cfg(target_os = "macos")]
-                bring_to_front();
+                self.focus_main_window(app);
             }
+            Msg::Ipc(IpcMethod::Focus, reply) => {
+                self.focus_main_window(app);
+                let _ = reply.send(Ok(json!({ "ok": true })));
+            }
+            Msg::Ipc(method, reply) => self.handle_ipc(method, reply),
             other => self.handle_state(other),
         }
     }
 
+    fn focus_main_window(&mut self, app: &mut AppControl<'_>) {
+        self.microphones = capture::devices();
+        app.open_window(Window::MAIN, window_options());
+        app.focus_window(Window::MAIN);
+        #[cfg(target_os = "macos")]
+        bring_to_front();
+    }
+
+    fn handle_ipc(&mut self, method: IpcMethod, reply: IpcResponder) {
+        let resp = match method {
+            IpcMethod::Focus => Ok(json!({ "ok": true })),
+            IpcMethod::Toggle => {
+                if self.listening {
+                    self.stop_dictation();
+                    Ok(json!({ "ok": true, "listening": false, "transcribing": self.transcribing }))
+                } else {
+                    self.start_dictation_with(UtteranceSource::Cli, None);
+                    if self.listening {
+                        Ok(json!({ "ok": true, "listening": true }))
+                    } else {
+                        Err((-32000, self.note.clone().unwrap_or_else(|| "cannot start dictation".into())))
+                    }
+                }
+            }
+            IpcMethod::Start => {
+                if self.listening {
+                    Ok(json!({ "ok": true, "listening": true }))
+                } else {
+                    self.start_dictation_with(UtteranceSource::Cli, None);
+                    if self.listening {
+                        Ok(json!({ "ok": true, "listening": true }))
+                    } else {
+                        Err((-32000, self.note.clone().unwrap_or_else(|| "cannot start dictation".into())))
+                    }
+                }
+            }
+            IpcMethod::Stop => {
+                if self.listening {
+                    self.stop_dictation();
+                }
+                Ok(json!({ "ok": true, "listening": self.listening, "transcribing": self.transcribing }))
+            }
+            IpcMethod::Cancel => {
+                self.cancel_dictation();
+                Ok(json!({ "ok": true, "cancelled": true }))
+            }
+            IpcMethod::Status => {
+                let state = if self.listening {
+                    "listening"
+                } else if self.transcribing {
+                    "transcribing"
+                } else if self.calibration != CalibrationState::Idle {
+                    "calibrating"
+                } else {
+                    match &self.engine {
+                        EngineState::Ready(_) => "idle",
+                        EngineState::Starting => "starting",
+                        EngineState::Failed(_) => "error",
+                    }
+                };
+                let engine_state = match &self.engine {
+                    EngineState::Ready(_) => "ready",
+                    EngineState::Starting => "starting",
+                    EngineState::Failed(_) => "failed",
+                };
+                let history_count = self
+                    .history
+                    .as_ref()
+                    .map(|h| h.lock().unwrap().entries().len())
+                    .unwrap_or(0);
+                Ok(json!({
+                    "state": state,
+                    "engine": self.live_engine.as_deref().unwrap_or(&self.settings.engine),
+                    "engine_state": engine_state,
+                    "language": self.settings.language,
+                    "hotkey": self.settings.hotkey,
+                    "mode": self.settings.mode,
+                    "wake_word": self.settings.wake_word,
+                    "listening": self.listening,
+                    "transcribing": self.transcribing,
+                    "ipc_enabled": self.settings.ipc_enabled,
+                    "allow_agent_mic_trigger": self.settings.allow_agent_mic_trigger,
+                    "history_count": history_count,
+                    "dictionary_rules": self.dictionary.replacements().len(),
+                    "dictionary_snippets": self.dictionary.snippets().len(),
+                    "workspace_vocab_rules": self.dictionary.workspace_overlay().len(),
+                    "last": self.last,
+                }))
+            }
+            IpcMethod::Last => {
+                if let Some(last) = &self.last {
+                    Ok(serde_json::to_value(last).unwrap_or(json!(null)))
+                } else if let Some(entry) = self
+                    .history
+                    .as_ref()
+                    .and_then(|h| h.lock().unwrap().entries().first().cloned())
+                {
+                    Ok(serde_json::to_value(entry).unwrap_or(json!(null)))
+                } else {
+                    Ok(json!(null))
+                }
+            }
+            IpcMethod::History { query, limit } => {
+                let entries: Vec<HistoryEntry> = self
+                    .history
+                    .as_ref()
+                    .map(|h| {
+                        h.lock()
+                            .unwrap()
+                            .search(query.as_deref().unwrap_or(""), limit)
+                            .into_iter()
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let total = self
+                    .history
+                    .as_ref()
+                    .map(|h| h.lock().unwrap().entries().len())
+                    .unwrap_or(0);
+                Ok(json!({ "entries": entries, "total": total }))
+            }
+            IpcMethod::Dictate { no_paste, language, timeout_s, source } => {
+                if source == "mcp" && !self.settings.allow_agent_mic_trigger {
+                    let _ = reply.send(Err((
+                        -32000,
+                        "agent mic trigger is disabled in Cadence settings".into(),
+                    )));
+                    return;
+                }
+                if self.listening || self.transcribing || self.calibration != CalibrationState::Idle || self.pending_dictate.is_some() {
+                    let _ = reply.send(Err((-32000, "Cadence is busy".into())));
+                    return;
+                }
+                if !matches!(self.engine, EngineState::Ready(_)) {
+                    let _ = reply.send(Err((-32000, "engine is not ready yet".into())));
+                    return;
+                }
+                let utt_source = if source == "mcp" {
+                    UtteranceSource::Mcp
+                } else {
+                    UtteranceSource::Cli
+                };
+                self.start_dictation_with(utt_source, language);
+                if !self.listening {
+                    let _ = reply.send(Err((
+                        -32000,
+                        self.note.clone().unwrap_or_else(|| "failed to start dictation".into()),
+                    )));
+                    return;
+                }
+                self.dictate_gen += 1;
+                let gen = self.dictate_gen;
+                self.pending_dictate = Some(PendingDictate { gen, no_paste, reply });
+                let timeout = Duration::from_secs(timeout_s.clamp(1, 300));
+                self.deadline.schedule_dictate_timeout(timeout, gen);
+                return;
+            }
+            IpcMethod::SetLanguage(lang) => {
+                let mut next = self.settings.clone();
+                next.language = lang;
+                self.apply(next);
+                Ok(json!({ "language": self.settings.language }))
+            }
+            IpcMethod::SetEngine(engine) => {
+                if !self.engines.is_empty() && !self.engines.iter().any(|e| e == &engine) {
+                    Err((-32602, format!("unknown engine `{engine}`")))
+                } else {
+                    let mut next = self.settings.clone();
+                    next.engine = engine;
+                    self.apply(next);
+                    Ok(json!({ "engine": self.settings.engine }))
+                }
+            }
+            IpcMethod::ReloadDictionary => {
+                let reloaded = self.dictionary.reload_if_changed();
+                Ok(json!({
+                    "reloaded": reloaded,
+                    "replacements": self.dictionary.replacements().len(),
+                    "snippets": self.dictionary.snippets().len(),
+                }))
+            }
+            IpcMethod::AddDictionaryTerm { from, to, case_sensitive } => {
+                self.dictionary.reload_if_changed();
+                self.dictionary.add_replacement(from, to, case_sensitive);
+                match self.dictionary.save() {
+                    Ok(()) => Ok(json!({
+                        "ok": true,
+                        "replacements": self.dictionary.replacements().len(),
+                    })),
+                    Err(e) => Err((-32000, format!("failed to save dictionary: {e}"))),
+                }
+            }
+            IpcMethod::SetWorkspaceVocab { workspace, rules } => {
+                let mapped: Vec<ReplacementRule> = rules
+                    .into_iter()
+                    .map(|(from, to)| ReplacementRule { from, to, case_sensitive: false })
+                    .collect();
+                let count = mapped.len();
+                self.dictionary.set_workspace_overlay(mapped);
+                self.workspace_vocab_name = if count == 0 { None } else { Some(workspace.clone()) };
+                Ok(json!({ "ok": true, "workspace": workspace, "rules": count }))
+            }
+            IpcMethod::ListSnippets => {
+                self.dictionary.reload_if_changed();
+                Ok(json!({ "snippets": self.dictionary.snippets() }))
+            }
+            IpcMethod::AddSnippet { trigger, body, prefix_required } => {
+                self.dictionary.reload_if_changed();
+                self.dictionary.add_snippet(trigger, body, prefix_required);
+                match self.dictionary.save() {
+                    Ok(()) => Ok(json!({
+                        "ok": true,
+                        "snippets": self.dictionary.snippets().len(),
+                    })),
+                    Err(e) => Err((-32000, format!("failed to save dictionary: {e}"))),
+                }
+            }
+            IpcMethod::GetDictionary => {
+                self.dictionary.reload_if_changed();
+                Ok(json!({
+                    "replacements": self.dictionary.replacements(),
+                    "snippets": self.dictionary.snippets(),
+                    "workspace_overlay": self.dictionary.workspace_overlay(),
+                }))
+            }
+        };
+        let _ = reply.send(resp);
+    }
+
     fn handle_state(&mut self, msg: Msg) {
         match msg {
-            Msg::Menu(_) => {}
+            Msg::Menu(_) | Msg::Ipc(_, _) => {}
             Msg::Hotkey(pressed) => self.on_hotkey(pressed),
             Msg::StopRecording => self.stop_dictation(),
+            Msg::CancelRecording => self.cancel_dictation(),
+            #[cfg(unix)]
+            Msg::Signal(SignalAction::Toggle) => {
+                if self.listening {
+                    self.stop_dictation();
+                } else {
+                    self.start_dictation();
+                }
+            }
+            #[cfg(unix)]
+            Msg::Signal(SignalAction::Cancel) => self.cancel_dictation(),
+            Msg::DictateTimeout(gen) => {
+                if self.listening && self.pending_dictate.as_ref().is_some_and(|p| p.gen == gen) {
+                    self.stop_dictation();
+                }
+            }
+            Msg::PruneAudio => {
+                self.spawn_prune_audio(self.settings.audio_retention);
+                self.deadline.schedule_daily_prune();
+            }
+            Msg::ClipSaved { id, clip_file } => {
+                if let Some(history) = &self.history {
+                    let _ = history.lock().unwrap().set_clip_file(&id, clip_file);
+                }
+                self.refresh_clip_usage();
+            }
+            Msg::HistoryPruned => self.refresh_clip_usage(),
+            Msg::ReplayFinished(id) => {
+                if self.playing_clip_id.as_deref() == Some(id.as_str()) {
+                    self.playing_clip_id = None;
+                }
+            }
+            Msg::Retranscribed { id, engine, language, result } => {
+                self.retranscribing_id = None;
+                match result {
+                    Ok(raw_text) => {
+                        let text = if self.settings.dictionary {
+                            self.dictionary.reload_if_changed();
+                            let clipboard_text = if self.dictionary.snippets().is_empty() {
+                                None
+                            } else {
+                                arboard::Clipboard::new().ok().and_then(|mut cb| cb.get_text().ok())
+                            };
+                            self.dictionary.apply(&raw_text, clipboard_text.as_deref()).text
+                        } else {
+                            raw_text.clone()
+                        };
+                        if let Some(history) = &self.history {
+                            if let Err(e) = history.lock().unwrap().update_retranscribed(&id, raw_text, text, engine, language) {
+                                self.note = Some(format!("couldn't update history: {e}"));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.play_cue(SoundCue::Error);
+                        self.note = Some(format!("re-transcribe failed: {e}"));
+                    }
+                }
+            }
             Msg::DevicesChanged => self.microphones = capture::devices(),
             Msg::Note(note) => self.note = note,
             // a download for an engine the user has since switched away from keeps going but stays quiet
@@ -1158,7 +2101,16 @@ impl Cadence {
                 if !self.listening && !self.transcribing && self.calibration == CalibrationState::Idle && matches!(self.engine, EngineState::Ready(_)) {
                     self.note = self.hotkey_error.clone();
                     self.listening = true;
+                    self.esc_enabled.store(true, Ordering::Relaxed);
+                    self.active_source = UtteranceSource::WakeWord;
+                    self.active_language_override = None;
                     self.show_indicator(Phase::Recording);
+                    self.play_cue(SoundCue::Wake);
+                    #[cfg(target_os = "macos")]
+                    if self.settings.sound_cues && self.settings.media_action == MediaAction::Duck {
+                        std::thread::sleep(Duration::from_millis(60));
+                    }
+                    self.media_guard = MediaGuard::engage(self.settings.media_action, self.settings.duck_volume);
                     #[cfg(target_os = "macos")]
                     if let Some(s) = &self.standby {
                         self.start_meter(s.bus.rms_bits());
@@ -1171,6 +2123,9 @@ impl Cadence {
             }
             Msg::WakeTranscribing => {
                 self.listening = false;
+                self.esc_enabled.store(false, Ordering::Relaxed);
+                self.media_guard = None;
+                self.play_cue(SoundCue::Stop);
                 self.stop_meter();
                 self.transcribing = true;
                 self.show_indicator(Phase::Transcribing);
@@ -1225,39 +2180,90 @@ impl Cadence {
             }
             Msg::Transcribed(result) => {
                 self.listening = false;
+                self.esc_enabled.store(false, Ordering::Relaxed);
                 self.transcribing = false;
                 self.stop_tx = None;
                 self.reader = None;
+                self.media_guard = None;
+                self.deadline.clear_dictate_timeout();
                 self.stop_meter();
                 if let Some(s) = &self.standby {
                     s.set_paused(false);
                 }
+                let source = std::mem::replace(&mut self.active_source, UtteranceSource::Hotkey);
+                let language = self.active_language_override.take().or_else(|| self.settings.language.clone());
+                let pending = self.pending_dictate.take();
                 match result {
-                    Ok(mut last) => {
+                    Ok((mut last, audio_opt)) => {
                         eprintln!("cadence_metric {}", serde_json::to_string(&last).unwrap_or_default());
                         self.hide_indicator();
-                        let text = last.text.clone();
                         if self.settings.commands {
-                            if let Some(cmd) = commands::parse(&text) {
-                                self.handle_command(cmd, &mut last);
-                                self.last = Some(last);
+                            if let Some(cmd) = commands::parse(&last.text) {
+                                let cmd_ok = self.handle_command(cmd, &mut last);
+                                if cmd_ok {
+                                    self.play_cue(SoundCue::Command);
+                                }
+                                self.last = Some(last.clone());
+                                self.record_history(&last, source, language, true, !cmd_ok, audio_opt);
+                                if let Some(p) = pending {
+                                    let _ = p.reply.send(Ok(json!({
+                                        "text": last.text,
+                                        "raw_text": last.raw_text,
+                                        "audio_s": last.audio_s,
+                                        "engine_ms": last.engine_ms,
+                                        "stop_to_text_ms": last.stop_to_text_ms,
+                                    })));
+                                }
                                 return;
                             }
                         }
-                        self.last = Some(last);
-                        // The keystroke on this (main) thread; the clipboard restore waits on the deadline worker.
-                        match insert::paste(&text) {
-                            Ok(Some(saved)) => {
-                                self.last_inserted = Some(text.clone());
-                                self.deadline.schedule_restore(insert::RESTORE_DELAY, text, saved);
-                            }
-                            Ok(None) => {}
-                            Err(e) => self.handle_state(Msg::PasteFailed(format!("{e:#}"))),
+                        if self.settings.dictionary {
+                            self.dictionary.reload_if_changed();
+                            let clipboard_text = if self.dictionary.snippets().is_empty() {
+                                None
+                            } else {
+                                arboard::Clipboard::new().ok().and_then(|mut cb| cb.get_text().ok())
+                            };
+                            let outcome = self.dictionary.apply(&last.text, clipboard_text.as_deref());
+                            last.text = outcome.text;
                         }
+                        let text = last.text.clone();
+                        let mut paste_failed = false;
+                        let no_paste = pending.as_ref().is_some_and(|p| p.no_paste);
+                        if !no_paste {
+                            // The keystroke on this (main) thread; the clipboard restore waits on the deadline worker.
+                            match insert::paste(&text) {
+                                Ok(Some(saved)) => {
+                                    self.last_inserted = Some(text.clone());
+                                    self.deadline.schedule_restore(insert::RESTORE_DELAY, text, saved);
+                                }
+                                Ok(None) => {}
+                                Err(e) => {
+                                    paste_failed = true;
+                                    self.play_cue(SoundCue::Error);
+                                    self.handle_state(Msg::PasteFailed(format!("{e:#}")));
+                                }
+                            }
+                        }
+                        self.last = Some(last.clone());
+                        if let Some(p) = pending {
+                            let _ = p.reply.send(Ok(json!({
+                                "text": last.text,
+                                "raw_text": last.raw_text,
+                                "audio_s": last.audio_s,
+                                "engine_ms": last.engine_ms,
+                                "stop_to_text_ms": last.stop_to_text_ms,
+                            })));
+                        }
+                        self.record_history(&last, source, language, false, paste_failed, audio_opt);
                     }
                     Err(e) => {
+                        self.play_cue(SoundCue::Error);
                         self.note = Some(format!("transcription failed: {e}"));
                         self.notch_message("Transcription failed");
+                        if let Some(p) = pending {
+                            let _ = p.reply.send(Err((-32000, e)));
+                        }
                     }
                 }
             }
@@ -1332,25 +2338,37 @@ fn transcribe_with_restart(manager: &EngineManager, audio: &[f32], language: Opt
 /// Runs off the main thread: polls 16 kHz audio, segments at pauses while speaking, then finishes tail.
 fn run_utterance(
     rec: capture::Recording,
-    stop_rx: Receiver<()>,
+    stop_rx: Receiver<StopMode>,
     language: Option<String>,
+    keep_audio: bool,
     manager: Arc<EngineManager>,
     send: impl Fn(Msg),
 ) {
+    const MAX_RETAINED_SAMPLES: usize = 300 * capture::SR as usize;
     let mut segmenter = Segmenter::new();
     let mut streamed = Vec::new();
+    let mut full_audio = Vec::new();
     let mut consumed = 0usize;
     let mut texts: Vec<String> = Vec::new();
     let mut engine_ms = 0.0f64;
     let mut segments = 0usize;
+    let mut stop_mode = StopMode::Transcribe;
 
     loop {
         match stop_rx.recv_timeout(Duration::from_millis(40)) {
-            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(mode) => {
+                stop_mode = mode;
+                break;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 let chunk = rec.drain_16k();
                 if chunk.is_empty() {
                     continue;
+                }
+                if keep_audio && full_audio.len() < MAX_RETAINED_SAMPLES {
+                    let room = MAX_RETAINED_SAMPLES - full_audio.len();
+                    full_audio.extend_from_slice(&chunk[..chunk.len().min(room)]);
                 }
                 streamed.extend_from_slice(&chunk);
                 for cut in segmenter.push(&chunk) {
@@ -1374,9 +2392,18 @@ fn run_utterance(
         }
     }
 
+    if stop_mode == StopMode::Cancel {
+        let _ = rec.finish();
+        return;
+    }
+
     let stopped = Instant::now();
     let tail = rec.wait_for_quiet(Duration::from_millis(400));
     let result = rec.finish().and_then(|tail_audio| {
+        if keep_audio && full_audio.len() < MAX_RETAINED_SAMPLES {
+            let room = MAX_RETAINED_SAMPLES - full_audio.len();
+            full_audio.extend_from_slice(&tail_audio[..tail_audio.len().min(room)]);
+        }
         let total_samples = consumed + streamed.len() + tail_audio.len();
         let audio_s = total_samples as f64 / capture::SR as f64;
         if !streamed.is_empty() || !tail_audio.is_empty() {
@@ -1387,14 +2414,19 @@ fn run_utterance(
             segments += 1;
         }
         let text = segment::join_segments(texts.iter().map(String::as_str), language.as_deref());
-        Ok(Last {
-            text,
-            audio_s,
-            engine_ms,
-            stop_to_text_ms: stopped.elapsed().as_secs_f64() * 1000.0,
-            tail_ms: tail.as_secs_f64() * 1000.0,
-            segments: segments.max(1),
-        })
+        let clip = if keep_audio && !full_audio.is_empty() { Some(full_audio) } else { None };
+        Ok((
+            Last {
+                raw_text: text.clone(),
+                text,
+                audio_s,
+                engine_ms,
+                stop_to_text_ms: stopped.elapsed().as_secs_f64() * 1000.0,
+                tail_ms: tail.as_secs_f64() * 1000.0,
+                segments: segments.max(1),
+            },
+            clip,
+        ))
     });
     send(Msg::Transcribed(result.map_err(|e| format!("{e:#}"))));
 }
@@ -1409,6 +2441,8 @@ fn run_standby(
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     hands_free_stop: Arc<AtomicBool>,
+    hands_free_cancel: Arc<AtomicBool>,
+    keep_audio: Arc<AtomicBool>,
     engine_ready: Arc<AtomicBool>,
     language: Arc<Mutex<Option<String>>>,
     send: impl Fn(Msg),
@@ -1425,8 +2459,34 @@ fn run_standby(
 
     while !stop.load(Ordering::Relaxed) {
         let Ok(chunk) = rx.recv_timeout(Duration::from_millis(50)) else {
+            if active && hands_free_cancel.swap(false, Ordering::Relaxed) {
+                active = false;
+                audio.clear();
+                segmenter = Segmenter::new();
+                prev_cut = 0;
+                texts.clear();
+                engine_ms = 0.0;
+                segments = 0;
+                detector.reset();
+                endpointer.reset();
+                while rx.try_recv().is_ok() {}
+                continue;
+            }
             if active && hands_free_stop.swap(false, Ordering::Relaxed) {
-                finish_hands_free(&mut active, &mut detector, &mut endpointer, &manager, &language, &audio, prev_cut, &mut texts, engine_ms, segments, &send);
+                finish_hands_free(
+                    &mut active,
+                    &mut detector,
+                    &mut endpointer,
+                    &manager,
+                    &language,
+                    &audio,
+                    prev_cut,
+                    &mut texts,
+                    engine_ms,
+                    segments,
+                    keep_audio.load(Ordering::Relaxed),
+                    &send,
+                );
                 while rx.try_recv().is_ok() {}
             }
             continue;
@@ -1451,6 +2511,7 @@ fn run_standby(
             if let Ok(Some(_score)) = detector.push(&chunk) {
                 active = true;
                 hands_free_stop.store(false, Ordering::Relaxed);
+                hands_free_cancel.store(false, Ordering::Relaxed);
                 audio.clear();
                 segmenter = Segmenter::new();
                 prev_cut = 0;
@@ -1460,6 +2521,20 @@ fn run_standby(
                 endpointer.reset();
                 send(Msg::WakeTriggered);
             }
+            continue;
+        }
+
+        if hands_free_cancel.swap(false, Ordering::Relaxed) {
+            active = false;
+            audio.clear();
+            segmenter = Segmenter::new();
+            prev_cut = 0;
+            texts.clear();
+            engine_ms = 0.0;
+            segments = 0;
+            detector.reset();
+            endpointer.reset();
+            while rx.try_recv().is_ok() {}
             continue;
         }
 
@@ -1508,7 +2583,20 @@ fn run_standby(
             if !manual_stop {
                 send(Msg::WakeTranscribing);
             }
-            finish_hands_free(&mut active, &mut detector, &mut endpointer, &manager, &language, &audio, prev_cut, &mut texts, engine_ms, segments, &send);
+            finish_hands_free(
+                &mut active,
+                &mut detector,
+                &mut endpointer,
+                &manager,
+                &language,
+                &audio,
+                prev_cut,
+                &mut texts,
+                engine_ms,
+                segments,
+                keep_audio.load(Ordering::Relaxed),
+                &send,
+            );
             while rx.try_recv().is_ok() {}
         }
     }
@@ -1578,6 +2666,7 @@ fn finish_hands_free(
     texts: &mut Vec<String>,
     mut engine_ms: f64,
     mut segments: usize,
+    keep_audio: bool,
     send: &impl Fn(Msg),
 ) {
     let stopped = Instant::now();
@@ -1590,14 +2679,23 @@ fn finish_hands_free(
             segments += 1;
         }
         let text = segment::join_segments(texts.iter().map(String::as_str), lang.as_deref());
-        Ok(Last {
-            text,
-            audio_s: audio.len() as f64 / capture::SR as f64,
-            engine_ms,
-            stop_to_text_ms: stopped.elapsed().as_secs_f64() * 1000.0,
-            tail_ms: 0.0,
-            segments: segments.max(1),
-        })
+        let clip = if keep_audio && !audio.is_empty() {
+            Some(audio[..audio.len().min(300 * capture::SR as usize)].to_vec())
+        } else {
+            None
+        };
+        Ok((
+            Last {
+                raw_text: text.clone(),
+                text,
+                audio_s: audio.len() as f64 / capture::SR as f64,
+                engine_ms,
+                stop_to_text_ms: stopped.elapsed().as_secs_f64() * 1000.0,
+                tail_ms: 0.0,
+                segments: segments.max(1),
+            },
+            clip,
+        ))
     })();
     *active = false;
     detector.reset();
@@ -1628,7 +2726,13 @@ impl App for Cadence {
 }
 
 fn window_options() -> Options {
-    view::options(Options::new("Cadence").size(520, 660).resizable(false).centered())
+    view::options(
+        Options::new("Cadence")
+            .size(540, 700)
+            .min_size(520, 660)
+            .resizable(true)
+            .centered(),
+    )
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1827,6 +2931,7 @@ mod tests {
     #[test]
     fn calibration_blocks_ptt_and_ignores_stale_generation() {
         let mut app = Cadence::new();
+        app.wake_calibrated = false;
         app.engine = EngineState::Ready("nano-q4".into());
         app.calibration = CalibrationState::Preparing;
         app.calibration_gen = 1;
@@ -1839,6 +2944,158 @@ mod tests {
 
         app.handle_state(Msg::CalibrationDone(1, Ok(5)));
         assert!(!app.wake_calibrated);
+    }
+
+    #[test]
+    fn cancel_dictation_discards_audio_notifies_pending_ipc_and_clears_esc() {
+        let mut app = Cadence::new();
+        let (stop_tx, stop_rx) = channel();
+        let (ipc_tx, ipc_rx) = channel();
+        app.listening = true;
+        app.esc_enabled.store(true, Ordering::Relaxed);
+        app.stop_tx = Some(stop_tx);
+        app.indicator = Some(Phase::Recording);
+        app.pending_dictate = Some(PendingDictate { gen: 1, no_paste: true, reply: ipc_tx });
+
+        app.cancel_dictation();
+
+        assert!(!app.listening);
+        assert!(!app.transcribing);
+        assert!(!app.esc_enabled.load(Ordering::Relaxed));
+        assert!(app.stop_tx.is_none());
+        assert!(app.indicator.is_none());
+        assert_eq!(stop_rx.recv().unwrap(), StopMode::Cancel);
+        let ipc_res = ipc_rx.recv().unwrap();
+        assert!(ipc_res.is_err());
+        let (code, msg) = ipc_res.unwrap_err();
+        assert_eq!(code, -32002);
+        assert!(msg.contains("cancelled"));
+    }
+
+    #[test]
+    fn mcp_dictate_respects_allow_agent_mic_trigger() {
+        let mut app = Cadence::new();
+        app.engine = EngineState::Ready("nano-q4".into());
+        app.settings.allow_agent_mic_trigger = false;
+        let (tx, rx) = channel();
+        app.handle_ipc(
+            IpcMethod::Dictate {
+                no_paste: true,
+                language: None,
+                timeout_s: 30,
+                source: "mcp".into(),
+            },
+            tx,
+        );
+        let res = rx.recv().unwrap();
+        assert!(res.is_err());
+        assert!(res.unwrap_err().1.contains("disabled"));
+    }
+
+    #[test]
+    fn transcribed_applies_dictionary_replies_no_paste_and_records_history() {
+        let dir = std::env::temp_dir().join(format!("cad-int-transcribe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut app = Cadence::new();
+        app.dictionary = Dictionary::load(dir.join("dictionary.toml"));
+        app.dictionary.add_replacement(vec!["cadence dot rs".into()], "cadence.rs".into(), false);
+        app.history = Some(Arc::new(Mutex::new(HistoryStore::open(dir.join("history")).unwrap())));
+        app.settings.history_enabled = true;
+        app.settings.audio_retention = AudioRetention::Off;
+        app.listening = true;
+        app.transcribing = true;
+        app.active_source = UtteranceSource::Mcp;
+
+        let (ipc_tx, ipc_rx) = channel();
+        app.pending_dictate = Some(PendingDictate { gen: 1, no_paste: true, reply: ipc_tx });
+
+        let last = Last {
+            text: "open cadence dot rs".into(),
+            raw_text: "open cadence dot rs".into(),
+            audio_s: 1.2,
+            engine_ms: 50.0,
+            stop_to_text_ms: 70.0,
+            tail_ms: 0.0,
+            segments: 1,
+        };
+        app.handle_state(Msg::Transcribed(Ok((last, None))));
+
+        let reply = ipc_rx.recv().unwrap().unwrap();
+        assert_eq!(reply["text"], "open cadence.rs");
+        assert_eq!(reply["raw_text"], "open cadence dot rs");
+        assert_eq!(app.last.as_ref().unwrap().text, "open cadence.rs");
+        assert_eq!(app.last.as_ref().unwrap().raw_text, "open cadence dot rs");
+
+        let hist = app.history.as_ref().unwrap().lock().unwrap();
+        assert_eq!(hist.entries().len(), 1);
+        assert_eq!(hist.entries()[0].text, "open cadence.rs");
+        assert_eq!(hist.entries()[0].raw_text, "open cadence dot rs");
+        assert_eq!(hist.entries()[0].source, UtteranceSource::Mcp);
+        drop(hist);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ipc_handlers_status_dictionary_snippets_vocab_and_history() {
+        let dir = std::env::temp_dir().join(format!("cad-int-ipc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut app = Cadence::new();
+        app.engine = EngineState::Ready("nano-q4".into());
+        app.live_engine = Some("nano-q4".into());
+        app.dictionary = Dictionary::load(dir.join("dictionary.toml"));
+        app.history = Some(Arc::new(Mutex::new(HistoryStore::open(dir.join("history")).unwrap())));
+
+        let call = |app: &mut Cadence, m: IpcMethod| {
+            let (tx, rx) = channel();
+            app.handle_ipc(m, tx);
+            rx.recv().unwrap().unwrap()
+        };
+
+        let status = call(&mut app, IpcMethod::Status);
+        assert_eq!(status["state"], "idle");
+        assert_eq!(status["engine"], "nano-q4");
+
+        call(
+            &mut app,
+            IpcMethod::AddDictionaryTerm {
+                from: vec!["foo".into()],
+                to: "FooBar".into(),
+                case_sensitive: false,
+            },
+        );
+        call(
+            &mut app,
+            IpcMethod::AddSnippet {
+                trigger: "sig".into(),
+                body: "Best,".into(),
+                prefix_required: false,
+            },
+        );
+        call(
+            &mut app,
+            IpcMethod::SetWorkspaceVocab {
+                workspace: "/repo".into(),
+                rules: vec![(vec!["main dot rs".into()], "main.rs".into())],
+            },
+        );
+
+        let dict = call(&mut app, IpcMethod::GetDictionary);
+        assert_eq!(dict["replacements"].as_array().unwrap().len(), 1);
+        assert_eq!(dict["snippets"].as_array().unwrap().len(), 1);
+        assert_eq!(dict["workspace_overlay"].as_array().unwrap().len(), 1);
+
+        let snippets = call(&mut app, IpcMethod::ListSnippets);
+        assert_eq!(snippets["snippets"].as_array().unwrap().len(), 1);
+
+        let hist = call(&mut app, IpcMethod::History { query: None, limit: 10 });
+        assert_eq!(hist["entries"].as_array().unwrap().len(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

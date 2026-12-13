@@ -627,7 +627,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cadence-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -644,9 +644,11 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "signal-hook",
  "toml 0.8.23",
  "tray-icon",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -656,6 +658,16 @@ dependencies = [
  "anyhow",
  "serde_json",
  "transcribe-cpp",
+]
+
+[[package]]
+name = "cadence-mcp"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -3906,6 +3918,16 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "signal-hook"
+version = "0.3.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d881a16cf4426aa584979d30bd82cb33429027e42122b169753d6ef1085ed6e2"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
 
 [[package]]
 name = "signal-hook-registry"

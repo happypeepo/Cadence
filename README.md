@@ -6,27 +6,27 @@
 
 Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or say **"hey cadence"**, speak, and text types straight into any app. Nothing leaves your computer.
 
-![v0.1.0](https://img.shields.io/badge/release-v0.1.0-0969da)
+![v0.2.0](https://img.shields.io/badge/release-v0.2.0-0969da)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Win%20%7C%20Linux-2da44e)
 ![Languages](https://img.shields.io/badge/languages-14-6e7781)
 ![Offline](https://img.shields.io/badge/privacy-100%25%20offline-8250df)
 ![License](https://img.shields.io/badge/license-PolyForm%20NC%201.0-bf8700)
 
-[Download](#download--quick-start) · [Highlights](#highlights) · [Benchmarks](#benchmarks) · [Compare](#cadence-vs-wispr-flow-vs-superwhisper) · [How it works](#how-it-works)
+[Download](#download--quick-start) · [Highlights](#highlights-v020) · [Benchmarks](#benchmarks) · [Compare](#cadence-vs-wispr-flow-vs-superwhisper) · [How it works](#how-it-works)
 
 </div>
 
 > [!NOTE]
-> **Status (`v0.1.0`):** macOS (Apple Silicon) is feature-complete and verified. Windows x64 and Linux x64 builds are compiled in CI and **not yet tested on real hardware**; dictation and wake-word evaluations use synthetic voices until real-speaker recordings are collected. Newer `v0.2.0` features (custom dictionary, history replay, CLI, and optional MCP add-on) are in progress on the `feat/v0.2.0` branch.
+> **Status (`v0.2.0`):** macOS (Apple Silicon) is feature-complete and verified end-to-end. Windows x64 and Linux x64 builds are compiled in CI and **not yet tested on real hardware**; dictation and wake-word evaluations use synthetic voices until real-speaker recordings are collected.
 
 ## Download & Quick Start
 
 <p>
-  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.1.0/Cadence_0.1.0_aarch64.dmg"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-0969da?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS Apple Silicon .dmg" /></a>
-  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.1.0/cadence-desktop_0.1.0_x64-setup.exe"><img src="https://img.shields.io/badge/Windows_x64--setup.exe-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 installer" /></a>
-  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.1.0/cadence-desktop_0.1.0_amd64.deb"><img src="https://img.shields.io/badge/Linux_Debian%2FUbuntu-.deb-E95420?style=for-the-badge&logo=ubuntu&logoColor=white" alt="Download Linux .deb" /></a>
-  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.1.0/Cadence_0.1.0_x86_64-linux.tar.gz"><img src="https://img.shields.io/badge/Linux_Other-.tar.gz-555555?style=for-the-badge&logo=linux&logoColor=white" alt="Download Linux .tar.gz" /></a>
-  &nbsp;<a href="https://github.com/happypeepo/Cadence/releases/tag/v0.1.0">All v0.1.0 release assets →</a>
+  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.2.0/Cadence_0.2.0_aarch64.dmg"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-0969da?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS Apple Silicon .dmg" /></a>
+  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.2.0/cadence-desktop_0.2.0_x64-setup.exe"><img src="https://img.shields.io/badge/Windows_x64--setup.exe-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 installer" /></a>
+  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.2.0/cadence-desktop_0.2.0_amd64.deb"><img src="https://img.shields.io/badge/Linux_Debian%2FUbuntu-.deb-E95420?style=for-the-badge&logo=ubuntu&logoColor=white" alt="Download Linux .deb" /></a>
+  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.2.0/Cadence_0.2.0_x86_64-linux.tar.gz"><img src="https://img.shields.io/badge/Linux_Other-.tar.gz-555555?style=for-the-badge&logo=linux&logoColor=white" alt="Download Linux .tar.gz" /></a>
+  &nbsp;<a href="https://github.com/happypeepo/Cadence/releases/tag/v0.2.0">All v0.2.0 release assets →</a>
 </p>
 
 - **macOS 26 (Apple Silicon, default):** Apple SpeechAnalyzer (`apple-speech`) — **0 MB** download, **~100 MB** RAM, 9 languages.
@@ -34,7 +34,7 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 - **Windows & Linux (x64):** Cohere Transcribe Nano `Q4_K_M` GGUF CPU via `transcribe.cpp` (`nano-q4-gguf`) — **335 MB** download (319 MB on disk), **~422 MB** peak RAM, all 14 languages.
 
 **Get started:**
-- **Talk:** Hold **Alt+Space** (or use **Right ⌥** or **toggle** mode in Settings), or enable **"hey cadence"** wake word for hands-free dictation.
+- **Talk:** Hold **Alt+Space** (or switch to a bare modifier like **Right ⌥**, **Fn**, or **Caps Lock** in Settings), or enable **"hey cadence"** wake word. Press `Esc` anytime to cancel.
 - **Switch engine (Mac):** Pick Apple SpeechAnalyzer (zero download, lower RAM) or Nano MLX (14 languages, higher accuracy) under *Settings → Engine*.
 - **Build locally (Apple Silicon):** `bash desktop/scripts/release.sh app`
 
@@ -42,20 +42,20 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 <summary>First-run setup, permissions & verification status</summary>
 
 - **Unsigned builds:** On macOS, open **System Settings → Privacy & Security → Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/Cadence.app`). On Windows SmartScreen, choose **More info → Run anyway**.
-- **Permissions:** Allow Microphone access everywhere. On macOS, grant **Accessibility** so Cadence can paste into the active app.
-- **Linux:** Needs X11 or Wayland libraries, ALSA, and `libxdo` (the `.deb` installs them). Wayland auto-paste is untested on real Linux hardware.
+- **Permissions:** Allow Microphone access everywhere. On macOS, grant **Accessibility** so Cadence can paste, listen for global `Esc` cancel, and bind bare-modifier push-to-talk.
+- **Linux:** Needs X11 or Wayland libraries, ALSA, and `libxdo` (the `.deb` installs them). Wayland paste uses `wl-copy` with `wtype` / `ydotool` / `dotool`, or bind `cadence-desktop --toggle` / `SIGUSR1`.
 - **Verification status:** `nano-q4` MLX is verified end-to-end (release `.dmg`, hotkey to pasted text, FLEURS + ESB runs); `apple-speech` is verified over its socket on macOS 26.6; Windows & Linux GGUF builds are CI-built only (not yet run on real Windows/Linux hardware). Intel Macs and Windows/Linux GPU backends (Vulkan, CUDA) are not built. Models verify SHA-256 on download and run offline afterward.
 
 </details>
 
-## Highlights
+## Highlights (v0.2.0)
 
 - ⚡ **Zero-downtime engine hot-swap:** `EngineManager` supervises Apple SpeechAnalyzer, 4-bit MLX GPU, and 4-bit GGUF CPU hosts with health checks, auto-restart, and SHA-256 model verification.
-- 🎤 **Hands-free & voice commands:** `"hey cadence"` wake word, Silero VAD + Smart Turn v3 endpointing, and local English voice commands.
-- ✂️ **Pause-based segmentation:** Audio splits at `500 ms` pauses (`6 s` chunks) and transcribes while you speak so release-to-paste latency drops to `25–50 ms` on long dictations.
-- 🎙️ **Continuous 16 kHz audio bus:** Dedicated `cpal` capture thread with `1 s` pre-roll prevents clipping the start of utterances, plus a `≤400 ms` trailing capture window on release.
-- 🟢 **Native recording indicators:** Clickable macOS notch indicator (`cadence-notch`) and cross-platform `cpui` floating pill UI (no web view).
-- 🌍 **14 languages offline:** Full multilingual support via Nano (`en`, `fr`, `de`, `it`, `es`, `pt`, `el`, `nl`, `pl`, `zh`, `ja`, `ko`, `vi`, `ar`), plus zero-download macOS 26 Apple SpeechAnalyzer (`9` languages).
+- 🎤 **Hands-free & voice commands:** `"hey cadence"` wake word, Silero VAD + Smart Turn v3 endpointing, pause-based segmentation, and local English voice commands.
+- 📖 **Custom dictionary & snippets:** `< 1 ms` word-boundary replacements in `dictionary.toml`, template snippets (`{{date}}`, `{{iso_date}}`, `{{time}}`, `{{clipboard}}`), and an in-memory workspace vocabulary overlay.
+- 🕒 **Local history & timed WAV pruning:** Searchable `history.jsonl` with audio replay, re-transcribe, and configurable WAV retention (`off`, `1 week`, `1 month`, `3 months`, `6 months`).
+- 🎧 **Input & audio polish:** Non-destructive clipboard restore, media ducking/auto-pause, synthesized sound cues, launch at login, and macOS notch stop button / cross-platform floating pill UI.
+- 🔌 **CLI, signals & optional MCP:** `--toggle`, `--start`, `--stop`, `--cancel`, `--status`, `--last`, `--history`, `--dictate`, `SIGUSR1`/`SIGUSR2`, plus standalone [`cadence-mcp`](crates/cadence-mcp/Cargo.toml) (`mcp-v0.2.0` / `cargo install --path crates/cadence-mcp`) & plugins in [`integrations/README.md`](integrations/README.md).
 
 ## Benchmarks
 
@@ -114,8 +114,8 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 | **Local footprint** | **0 MB** (macOS 26) or **335–350 MB** (14 langs) | N/A (cloud) | 75–500 MB (Free); 494 MB–3.0 GB (Pro) |
 | **ESB Open Bench** | **2.67%** LS-Other · **7.37%** AMI · **8.52%** Earn22 | 3.5% LS-Other · 10.6% AMI · 8.6% Earn22 *(raw)* | 2.2% LS-Other · 7.5% AMI · 8.3% Earn22 *(S1 cloud)* |
 | **Speed (RTFx)** | **96–127×** (local MLX GPU) | 5.1× (raw app, 1.28 s wait) | 26× (S1 cloud) · 24× (Cohere) · 118× (Parakeet) |
-| **Hands-free & AI** | **"hey cadence"** + local English voice commands | Hands-free + "Hey Flow" + cloud LLM rewrite | AI Super Modes + Meetings + local/cloud LLMs (Pro) |
-| **Source & License** | **Source available (PolyForm NC 1.0)** | Closed | Closed |
+| **Hands-free & AI** | **"hey cadence"** + commands + local dict/snippets | Hands-free + "Hey Flow" + cloud LLM rewrite | AI Super Modes + Meetings + local/cloud LLMs (Pro) |
+| **CLI / MCP & License** | **CLI, signals, `cadence-mcp` · PolyForm NC** | No · Closed | CLI · Closed |
 
 <details>
 <summary>Comparison methodology, Handy note & sources</summary>
@@ -131,36 +131,40 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 
 ```mermaid
 flowchart LR
-    in["1. Input<br/>Hotkey / Wake Word"] --> vad["2. Audio Gate<br/>Silero VAD + Smart Turn v3"]
+    in["1. Input<br/>Hotkey / ModKey / Wake Word"] --> vad["2. Audio Gate<br/>Silero VAD + Smart Turn v3"]
     vad --> seg["3. Segmenter<br/>500 ms pauses / 6 s chunks"]
     seg --> host["4. Engine Host<br/>Apple / MLX / GGUF CPU"]
-    host --> cmd["5. Commands<br/>Voice command check"]
-    cmd --> out["6. Output<br/>Keystroke / Paste at cursor"]
+    host --> post["5. Post-Process<br/>Commands + Dict & Snippets"]
+    post --> out["6. Output<br/>Safe Paste / History / MCP"]
 ```
 
-- **Two-process isolation:** The Rust [cpui](https://github.com/DEEIX-AI/cpui) desktop app owns capture, VAD, wake word, pause segmentation, command parsing, and paste; `EngineManager` supervises the speech host over a Unix socket / loopback TCP with health checks and zero-downtime hot-swap.
+- **Two-process isolation:** The Rust [cpui](https://github.com/DEEIX-AI/cpui) desktop app owns capture, VAD, wake word, pause segmentation, dictionary, history, and non-destructive paste; `EngineManager` supervises the speech host over a Unix socket / loopback TCP with health checks and zero-downtime hot-swap.
 - **Pluggable hosts ([`models.toml`](models.toml)):** `cadence-nano` (MLX GPU, Apple Silicon), `cadence-apple-host` (Swift, macOS 26 SpeechAnalyzer), and `cadence-gguf` (`Q4_K_M` CPU, Windows/Linux).
 - **Reference parity:** Rust MLX matches the Python `mlx-audio` reference on 96.4% of 140 test clips (6.37% vs 6.29% error).
 
 <details>
 <summary>Tech stack & repository layout</summary>
 
-- **Desktop & Audio:** Rust, `cpui` (CPU-drawn, no WebView), `cpal`, `rubato`, `global-hotkey`, `tray-icon`, `arboard`, `enigo`, `cadence-notch`
+- **Desktop & Audio:** Rust, `cpui` (CPU-drawn, no WebView), `cpal`, `rubato`, `global-hotkey`, `tray-icon`
 - **Voice Pipeline (ONNX):** Statically linked `ort` — Silero VAD v6.3, Smart Turn v3.2, openWakeWord + `hey_cadence.onnx`
-- **Packaging & Reference:** `cargo-packager` (`desktop/scripts/release.sh`, `.github/workflows/release.yml`), Python 3 + `uv` + `mlx-audio`
+- **OS & IPC:** `NSPasteboardItem` / Win32 / Wayland (`wl-copy` + `wtype`/`ydotool`/`dotool`), CoreAudio / WASAPI / PipeWire ducking, `cadence-notch`, `0600` socket JSON-RPC & optional standalone `cadence-mcp`
 
 ```text
-desktop/              Cross-platform Rust app (audio, VAD, wake word, UI, paste)
+desktop/              Cross-platform Rust app (audio, VAD, wake word, UI, paste, IPC)
 crates/cadence-nano/  Rust MLX engine host (Apple Silicon GPU)
 crates/cadence-gguf/  Rust GGUF Q4_K_M engine host (Windows / Linux CPU)
+crates/cadence-mcp/   Optional standalone stdio MCP server & IDE plugin installer
 crates/cadence-notch/ macOS notch recording indicator
 apple/                Swift SpeechAnalyzer host (macOS 26)
-cadence/              Python engine contract, host manager, phone receiver
+integrations/         Claude Code, Antigravity, Cursor, Codex CLI, Raycast bundles
 bench/ & results/     Step 1/2 benchmarks, public ESB/FLEURS runner, chart generator
 models.toml           Engine manifest (pinned Hub revisions + SHA-256)
-phone/                Flutter phone app (future work)
-docs/                 Architecture, step 1 analysis, SVG chart assets
+docs/                 Architecture, v0.2.0 plan, step 1 analysis, SVG chart assets
 ```
+
+Full decisions and architecture: [`docs/plan.md`](docs/plan.md) · [`docs/v0.2-plan.md`](docs/v0.2-plan.md)
+
+</details>
 
 Full decisions and architecture: [`docs/plan.md`](docs/plan.md)
 
