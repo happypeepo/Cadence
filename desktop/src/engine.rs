@@ -58,6 +58,51 @@ pub struct EngineHost {
     child: Child,
     stream: Stream,
     dir: PathBuf,
+    broken: bool,
+}
+
+/// Recompute the remaining budget for each partial read/write. A peer that
+/// dribbles bytes cannot keep a single request alive indefinitely.
+struct TimedStream<'a> {
+    stream: &'a Stream,
+    deadline: Instant,
+}
+
+impl TimedStream<'_> {
+    fn remaining(&self) -> std::io::Result<Duration> {
+        self.deadline.checked_duration_since(Instant::now())
+            .filter(|t| !t.is_zero())
+            .ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+    }
+}
+
+impl Read for TimedStream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        self.stream.read(buf)
+    }
+}
+
+impl Write for TimedStream<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.remaining()?))?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn connect_host(socket: String) -> Result<Stream> {
+    // UnixStream has no connect_timeout. On timeout the caller kills the
+    // listening child and a late stream is dropped by the failed send.
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = tx.send(Stream::connect(socket));
+    });
+    rx.recv_timeout(Duration::from_secs(3)).context("host connection timed out")?
+        .context("connecting to the host")
 }
 
 /// One manifest entry, as the desktop app needs it.
@@ -467,7 +512,7 @@ impl EngineHost {
             }
         };
 
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(8);
         let stdout = child.stdout.take().unwrap();
         std::thread::spawn(move || {
             let mut lines = BufReader::new(stdout).lines();
@@ -489,6 +534,7 @@ impl EngineHost {
         });
 
         let mut deadline = Instant::now() + ready_timeout;
+        let absolute_deadline = deadline + ready_timeout.min(Duration::from_secs(30));
         loop {
             let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
                 let _ = child.kill();
@@ -499,10 +545,12 @@ impl EngineHost {
             match rx.recv_timeout(rem) {
                 Ok(StartupLine::Progress(pct, label)) => {
                     on_progress(pct, &label);
-                    deadline = Instant::now() + ready_timeout;
+                    deadline = (Instant::now() + ready_timeout).min(absolute_deadline);
                 }
                 Ok(StartupLine::Ready) => break,
                 Ok(StartupLine::Eof) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    // A host can close stdout without exiting.
+                    let _ = child.kill();
                     let code = child.wait().ok().and_then(|s| s.code());
                     let _ = std::fs::remove_dir_all(&dir);
                     bail!("host exited during startup (code {code:?})");
@@ -515,7 +563,7 @@ impl EngineHost {
                 }
             }
         }
-        let stream = match Stream::connect(&sock).context("connecting to the host") {
+        let stream = match connect_host(sock) {
             Ok(s) => s,
             Err(e) => {
                 let _ = child.kill();
@@ -524,23 +572,56 @@ impl EngineHost {
                 return Err(e);
             }
         };
-        Ok(Self { child, stream, dir })
+        Ok(Self { child, stream, dir, broken: false })
     }
 
     fn request(&mut self, header: Value, payload: &[u8]) -> std::result::Result<(Value, Vec<u8>), EngineError> {
+        let timeout = match header["op"].as_str() {
+            Some("shutdown") => Duration::from_millis(250),
+            Some("transcribe") => {
+                // Allow slower CPUs to retry a longer saved clip, normally ≤30 s per live segment.
+                let seconds = payload.len() / (16_000 * std::mem::size_of::<f32>());
+                Duration::from_secs((seconds as u64 / 3).clamp(10, 120))
+            }
+            _ => Duration::from_secs(5),
+        };
+        self.request_with_timeout(header, payload, timeout)
+    }
+
+    fn request_with_timeout(
+        &mut self,
+        header: Value,
+        payload: &[u8],
+        timeout: Duration,
+    ) -> std::result::Result<(Value, Vec<u8>), EngineError> {
+        if self.broken {
+            return Err(EngineError::Died("connection closed".into()));
+        }
+        if payload.len() > MAX_PAYLOAD_BYTES {
+            return Err(EngineError::Other(anyhow!("audio payload too large")));
+        }
         let mut header = header;
         header["payload_bytes"] = json!(payload.len());
         let raw = serde_json::to_vec(&header).map_err(|e| EngineError::Other(e.into()))?;
-        let mut send_all = || -> std::io::Result<()> {
-            self.stream.write_all(&(raw.len() as u32).to_be_bytes())?;
-            self.stream.write_all(&raw)?;
-            self.stream.write_all(payload)?;
-            Ok(())
-        };
-        if let Err(e) = send_all() {
-            return Err(EngineError::Died(e.to_string()));
-        }
-        let (header, payload) = recv_frame(&mut self.stream).map_err(|e| EngineError::Died(e.to_string()))?;
+        let response = (|| {
+            let mut wire = TimedStream { stream: &self.stream, deadline: Instant::now() + timeout };
+            wire.write_all(&(raw.len() as u32).to_be_bytes())?;
+            wire.write_all(&raw)?;
+            wire.write_all(payload)?;
+            recv_frame(&mut wire)
+        })();
+        let (header, payload) = response.map_err(|e| {
+            // After a partial frame a later request cannot safely reuse this socket.
+            self.broken = true;
+            let _ = self.stream.shutdown(std::net::Shutdown::Both);
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) {
+                EngineError::Died(format!("{} timed out", header["op"].as_str().unwrap_or("request")))
+            } else {
+                EngineError::Died(e.to_string())
+            }
+        })?;
         if header["ok"] == json!(false) {
             let e = &header["error"];
             return Err(EngineError::Remote {
@@ -573,8 +654,10 @@ impl EngineHost {
 
 impl Drop for EngineHost {
     fn drop(&mut self) {
-        let _ = self.request(json!({"op": "shutdown"}), &[]);
-        if self.child.wait_timeout_secs(3).is_none() {
+        if !self.broken {
+            let _ = self.request(json!({"op": "shutdown"}), &[]);
+        }
+        if !self.broken && self.child.wait_timeout_secs(1).is_none() {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
@@ -1193,6 +1276,73 @@ mod tests {
         )))
         .unwrap_err();
         assert!(err.to_string().contains("payload too large"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn partial_frames_obey_one_deadline_for_the_whole_exchange() {
+        let (reader, mut writer) = Stream::pair().unwrap();
+        let thread = std::thread::spawn(move || {
+            for byte in (40u32).to_be_bytes().into_iter().chain([b' '; 40]) {
+                if writer.write_all(&[byte]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let start = Instant::now();
+        let mut stream = TimedStream { stream: &reader, deadline: start + Duration::from_millis(120) };
+        let err = recv_frame(&mut stream).unwrap_err();
+        assert!(matches!(err.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock));
+        assert!(start.elapsed() < Duration::from_millis(500));
+        drop(reader);
+        thread.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hung_read_write_and_shutdown_reap_host_and_release_socket() {
+        let script = r#"
+import socket, sys, time
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(sys.argv[sys.argv.index("--socket") + 1])
+srv.listen(1)
+print("READY", flush=True)
+conn, _ = srv.accept()
+time.sleep(20)
+"#;
+        for op in ["warm", "transcribe", "shutdown"] {
+            let mut cmd = Command::new("python3");
+            cmd.args(["-c", script]);
+            let mut host = EngineHost::start_command(op, &mut cmd, &root(), Duration::from_secs(5)).unwrap();
+            let dir = host.dir.clone();
+            let start = Instant::now();
+            if op != "shutdown" {
+                let body = if op == "transcribe" { vec![0; 4 << 20] } else { Vec::new() };
+                let err = host.request_with_timeout(json!({"op": op}), &body, Duration::from_millis(120)).unwrap_err();
+                assert!(err.is_died() && err.to_string().contains("timed out"), "{err}");
+                assert!(host.child.try_wait().unwrap().is_some());
+                assert!(host.warm().unwrap_err().is_died());
+            }
+            drop(host);
+            assert!(!dir.exists());
+            assert!(start.elapsed() < Duration::from_secs(2), "stalled during {op}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn progress_cannot_extend_startup_indefinitely_or_eof_block_wait() {
+        for script in [
+            "import time\nfor i in range(100):\n print('PROGRESS 30 waiting', flush=True)\n time.sleep(.05)",
+            "import os,time; os.close(1); time.sleep(5)",
+        ] {
+            let mut cmd = Command::new("python3");
+            cmd.args(["-c", script]);
+            let start = Instant::now();
+            assert!(EngineHost::start_command("bad", &mut cmd, &root(), Duration::from_millis(250)).is_err());
+            assert!(start.elapsed() < Duration::from_secs(2));
+        }
     }
 
     #[cfg(unix)]
