@@ -4,9 +4,10 @@
 
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -333,6 +334,18 @@ impl EngineHost {
         ready_timeout: Duration,
         on_progress: impl FnMut(f32, &str) + Send + 'static,
     ) -> Result<Self> {
+        Self::start_with_options(entry, root, host_dir, ready_timeout, false, on_progress)
+    }
+
+    /// Starts the host for `entry` with optional `--fast-wake` (skips initial silent Metal warmup on MLX).
+    pub fn start_with_options(
+        entry: &Entry,
+        root: &Path,
+        host_dir: &Path,
+        ready_timeout: Duration,
+        fast_wake: bool,
+        on_progress: impl FnMut(f32, &str) + Send + 'static,
+    ) -> Result<Self> {
         let mut cmd = if let Some(bin) = entry.host_binary(host_dir) {
             if !bin.exists() {
                 let build = match entry.runtime.as_str() {
@@ -345,6 +358,9 @@ impl EngineHost {
             let mut c = Command::new(bin);
             if entry.runtime != "apple" { // SpeechAnalyzer brings its own model
                 c.arg("--model").arg(entry.model_path(root));
+            }
+            if fast_wake && entry.runtime == "rust" {
+                c.arg("--fast-wake");
             }
             c.arg("--license").arg(&entry.license);
             c
@@ -551,6 +567,16 @@ enum HostSpec {
     Factory { id: String, root: PathBuf, factory: String },
 }
 
+impl HostSpec {
+    fn id(&self) -> &str {
+        match self {
+            HostSpec::Entry { entry, .. } => &entry.id,
+            #[cfg(test)]
+            HostSpec::Factory { id, .. } => id,
+        }
+    }
+}
+
 struct HostSlot {
     id: String,
     host: Mutex<EngineHost>,
@@ -572,30 +598,86 @@ impl Drop for InflightGuard {
 
 type ProgressCb = Box<dyn FnMut(f32, &str) + Send + 'static>;
 
-/// Supervises engine host processes: startup health checks, zero-downtime hot swap, and crash restart.
-pub struct EngineManager {
+const WATCHDOG_INTERVAL: Duration = Duration::from_secs(15);
+
+pub struct ManagerState {
     health: Option<HealthCheck>,
     ready_timeout: Duration,
     swap_lock: Mutex<()>,
     current: Mutex<Option<Arc<HostSlot>>>,
     last_spec: Mutex<Option<HostSpec>>,
     retiring: Mutex<Vec<JoinHandle<()>>>,
+    sleeping: AtomicBool,
+    last_used: Mutex<Instant>,
+    idle_timeout: Mutex<Option<Duration>>,
+    watchdog_stop: (Mutex<bool>, Condvar),
+}
+
+/// Supervises engine host processes: startup health checks, zero-downtime hot swap, idle auto-sleep, and crash restart.
+pub struct EngineManager {
+    state: Arc<ManagerState>,
+    watchdog: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Deref for EngineManager {
+    type Target = ManagerState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.state
+    }
 }
 
 impl EngineManager {
     pub fn new(health: Option<HealthCheck>, ready_timeout: Duration) -> Self {
-        Self {
+        let state = Arc::new(ManagerState {
             health,
             ready_timeout,
             swap_lock: Mutex::new(()),
             current: Mutex::new(None),
             last_spec: Mutex::new(None),
             retiring: Mutex::new(Vec::new()),
-        }
+            sleeping: AtomicBool::new(false),
+            last_used: Mutex::new(Instant::now()),
+            idle_timeout: Mutex::new(None),
+            watchdog_stop: (Mutex::new(false), Condvar::new()),
+        });
+        let bg = state.clone();
+        let watchdog = std::thread::spawn(move || loop {
+            let (lock, cv) = &bg.watchdog_stop;
+            let mut stop = lock.lock().unwrap();
+            if *stop {
+                break;
+            }
+            let (guard, _) = cv.wait_timeout(stop, WATCHDOG_INTERVAL).unwrap();
+            stop = guard;
+            if *stop {
+                break;
+            }
+            drop(stop);
+            bg.sleep_if_idle();
+        });
+        Self { state, watchdog: Mutex::new(Some(watchdog)) }
+    }
+}
+
+impl ManagerState {
+    pub fn set_idle_timeout(&self, timeout: Option<Duration>) {
+        *self.idle_timeout.lock().unwrap() = timeout;
+        self.watchdog_stop.1.notify_all();
+    }
+
+    pub fn is_sleeping(&self) -> bool {
+        self.sleeping.load(Ordering::SeqCst)
     }
 
     pub fn engine_id(&self) -> Option<String> {
-        self.current.lock().unwrap().as_ref().map(|s| s.id.clone())
+        if let Some(slot) = self.current.lock().unwrap().as_ref() {
+            return Some(slot.id.clone());
+        }
+        if self.is_sleeping() {
+            return self.last_spec.lock().unwrap().as_ref().map(|s| s.id().to_string());
+        }
+        None
     }
 
     /// Starts the initial engine host. Replaces any running host cleanly.
@@ -658,7 +740,7 @@ impl EngineManager {
 
     fn install(&self, spec: HostSpec, on_progress: ProgressCb) -> Result<Value> {
         let _guard = self.swap_lock.lock().unwrap();
-        let (mut host, id) = self.launch(&spec, on_progress)?;
+        let (mut host, id) = self.launch(&spec, false, on_progress)?;
         let info = host.info()?;
         if let Some(h) = &self.health {
             let t0 = Instant::now();
@@ -675,17 +757,21 @@ impl EngineManager {
         let slot = Arc::new(HostSlot { id, host: Mutex::new(host), inflight: Mutex::new(0), idle: Condvar::new() });
         let old = self.current.lock().unwrap().replace(slot);
         *self.last_spec.lock().unwrap() = Some(spec);
+        self.sleeping.store(false, Ordering::SeqCst);
+        *self.last_used.lock().unwrap() = Instant::now();
         if let Some(old) = old {
             let t = std::thread::spawn(move || retire_slot(old));
-            self.retiring.lock().unwrap().push(t);
+            let mut retiring = self.retiring.lock().unwrap();
+            retiring.retain(|h| !h.is_finished());
+            retiring.push(t);
         }
         Ok(info)
     }
 
-    fn launch(&self, spec: &HostSpec, on_progress: ProgressCb) -> Result<(EngineHost, String)> {
+    fn launch(&self, spec: &HostSpec, fast_wake: bool, on_progress: ProgressCb) -> Result<(EngineHost, String)> {
         match spec {
             HostSpec::Entry { entry, root, host_dir } => {
-                let host = EngineHost::start_with_progress(entry, root, host_dir, self.ready_timeout, on_progress)?;
+                let host = EngineHost::start_with_options(entry, root, host_dir, self.ready_timeout, fast_wake, on_progress)?;
                 Ok((host, entry.id.clone()))
             }
             #[cfg(test)]
@@ -700,8 +786,65 @@ impl EngineManager {
         }
     }
 
-    /// Pre-warms the active engine host if it is idle. Skips when busy and never restarts on error.
+    /// Shuts down the active engine host after `idle_timeout` to free GPU/RAM while keeping `last_spec` for pre-wake.
+    pub fn sleep_if_idle(&self) -> bool {
+        let Some(timeout) = *self.idle_timeout.lock().unwrap() else {
+            return false;
+        };
+        if self.last_used.lock().unwrap().elapsed() < timeout {
+            return false;
+        }
+        let _guard = self.swap_lock.lock().unwrap();
+        let Some(timeout) = *self.idle_timeout.lock().unwrap() else {
+            return false;
+        };
+        if self.last_used.lock().unwrap().elapsed() < timeout {
+            return false;
+        }
+        let slot = {
+            let mut cur = self.current.lock().unwrap();
+            let Some(slot) = cur.as_ref() else {
+                return false;
+            };
+            // apple-speech host uses ~10 MB dirty RAM with system-managed weights; keep it ready.
+            if slot.id == "apple-speech" || *slot.inflight.lock().unwrap() > 0 {
+                return false;
+            }
+            cur.take().unwrap()
+        };
+        self.sleeping.store(true, Ordering::SeqCst);
+        drop(_guard);
+        retire_slot(slot);
+        true
+    }
+
+    /// Reloads a sleeping engine host using `--fast-wake` if currently parked.
+    pub fn ensure_awake(&self) -> Result<()> {
+        if self.current.lock().unwrap().is_some() {
+            return Ok(());
+        }
+        let _guard = self.swap_lock.lock().unwrap();
+        if self.current.lock().unwrap().is_some() {
+            return Ok(());
+        }
+        let spec = self.last_spec.lock().unwrap().clone().ok_or_else(|| anyhow!("no engine running"))?;
+        let (mut host, id) = self.launch(&spec, true, Box::new(|_, _| {}))?;
+        let _ = host.info()?;
+        let slot = Arc::new(HostSlot { id, host: Mutex::new(host), inflight: Mutex::new(0), idle: Condvar::new() });
+        *self.current.lock().unwrap() = Some(slot);
+        self.sleeping.store(false, Ordering::SeqCst);
+        *self.last_used.lock().unwrap() = Instant::now();
+        Ok(())
+    }
+
+    /// Pre-warms the active engine host if idle, or wakes a sleeping host while the user speaks.
     pub fn warm(&self) {
+        if self.current.lock().unwrap().is_none() && self.is_sleeping() {
+            if let Err(err) = self.ensure_awake() {
+                eprintln!("wake failed (ignored): {err:#}");
+            }
+            return;
+        }
         let slot = {
             let cur = self.current.lock().unwrap();
             let Some(slot) = cur.as_ref() else { return };
@@ -717,18 +860,27 @@ impl EngineManager {
                 eprintln!("warm failed (ignored): {err}");
             }
         }
+        *self.last_used.lock().unwrap() = Instant::now();
     }
 
     pub fn transcribe(&self, audio: &[f32], language: Option<&str>) -> std::result::Result<Value, EngineError> {
         let slot = {
-            let cur = self.current.lock().unwrap();
+            let mut cur = self.current.lock().unwrap();
+            if cur.is_none() && self.is_sleeping() {
+                drop(cur);
+                self.ensure_awake().map_err(|e| EngineError::Died(format!("wake failed: {e:#}")))?;
+                cur = self.current.lock().unwrap();
+            }
             let slot = cur.as_ref().ok_or_else(|| EngineError::Died("no engine running".into()))?.clone();
             *slot.inflight.lock().unwrap() += 1;
             slot
         };
+        *self.last_used.lock().unwrap() = Instant::now();
         let _guard = InflightGuard(slot.clone());
         let mut host = slot.host.lock().unwrap();
-        host.transcribe(audio, language)
+        let res = host.transcribe(audio, language);
+        *self.last_used.lock().unwrap() = Instant::now();
+        res
     }
 
     /// Blocks until all retired hosts have finished in-flight calls and exited.
@@ -741,6 +893,7 @@ impl EngineManager {
 
     pub fn close(&self) {
         let _guard = self.swap_lock.lock().unwrap();
+        self.sleeping.store(false, Ordering::SeqCst);
         let old = self.current.lock().unwrap().take();
         if let Some(slot) = old {
             retire_slot(slot);
@@ -751,7 +904,15 @@ impl EngineManager {
 
 impl Drop for EngineManager {
     fn drop(&mut self) {
-        self.close();
+        {
+            let mut stop = self.state.watchdog_stop.0.lock().unwrap();
+            *stop = true;
+            self.state.watchdog_stop.1.notify_all();
+        }
+        if let Some(h) = self.watchdog.lock().unwrap().take() {
+            let _ = h.join();
+        }
+        self.state.close();
     }
 }
 
@@ -1046,5 +1207,53 @@ srv.close()
         mgr.warm();
         mgr.warm();
         assert_eq!(mgr.engine_id().as_deref(), Some("fake-mgr"));
+    }
+
+    #[test]
+    fn sleep_if_idle_and_prewake_lifecycle() {
+        let mgr = EngineManager::new(None, Duration::from_secs(10));
+        mgr.start_factory("echo", &root(), "tests.fakes_host:build").unwrap();
+        assert!(!mgr.is_sleeping());
+
+        // Not idle long enough -> stays awake.
+        mgr.set_idle_timeout(Some(Duration::from_secs(60)));
+        assert!(!mgr.sleep_if_idle());
+        assert!(!mgr.is_sleeping());
+
+        // Idle timeout elapsed -> sleeps, engine_id stays known, transcribe auto-wakes.
+        mgr.set_idle_timeout(Some(Duration::from_millis(10)));
+        std::thread::sleep(Duration::from_millis(25));
+        assert!(mgr.sleep_if_idle());
+        assert!(mgr.is_sleeping());
+        assert!(mgr.current.lock().unwrap().is_none());
+        assert_eq!(mgr.engine_id().as_deref(), Some("echo"));
+        assert_eq!(mgr.transcribe(&[0.0; 1600], Some("en")).unwrap()["engine_id"], "echo");
+        assert!(!mgr.is_sleeping());
+        assert!(mgr.current.lock().unwrap().is_some());
+
+        // Warm wakes a sleeping host cleanly.
+        std::thread::sleep(Duration::from_millis(25));
+        assert!(mgr.sleep_if_idle());
+        assert!(mgr.is_sleeping());
+        mgr.warm();
+        assert!(!mgr.is_sleeping());
+        assert!(mgr.current.lock().unwrap().is_some());
+
+        // Does not sleep while a slow transcription is in flight.
+        mgr.start_factory("slow:0.25", &root(), "tests.fakes_host:build").unwrap();
+        mgr.set_idle_timeout(Some(Duration::from_millis(10)));
+        let mgr_arc = Arc::new(mgr);
+        let mgr_c = mgr_arc.clone();
+        let (tx, rx) = mpsc::channel();
+        let h = std::thread::spawn(move || {
+            let _ = tx.send(());
+            mgr_c.transcribe(&[0.0; 1600], Some("en")).unwrap()
+        });
+        rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!mgr_arc.sleep_if_idle());
+        assert_eq!(h.join().unwrap()["engine_id"], "slow:0.25");
+        std::thread::sleep(Duration::from_millis(25));
+        assert!(mgr_arc.sleep_if_idle());
     }
 }

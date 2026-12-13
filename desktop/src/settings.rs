@@ -33,6 +33,8 @@ pub struct Settings {
     pub duck_volume: f32,
     pub ipc_enabled: bool,
     pub allow_agent_mic_trigger: bool,
+    /// Seconds of inactivity before shutting down non-Apple engine hosts (0 = never).
+    pub engine_idle_sleep_secs: u64,
 }
 
 impl Default for Settings {
@@ -64,6 +66,7 @@ impl Default for Settings {
             duck_volume: 0.20,
             ipc_enabled: true,
             allow_agent_mic_trigger: true,
+            engine_idle_sleep_secs: 300,
         }
     }
 }
@@ -120,6 +123,9 @@ mod tests {
         assert_eq!(migrated.language.as_deref(), Some("en"));
         assert_eq!(migrated.audio_retention, AudioRetention::OneWeek);
         assert_eq!(migrated.media_action, MediaAction::Keep);
+        assert!(migrated.ipc_enabled);
+        assert!(migrated.allow_agent_mic_trigger);
+        assert_eq!(migrated.engine_idle_sleep_secs, 300);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

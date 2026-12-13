@@ -228,6 +228,14 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
                 }
             }
 
+            const IDLE_SLEEP_OPTS: [(u64, &str); 4] = [
+                (0, "off"),
+                (120, "2 min"),
+                (300, "5 min"),
+                (900, "15 min"),
+            ];
+            cycle_row(ui, "idle sleep", &mut next.engine_idle_sleep_secs, &IDLE_SLEEP_OPTS);
+
             const TOGGLES: [(bool, &str); 2] = [(true, "on"), (false, "off")];
             cycle_row(ui, "commands", &mut next.commands, &TOGGLES);
 

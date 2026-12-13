@@ -50,7 +50,7 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 
 ## Highlights (v0.2.0)
 
-- ⚡ **Zero-downtime engine hot-swap:** `EngineManager` supervises Apple SpeechAnalyzer, 4-bit MLX GPU, and 4-bit GGUF CPU hosts with health checks, auto-restart, and SHA-256 model verification.
+- ⚡ **Zero-downtime engine hot-swap & idle sleep:** `EngineManager` supervises Apple SpeechAnalyzer, 4-bit MLX GPU, and 4-bit GGUF CPU hosts with SHA-256 verification, bounded MLX/GGUF idle caches, and configurable **idle auto-sleep** (default 5 min: drops host RAM/GPU to **0 MB** and wakes in **~690 ms** while you speak).
 - 🎤 **Hands-free & voice commands:** `"hey cadence"` wake word, Silero VAD + Smart Turn v3 endpointing, pause-based segmentation, and local English voice commands.
 - 📖 **Custom dictionary & snippets:** `< 1 ms` word-boundary replacements in `dictionary.toml`, template snippets (`{{date}}`, `{{iso_date}}`, `{{time}}`, `{{clipboard}}`), and an in-memory workspace vocabulary overlay.
 - 🕒 **Local history & timed WAV pruning:** Searchable `history.jsonl` with audio replay, re-transcribe, and configurable WAV retention (`off`, `1 week`, `1 month`, `3 months`, `6 months`).

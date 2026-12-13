@@ -602,6 +602,10 @@ pub struct Cadence {
     deadline: DeadlineWorker,
 }
 
+fn idle_sleep_duration(secs: u64) -> Option<Duration> {
+    (secs > 0).then(|| Duration::from_secs(secs))
+}
+
 impl Cadence {
     pub fn new() -> Self {
         let dir = config_dir();
@@ -620,6 +624,8 @@ impl Cadence {
         let clip_usage = history.as_ref().map(|h| h.lock().unwrap().clip_disk_usage()).unwrap_or((0, 0));
         let ipc_socket_path = ipc::default_socket_path(&dir);
         let deadline = DeadlineWorker::new(tx.clone());
+        let manager = Arc::new(EngineManager::new(None, Duration::from_secs(120)));
+        manager.set_idle_timeout(idle_sleep_duration(settings.engine_idle_sleep_secs));
         Self {
             settings,
             settings_path,
@@ -653,7 +659,7 @@ impl Cadence {
             retranscribing_id: None,
             ipc_socket_path,
             ipc_active: false,
-            manager: Arc::new(EngineManager::new(None, Duration::from_secs(120))),
+            manager,
             starts: Arc::default(),
             live_engine: None,
             hotkey_error: None,
@@ -1129,11 +1135,15 @@ impl Cadence {
         let old_retention = self.settings.audio_retention;
         let new_retention = new.audio_retention;
         let retention_changed = new_retention != old_retention || new.history_enabled != self.settings.history_enabled;
+        let idle_sleep_changed = new.engine_idle_sleep_secs != self.settings.engine_idle_sleep_secs;
 
         if let Err(e) = new.save(&self.settings_path) {
             self.save_error = Some(format!("couldn't save settings: {e}"));
         }
         self.settings = new;
+        if idle_sleep_changed {
+            self.manager.set_idle_timeout(idle_sleep_duration(self.settings.engine_idle_sleep_secs));
+        }
         if engine_changed {
             let swap_from = match &self.engine {
                 EngineState::Ready(id) => Some(id.clone()),

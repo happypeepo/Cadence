@@ -11,9 +11,9 @@
 //! Wire format: 4-byte big-endian header length, UTF-8 JSON header, then header["payload_bytes"] bytes.
 //! Ops: info, warm, transcribe (payload: little-endian f32 PCM, 16 kHz mono), shutdown.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -22,15 +22,16 @@ use transcribe_cpp::{
 };
 
 #[cfg(unix)]
-use std::os::unix::net::UnixListener as Listener;
+use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 #[cfg(windows)]
-use std::net::TcpListener as Listener;
+use std::net::{TcpListener as Listener, TcpStream as Stream};
 
 /// The model's 14 languages (the same list as crates/cadence-nano).
 const LANGUAGES: [&str; 14] = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"];
 const MAX_HEADER: usize = 1 << 20;
 const MAX_PAYLOAD: usize = 64 << 20;
 const MIN_SAMPLES: usize = 320;
+const DEFAULT_IDLE_SESSION_DROP_SECS: u64 = 30;
 
 /// Physical performance-core count on macOS (avoiding E-core stragglers), or logical CPU count elsewhere.
 fn perf_cores() -> i32 {
@@ -111,9 +112,9 @@ fn gguf_path(model: &str) -> Result<PathBuf> {
     }
 }
 
-fn recv(conn: &mut impl Read) -> std::io::Result<(Value, Vec<u8>)> {
-    let mut n = [0u8; 4];
-    conn.read_exact(&mut n)?;
+fn recv_rest(conn: &mut impl Read, first_byte: u8) -> std::io::Result<(Value, Vec<u8>)> {
+    let mut n = [first_byte, 0, 0, 0];
+    conn.read_exact(&mut n[1..])?;
     let n = u32::from_be_bytes(n) as usize;
     if n > MAX_HEADER {
         return Err(std::io::Error::other("header too large"));
@@ -131,6 +132,48 @@ fn recv(conn: &mut impl Read) -> std::io::Result<(Value, Vec<u8>)> {
     let mut payload = vec![0u8; payload_bytes as usize];
     conn.read_exact(&mut payload)?;
     Ok((header, payload))
+}
+
+#[cfg(test)]
+fn recv(conn: &mut impl Read) -> std::io::Result<(Value, Vec<u8>)> {
+    let mut first = [0u8; 1];
+    conn.read_exact(&mut first)?;
+    recv_rest(conn, first[0])
+}
+
+#[derive(Debug)]
+enum RecvStatus {
+    Frame(Value, Vec<u8>),
+    IdleTimeout,
+    Eof,
+}
+
+fn recv_with_idle(conn: &mut Stream, timeout: Option<Duration>) -> std::io::Result<RecvStatus> {
+    conn.set_read_timeout(timeout)?;
+    let mut first = [0u8; 1];
+    loop {
+        match conn.read(&mut first) {
+            Ok(0) => return Ok(RecvStatus::Eof),
+            Ok(_) => {
+                conn.set_read_timeout(None)?;
+                let (h, p) = recv_rest(conn, first[0])?;
+                return Ok(RecvStatus::Frame(h, p));
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return Ok(RecvStatus::IdleTimeout);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn idle_drop_timeout() -> Option<Duration> {
+    let secs = std::env::var("CADENCE_GGUF_IDLE_DROP_SECS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_IDLE_SESSION_DROP_SECS);
+    (secs > 0).then(|| Duration::from_secs(secs))
 }
 
 fn send(conn: &mut impl Write, mut header: Value) -> std::io::Result<()> {
@@ -186,13 +229,14 @@ fn transcribe_with(
 
 fn handle_with(
     info: impl FnOnce() -> Value,
+    warm: impl FnOnce() -> std::result::Result<(bool, f64), EngineError>,
     transcribe: impl FnOnce(&Value, &[u8]) -> std::result::Result<Value, EngineError>,
     header: &Value,
     payload: &[u8],
 ) -> Value {
     let result = match header["op"].as_str() {
         Some("info") => Ok(json!({"info": info()})),
-        Some("warm") => Ok(json!({"warmed": false, "latency_s": 0.0})),
+        Some("warm") => warm().map(|(warmed, latency_s)| json!({"warmed": warmed, "latency_s": latency_s})),
         Some("transcribe") => transcribe(header, payload).map(|t| json!({"transcript": t})),
         op => Err(EngineError("ValueError", format!("unknown op {op:?}"))),
     };
@@ -206,7 +250,9 @@ fn handle_with(
 }
 
 struct Engine {
-    session: Session,
+    model: Model,
+    session: Option<Session>,
+    model_path: PathBuf,
     backend: String,
     a: Args,
 }
@@ -219,33 +265,96 @@ impl Engine {
                                 "streaming": false, "word_timestamps": false}})
     }
 
+    fn ensure_session(&mut self) -> Result<&mut Session> {
+        if self.session.is_none() {
+            let sess = self.model.session_with(&SessionOptions {
+                kv_type: KvType::F16,
+                n_ctx: 1024,
+                n_threads: perf_cores(),
+            })?;
+            self.session = Some(sess);
+        }
+        Ok(self.session.as_mut().expect("session initialized"))
+    }
+
+    fn drop_idle_session(&mut self) {
+        if self.session.take().is_some() {
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::io::AsRawFd;
+                if let Ok(file) = std::fs::File::open(&self.model_path) {
+                    unsafe {
+                        libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
+                    }
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = &self.model_path;
+        }
+    }
+
+    fn warm(&mut self) -> std::result::Result<(bool, f64), EngineError> {
+        if self.session.is_some() {
+            return Ok((false, 0.0));
+        }
+        let t = Instant::now();
+        self.ensure_session()
+            .map_err(|e| EngineError("RuntimeError", format!("{e:#}")))?;
+        Ok((true, t.elapsed().as_secs_f64()))
+    }
+
     /// Mirrors the MLX host (crates/cadence-nano/src/bin/cadence-engine-host.rs).
     fn transcribe(&mut self, header: &Value, payload: &[u8]) -> std::result::Result<Value, EngineError> {
-        let session = &mut self.session;
-        transcribe_with(&self.a.engine_id, header, payload, |audio, opts| {
+        let engine_id = self.a.engine_id.clone();
+        if payload.len() < MIN_SAMPLES * 4 {
+            return transcribe_with(&engine_id, header, payload, |_, _| unreachable!());
+        }
+        let session = self
+            .ensure_session()
+            .map_err(|e| EngineError("RuntimeError", format!("{e:#}")))?;
+        transcribe_with(&engine_id, header, payload, |audio, opts| {
             session.run(audio, opts).map(|out| out.text).map_err(|e| e.to_string())
         })
     }
 
     fn handle(&mut self, header: &Value, payload: &[u8]) -> Value {
         let info = self.info();
-        handle_with(|| info, |h, p| self.transcribe(h, p), header, payload)
+        match header["op"].as_str() {
+            Some("info") => handle_with(|| info, || unreachable!(), |_, _| unreachable!(), header, payload),
+            Some("warm") => {
+                let res = self.warm();
+                handle_with(|| info, || res, |_, _| unreachable!(), header, payload)
+            }
+            _ => {
+                let res = self.transcribe(header, payload);
+                handle_with(|| info, || unreachable!(), |_, _| res, header, payload)
+            }
+        }
     }
 }
 
-/// Serves one client at a time until a shutdown request.
-fn serve(engine: &mut Engine, listener: &Listener) -> Result<()> {
+/// Serves one client at a time until a shutdown request, dropping idle compute session buffers.
+fn serve(engine: &mut Engine, listener: &Listener, idle_timeout: Option<Duration>) -> Result<()> {
     loop {
         let (mut conn, _) = listener.accept()?;
-        while let Ok((header, payload)) = recv(&mut conn) { // client went away
-            if header["op"] == "shutdown" {
-                let _ = send(&mut conn, json!({"ok": true}));
-                return Ok(());
-            }
-            if send(&mut conn, engine.handle(&header, &payload)).is_err() {
-                break;
+        loop {
+            match recv_with_idle(&mut conn, idle_timeout) {
+                Ok(RecvStatus::Frame(header, payload)) => {
+                    if header["op"] == "shutdown" {
+                        let _ = send(&mut conn, json!({"ok": true}));
+                        return Ok(());
+                    }
+                    if send(&mut conn, engine.handle(&header, &payload)).is_err() {
+                        break;
+                    }
+                }
+                Ok(RecvStatus::IdleTimeout) => {
+                    engine.drop_idle_session();
+                }
+                Ok(RecvStatus::Eof) | Err(_) => break,
             }
         }
+        engine.drop_idle_session();
         // shortcut: Windows has no cheap parent-death check in std, so there the host exits when its client
         // disconnects (the desktop app keeps one connection for the host's lifetime).
         #[cfg(windows)]
@@ -268,24 +377,27 @@ fn main() -> Result<()> {
     }
     // A load failure exits non-zero with the error on stderr, before READY.
     let path = gguf_path(&a.model)?;
+    // shortcut: on Apple Silicon macOS builds, transcribe-cpp compiles the metal feature so Model::load_with
+    // initializes embedded Metal shaders even when CADENCE_GGUF_BACKEND=cpu; Windows/Linux builds omit Metal.
     let backend = match std::env::var("CADENCE_GGUF_BACKEND").as_deref() {
         Ok("cpu") => Backend::Cpu,
         _ => Backend::Auto,
     };
     let model = Model::load_with(&path, &ModelOptions { backend, ..Default::default() })
         .with_context(|| format!("loading {}", path.display()))?;
-    let session = model.session_with(&SessionOptions {
+    let session = Some(model.session_with(&SessionOptions {
         kv_type: KvType::F16,
         n_ctx: 1024,
         n_threads: perf_cores(),
-    })?;
+    })?);
     let listener = Listener::bind(&a.socket).with_context(|| format!("binding {}", a.socket))?;
     // stdout carries only READY; transcribe.cpp logs go to stderr.
     println!("READY");
     std::io::stdout().flush()?;
     let socket = a.socket.clone();
-    let mut engine = Engine { session, backend: model.backend(), a };
-    let result = serve(&mut engine, &listener);
+    let backend = model.backend();
+    let mut engine = Engine { model, session, model_path: path, backend, a };
+    let result = serve(&mut engine, &listener, idle_drop_timeout());
     #[cfg(unix)]
     let _ = std::fs::remove_file(socket);
     #[cfg(windows)]
@@ -358,6 +470,7 @@ mod tests {
     fn warm_rpc_and_framing_roundtrip() {
         let resp = handle_with(
             || unreachable!(),
+            || Ok((false, 0.0)),
             |_, _| unreachable!(),
             &json!({"op": "warm", "payload_bytes": 0}),
             &[],
@@ -419,5 +532,24 @@ mod tests {
         std::fs::write(dir.join("other.gguf"), b"gguf").unwrap();
         assert!(gguf_path(dir.to_str().unwrap()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recv_with_idle_times_out_and_recovers_for_next_frame() {
+        let (client, mut server) = Stream::pair().unwrap();
+        assert!(matches!(
+            recv_with_idle(&mut server, Some(Duration::from_millis(25))).unwrap(),
+            RecvStatus::IdleTimeout
+        ));
+        let wire = frame(&json!({"op": "warm", "payload_bytes": 0}), &[]);
+        (&client).write_all(&wire).unwrap();
+        match recv_with_idle(&mut server, Some(Duration::from_millis(200))).unwrap() {
+            RecvStatus::Frame(hdr, payload) => {
+                assert_eq!(hdr["op"], "warm");
+                assert!(payload.is_empty());
+            }
+            other => panic!("expected Frame, got {other:?}"),
+        }
     }
 }

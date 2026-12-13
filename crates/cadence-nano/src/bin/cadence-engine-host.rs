@@ -6,9 +6,9 @@
 //! Wire format: 4-byte big-endian header length, UTF-8 JSON header, then header["payload_bytes"] bytes.
 //! Ops: info, warm, transcribe (payload: little-endian f32 PCM, 16 kHz mono), shutdown.
 
-use std::io::{Read, Write};
-use std::os::unix::net::UnixListener;
-use std::time::Instant;
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use cadence_nano::model::{Nano, LANGUAGES};
@@ -17,18 +17,30 @@ use serde_json::{json, Value};
 
 const MAX_HEADER: usize = 1 << 20;
 const MAX_PAYLOAD: usize = 64 << 20;
+const MLX_CACHE_LIMIT_BYTES: usize = 32 << 20;
+const IDLE_CACHE_FLUSH: Duration = Duration::from_secs(15);
 
+#[derive(Debug, PartialEq, Eq)]
 struct Args {
     socket: String,
     engine_id: String,
     model: String,
     license: String,
+    fast_wake: bool,
 }
 
 fn args() -> Result<Args> {
-    let mut a = std::env::args().skip(1);
-    let (mut socket, mut engine_id, mut model, mut license) = (None, None, None, String::new());
+    parse_args(std::env::args().skip(1))
+}
+
+fn parse_args(mut a: impl Iterator<Item = String>) -> Result<Args> {
+    let (mut socket, mut engine_id, mut model, mut license, mut fast_wake) =
+        (None, None, None, String::new(), false);
     while let Some(k) = a.next() {
+        if k == "--fast-wake" {
+            fast_wake = true;
+            continue;
+        }
         let v = a.next().with_context(|| format!("{k} needs a value"))?;
         match k.as_str() {
             "--socket" => socket = Some(v),
@@ -43,12 +55,13 @@ fn args() -> Result<Args> {
         engine_id: engine_id.context("--engine-id is required")?,
         model: model.context("--model is required")?,
         license,
+        fast_wake,
     })
 }
 
-fn recv<R: Read>(conn: &mut R) -> std::io::Result<(Value, Vec<u8>)> {
-    let mut n = [0u8; 4];
-    conn.read_exact(&mut n)?;
+fn recv_rest<R: Read>(conn: &mut R, first_byte: u8) -> std::io::Result<(Value, Vec<u8>)> {
+    let mut n = [first_byte, 0, 0, 0];
+    conn.read_exact(&mut n[1..])?;
     let n = u32::from_be_bytes(n) as usize;
     if n > MAX_HEADER {
         return Err(std::io::Error::other("header too large"));
@@ -64,6 +77,40 @@ fn recv<R: Read>(conn: &mut R) -> std::io::Result<(Value, Vec<u8>)> {
     let mut payload = vec![0u8; payload_len];
     conn.read_exact(&mut payload)?;
     Ok((header, payload))
+}
+
+#[cfg(test)]
+fn recv<R: Read>(conn: &mut R) -> std::io::Result<(Value, Vec<u8>)> {
+    let mut first = [0u8; 1];
+    conn.read_exact(&mut first)?;
+    recv_rest(conn, first[0])
+}
+
+#[derive(Debug)]
+enum RecvStatus {
+    Frame(Value, Vec<u8>),
+    IdleTimeout,
+    Eof,
+}
+
+fn recv_with_idle(conn: &mut UnixStream, timeout: Duration) -> std::io::Result<RecvStatus> {
+    conn.set_read_timeout(Some(timeout))?;
+    let mut first = [0u8; 1];
+    loop {
+        match conn.read(&mut first) {
+            Ok(0) => return Ok(RecvStatus::Eof),
+            Ok(_) => {
+                conn.set_read_timeout(None)?;
+                let (h, p) = recv_rest(conn, first[0])?;
+                return Ok(RecvStatus::Frame(h, p));
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return Ok(RecvStatus::IdleTimeout);
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 fn send<W: Write>(conn: &mut W, mut header: Value) -> std::io::Result<()> {
@@ -164,17 +211,32 @@ impl Engine {
     }
 }
 
-/// Serves one client at a time until a shutdown request.
+/// Serves one client at a time until a shutdown request, flushing MLX scratch cache when idle.
 fn serve(engine: &Engine, listener: &UnixListener) -> Result<()> {
+    let mut dirty_cache = false;
     loop {
         let (mut conn, _) = listener.accept()?;
-        while let Ok((header, payload)) = recv(&mut conn) { // client went away
-            if header["op"] == "shutdown" {
-                let _ = send(&mut conn, json!({"ok": true}));
-                return Ok(());
-            }
-            if send(&mut conn, engine.handle(&header, &payload)).is_err() {
-                break;
+        loop {
+            match recv_with_idle(&mut conn, IDLE_CACHE_FLUSH) {
+                Ok(RecvStatus::Frame(header, payload)) => {
+                    if header["op"] == "shutdown" {
+                        let _ = send(&mut conn, json!({"ok": true}));
+                        return Ok(());
+                    }
+                    if header["op"] == "transcribe" {
+                        dirty_cache = true;
+                    }
+                    if send(&mut conn, engine.handle(&header, &payload)).is_err() {
+                        break;
+                    }
+                }
+                Ok(RecvStatus::IdleTimeout) => {
+                    if dirty_cache {
+                        let _ = mlx_rs::memory::clear_cache();
+                        dirty_cache = false;
+                    }
+                }
+                Ok(RecvStatus::Eof) | Err(_) => break,
             }
         }
     }
@@ -202,10 +264,14 @@ fn main() -> Result<()> {
     emit_progress(15, "loading model weights")?;
     // A load failure exits non-zero with the error on stderr, before READY.
     let nano = Nano::load(&a.model).with_context(|| format!("loading {}", a.model))?;
+    // Cap MLX's buffer recycling pool so long utterances don't pin 50-150 MB of scratch buffers.
+    let _ = mlx_rs::memory::set_cache_limit(MLX_CACHE_LIMIT_BYTES);
     emit_progress(55, "initializing metal kernels")?;
-    // Warm Metal inference + matmul kernels before READY (1 s exercises T > 8 encoder kernels).
-    nano.transcribe(&vec![0.0f32; 16000], Some("en"), "clean")
-        .with_context(|| format!("warming {}", a.model))?;
+    if !a.fast_wake {
+        // Warm Metal inference + matmul kernels before READY (1 s exercises T > 8 encoder kernels).
+        nano.transcribe(&vec![0.0f32; 16000], Some("en"), "clean")
+            .with_context(|| format!("warming {}", a.model))?;
+    }
     warm_gpu(nano.dtype).context("warming gpu clocks")?;
     mlx_rs::memory::clear_cache().context("clearing warmup cache")?;
     let listener = UnixListener::bind(&a.socket).with_context(|| format!("binding {}", a.socket))?;
@@ -288,5 +354,43 @@ mod tests {
             String::from_utf8(buf).unwrap(),
             "PROGRESS 15 loading model weights\nPROGRESS 55 initializing metal kernels\nPROGRESS 95 finalizing engine\n"
         );
+    }
+
+    #[test]
+    fn parse_args_supports_fast_wake_flag() {
+        let parsed = parse_args(
+            ["--socket", "/tmp/s", "--engine-id", "nano-q4", "--fast-wake", "--model", "m", "--license", "Apache-2.0"]
+                .into_iter()
+                .map(String::from),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            Args {
+                socket: "/tmp/s".into(),
+                engine_id: "nano-q4".into(),
+                model: "m".into(),
+                license: "Apache-2.0".into(),
+                fast_wake: true,
+            }
+        );
+    }
+
+    #[test]
+    fn recv_with_idle_returns_timeout_then_reads_frame() {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        assert!(matches!(
+            recv_with_idle(&mut server, Duration::from_millis(25)).unwrap(),
+            RecvStatus::IdleTimeout
+        ));
+        let wire = frame(&json!({"op": "warm"}), &[]);
+        (&client).write_all(&wire).unwrap();
+        match recv_with_idle(&mut server, Duration::from_millis(200)).unwrap() {
+            RecvStatus::Frame(hdr, payload) => {
+                assert_eq!(hdr["op"], "warm");
+                assert!(payload.is_empty());
+            }
+            other => panic!("expected Frame, got {other:?}"),
+        }
     }
 }
