@@ -2,7 +2,7 @@
 
 uv run python -m bench.commands
 
-Runs `nano-q4` with `Hints(transcript_mode="clean")` across all 80 clips from `load_dictation("synth", commands=True)`,
+Runs `nano-q3` with `Hints(transcript_mode="clean")` across all 80 clips from `load_dictation("synth", commands=True)`,
 applies the same `parse_command` logic as `desktop/src/commands.rs`, prints a JSON summary, and writes
 `results/step2/commands.json`.
 """
@@ -98,7 +98,7 @@ def main():
     rows = []
 
     with EngineManager(manifest=str(ROOT / "models.toml"), ready_timeout=120) as m:
-        m.start("nano-q4")
+        m.start("nano-q3")
         for c in clips:
             t = m.transcribe(c["audio"], "en", hints)
             expected = parse_command(c["spoken"]) if c["command"] else None
@@ -136,7 +136,7 @@ def main():
         }
 
     summary = {
-        "engine": "nano-q4",
+        "engine": "nano-q3",
         "transcript_mode": "clean",
         "n_clips": len(rows),
         "n_command_clips": len(cmd_rows),

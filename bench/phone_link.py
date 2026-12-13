@@ -1,7 +1,7 @@
 """Release-to-text latency through the phone receiver, from a scripted client on the Mac.
 
 Streams FLEURS clips as the app does (PCM16, 20 ms frames, real time), then times ptt_up -> transcript.
-Run against a running receiver: uv run python -m cadence.phone.receiver --engine nano-q4
+Run against a running receiver: uv run python -m cadence.phone.receiver --engine nano-q3
     uv run python -m bench.phone_link [--n 10] [--lang en] [--ports 8765,8766]
 Two receivers (one with --whole) on two ports compare transcribing at pauses with transcribing at release.
 Over the LAN IP the traffic stays on this Mac, so the Wi-Fi hop is not included.

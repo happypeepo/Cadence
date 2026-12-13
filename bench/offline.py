@@ -1,4 +1,4 @@
-"""Step 2 offline accuracy: Cadence (nano-q4, Rust host) against the baselines' models on the same files.
+"""Step 2 offline accuracy: Cadence (nano-q3, Rust host) against the baselines' models on the same files.
 
 uv run python -m bench.offline [--n 50] [--sets fleurs,synth,real] [--engines cadence,parakeet,whisper]
 
@@ -35,7 +35,7 @@ class Cadence:
 
     def __init__(self):
         self.m = EngineManager(manifest=str(ROOT / "models.toml"), ready_timeout=120)
-        self.m.start("nano-q4")
+        self.m.start("nano-q3")
         self.hints = Hints(transcript_mode=TRANSCRIPT_MODE)
 
     def __call__(self, audio, lang):
@@ -137,10 +137,8 @@ def main():
                 rows.append({k2: v for k2, v in c.items() if k2 != "audio"} | {"engine": e.name, "hyp": hyp, "latency_s": s})
             if k % 50 == 0:
                 load.setdefault("during", set()).update(other_load())
-                import mlx.core as mx
-                print(f"{k}/{len(clips)} {c['set']} {c['lang']} rss {psutil.Process().memory_info().rss >> 20} MB "
-                      f"mlx active {mx.get_active_memory() >> 20} cache {mx.get_cache_memory() >> 20} MB "
-                      f"{rows[-1]['engine']}: {rows[-1]['hyp'][:50]!r}", flush=True)
+                print(f"{k}/{len(clips)} {c['set']} {c['lang']} rss {psutil.Process().memory_info().rss >> 20} MB",
+                      flush=True)
     finally:
         for e in engines:
             e.close()
@@ -148,13 +146,16 @@ def main():
     load["end"] = other_load()
     runs = []
     if a.merge and (OUT / "rows.jsonl").exists():
+        previous = json.loads((OUT / "meta.json").read_text())
+        if previous["models"]["cadence"] != "nano-q3 (Rust host)" or previous["transcript_mode"] != TRANSCRIPT_MODE:
+            raise ValueError("cannot merge different engines or transcript modes")
         done = {(r["engine"], r["set"], r["lang"]) for r in rows}
         rows = [r for r in read_jsonl(OUT / "rows.jsonl") if (r["engine"], r["set"], r["lang"]) not in done] + rows
         runs = json.loads((OUT / "meta.json").read_text()).get("runs", [])
     write_jsonl(OUT / "rows.jsonl", rows)
     runs.append({"n_fleurs": a.n, "sets": a.sets, "langs": a.langs, "engines": [e.name for e in engines],
                  "other_load": load, "wall_s": round(time.time() - started), "date": time.strftime("%Y-%m-%d %H:%M")})
-    (OUT / "meta.json").write_text(json.dumps({"models": {"cadence": "nano-q4 (Rust host)", "parakeet-v3": PARAKEET,
+    (OUT / "meta.json").write_text(json.dumps({"models": {"cadence": "nano-q3 (Rust host)", "parakeet-v3": PARAKEET,
                                                           "whisper-turbo": WHISPER},
                                                "transcript_mode": TRANSCRIPT_MODE, "runs": runs}, indent=2))
     print(f"wrote {OUT}")
