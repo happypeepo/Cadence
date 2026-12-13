@@ -1,69 +1,71 @@
-//! Puts the transcript into the focused app: copy it to the clipboard, press the paste shortcut, then put the
-//! user's clipboard back. This is how Handy and VoiceInk do it; it works in nearly every app (AX insertion
-//! fails in Electron and browser fields).
+//! Automatic delivery is only supported when the *original field* can be addressed.
+//! Window-level or synthetic keyboard events can reach a different field after a focus change.
 
-use std::thread::sleep;
-use std::time::Duration;
+use anyhow::{ensure, Context, Result};
 
-use anyhow::Result;
-
-/// Apps read the clipboard asynchronously after the paste key; restoring sooner can paste the old text.
-const RESTORE_AFTER: Duration = Duration::from_millis(300);
-
-pub const RESTORE_DELAY: Duration = RESTORE_AFTER;
-
-pub(crate) const MAX_SNAPSHOT_BYTES: usize = 25 * 1024 * 1024;
-
-pub struct CommandOutcome {
-    pub updated_last_text: Option<String>,
-    pub clipboard_restore: Option<(String, Saved)>,
-}
-
-/// Pastes `text` into the focused app and restores the clipboard 300 ms later. Blocks for that long.
-/// Call on the main thread (see `paste`).
-pub fn insert(text: &str) -> Result<()> {
-    if let Some(saved) = paste(text)? {
-        sleep(RESTORE_AFTER);
-        restore(text, saved)?;
-    }
-    Ok(())
-}
-
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-use macos as platform;
+pub use macos::{accessibility_trusted, capture_target, clipboard_text, request_accessibility, Target};
 
-#[cfg(target_os = "windows")]
-mod windows;
-#[cfg(target_os = "windows")]
-use windows as platform;
-
-#[cfg(any(test, not(any(target_os = "macos", target_os = "windows"))))]
+// Keep the Wayland discovery tests. The legacy key-injection backends are intentionally
+// disconnected until they can validate a specific destination.
+#[cfg(test)]
 mod linux;
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-use linux as platform;
 
-pub use platform::{execute_command, paste, restore, Saved};
+#[cfg(not(target_os = "macos"))]
+mod manual {
+    pub enum Target {}
+
+    pub fn capture_target() -> Option<Target> {
+        None
+    }
+
+    pub fn accessibility_trusted() -> bool {
+        false
+    }
+
+    pub fn request_accessibility() -> bool {
+        false
+    }
+
+    // No reliable check for concealed pasteboard items in our other adapters yet.
+    pub fn clipboard_text() -> Option<String> {
+        None
+    }
+}
+#[cfg(not(target_os = "macos"))]
+pub use manual::*;
+
+/// Also used by the interactive TextEdit smoke test.
+pub fn insert(text: &str) -> Result<()> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    let target = capture_target().context("No verified editable field. Use Copy instead.")?;
+    paste_to_target(&target, text)
+}
+
+pub fn paste_to_target(target: &Target, text: &str) -> Result<()> {
+    ensure!(!text.is_empty(), "No text to insert");
+    #[cfg(target_os = "macos")]
+    return macos::deliver(target, text);
+    #[cfg(not(target_os = "macos"))]
+    match *target {}
+}
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::commands::Command;
-
     #[test]
-    fn paste_empty_text_is_a_noop() {
-        assert!(paste("").unwrap().is_none());
+    fn empty_text_never_queries_a_target() {
+        super::insert("").unwrap();
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
-    fn noop_commands_succeed_without_input_events() {
-        let stop = execute_command(&Command::StopListening, Some("hello")).unwrap();
-        assert!(stop.updated_last_text.is_none());
-        assert!(stop.clipboard_restore.is_none());
-
-        let lang = execute_command(&Command::SwitchLanguage(Some("fr".into())), Some("hello")).unwrap();
-        assert!(lang.updated_last_text.is_none());
-        assert!(lang.clipboard_restore.is_none());
+    fn unverified_platforms_offer_manual_copy_only() {
+        assert!(super::capture_target().is_none());
+        assert!(super::insert("hello").is_err());
+        assert!(super::clipboard_text().is_none());
     }
 }

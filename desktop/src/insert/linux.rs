@@ -37,7 +37,8 @@ pub(super) fn select_wayland_paste_tool_with(
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+// Disabled until a specific editable target can be verified. Keep pure discovery tests.
+#[cfg(any())]
 mod imp {
     use super::*;
     use std::cell::RefCell;
@@ -584,7 +585,7 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(any())]
 pub use imp::{execute_command, paste, restore, Saved};
 
 #[cfg(test)]
