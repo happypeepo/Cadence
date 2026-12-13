@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="195" viewBox="0 0 840 195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Pipeline subsystems and bundle scorecard">
+<text x="10" y="22" font-size="14" fill="#1f2328" font-weight="700">Pipeline Subsystems &amp; Bundle Scorecard</text>
+<rect x="8" y="36" width="268" height="68" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+<text x="20" y="56" font-size="12" fill="#656d76" font-weight="600">Wake Word ("hey cadence")</text>
+<text x="20" y="76" font-size="13.5" fill="#1f2328" font-weight="700">15.0% miss · 1.74 FA/h</text>
+<text x="20" y="93" font-size="12" fill="#656d76">Gate 0.85, patience 2 · 0 FA on En (1.15 h FLEURS)</text>
+<rect x="286" y="36" width="268" height="68" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+<text x="298" y="56" font-size="12" fill="#656d76" font-weight="600">Voice Commands</text>
+<text x="298" y="76" font-size="13.5" fill="#1f2328" font-weight="700">95.0% accuracy</text>
+<text x="298" y="93" font-size="12" fill="#656d76">6/10 command recall · 0/70 false positives</text>
+<rect x="564" y="36" width="268" height="68" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+<text x="576" y="56" font-size="12" fill="#656d76" font-weight="600">Turn Endpointing</text>
+<text x="576" y="76" font-size="13.5" fill="#1f2328" font-weight="700">80/80 ends · 338 ms</text>
+<text x="576" y="93" font-size="12" fill="#656d76">p95 566 ms · 88.6% cutoff on mid-sentence pause</text>
+<rect x="8" y="116" width="268" height="68" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+<text x="20" y="136" font-size="12" fill="#656d76" font-weight="600">Apple SpeechAnalyzer</text>
+<text x="20" y="156" font-size="13.5" fill="#1f2328" font-weight="700">7.7% En · 110 ms</text>
+<text x="20" y="173" font-size="12" fill="#656d76">macOS 26 default (9 langs) · 42% synth dictation</text>
+<rect x="286" y="116" width="268" height="68" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+<text x="298" y="136" font-size="12" fill="#656d76" font-weight="600">Bundle &amp; Binary Sizes</text>
+<text x="298" y="156" font-size="13.5" fill="#1f2328" font-weight="700">37 MB app · 241 MB .app</text>
+<text x="298" y="173" font-size="12" fill="#656d76">13 MB ONNX pipeline · 174 MB mlx.metallib</text>
+<rect x="564" y="116" width="268" height="68" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+<text x="576" y="136" font-size="12" fill="#656d76" font-weight="600">GGUF CPU Parity (M4)</text>
+<text x="576" y="156" font-size="13.5" fill="#1f2328" font-weight="700">5.34% vs 5.42% MLX</text>
+<text x="576" y="173" font-size="12" fill="#656d76">40 FLEURS clips · 72.5% exact transcript match</text>
+</svg>
