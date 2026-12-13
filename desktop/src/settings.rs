@@ -43,7 +43,7 @@ impl Default for Settings {
         let engine = if crate::engine::apple_speech_available() {
             "apple-speech"
         } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            "nano-q4"
+            "nano-q3"
         } else {
             "nano-q4-gguf"
         };
@@ -74,7 +74,11 @@ impl Default for Settings {
 impl Settings {
     /// Missing or unreadable file: defaults (a corrupt file is not fatal; it is replaced on the next save).
     pub fn load(path: &Path) -> Self {
-        std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let mut s: Self = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if s.engine == "nano-q4" {
+            s.engine = "nano-q3".into();
+        }
+        s
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -120,6 +124,7 @@ mod tests {
         let v01 = br#"{"engine":"nano-q4","language":"en","microphone":null,"hotkey":"Alt+Space","mode":"hold","commands":true,"wake_word":false}"#;
         std::fs::write(&path, v01).unwrap();
         let migrated = Settings::load(&path);
+        assert_eq!(migrated.engine, "nano-q3");
         assert_eq!(migrated.language.as_deref(), Some("en"));
         assert_eq!(migrated.audio_retention, AudioRetention::OneWeek);
         assert_eq!(migrated.media_action, MediaAction::Keep);

@@ -43,16 +43,32 @@ impl EncoderConfig {
 /// Owns its weights: cloning MLX arrays only bumps a reference count.
 pub struct Layers {
     weights: HashMap<String, Array>,
-    pub quant: QuantizedMatmulOptions,
+    quant: QuantizedMatmulOptions,
+    /// Mixed-precision checkpoints: `config.quantization["<layer prefix>"] = {bits, group_size}`, as mlx-lm writes them.
+    overrides: HashMap<String, QuantizedMatmulOptions>,
+}
+
+fn quant_options(bits: i32, group: i32) -> QuantizedMatmulOptions {
+    QuantizedMatmulOptions { group_size: Some(group), bits: Some(bits), transpose: true, ..Default::default() }
 }
 
 impl Layers {
     pub fn new(ck: &Checkpoint) -> Self {
         let (bits, group) = ck.quantization().unwrap_or((4, 64));
-        Self {
-            weights: ck.weights.clone(),
-            quant: QuantizedMatmulOptions { group_size: Some(group), bits: Some(bits), transpose: true, ..Default::default() },
+        let mut overrides = HashMap::new();
+        if let Some(q) = ck.config.get("quantization").and_then(|q| q.as_object()) {
+            for (k, v) in q {
+                if let (Some(b), Some(g)) = (v.get("bits").and_then(|x| x.as_i64()), v.get("group_size").and_then(|x| x.as_i64())) {
+                    overrides.insert(k.clone(), quant_options(b as i32, g as i32));
+                }
+            }
         }
+        Self { weights: ck.weights.clone(), quant: quant_options(bits, group), overrides }
+    }
+
+    /// Quantization of the layer at `prefix`: its own entry, else the checkpoint default.
+    pub fn quant_for(&self, prefix: &str) -> QuantizedMatmulOptions {
+        self.overrides.get(prefix).copied().unwrap_or(self.quant)
     }
 
     pub fn get(&self, name: &str) -> Result<&Array> {
@@ -71,7 +87,7 @@ impl Layers {
         let w = self.get(&format!("{prefix}.weight"))?;
         let y = if w.dtype() == Dtype::Uint32 {
             let (s, b) = (self.get(&format!("{prefix}.scales"))?, self.get(&format!("{prefix}.biases"))?);
-            ops::quantized_matmul(x, w, s, b, self.quant)?
+            ops::quantized_matmul(x, w, s, b, self.quant_for(prefix))?
         } else {
             ops::matmul(x, w.t())?
         };
@@ -79,7 +95,13 @@ impl Layers {
     }
 
     pub fn conv1d(&self, prefix: &str, x: &Array, padding: i32, groups: i32) -> Result<Array> {
-        let y = ops::conv1d(x, self.get(&format!("{prefix}.weight"))?, 1, padding, 1, groups)?;
+        let w = self.get(&format!("{prefix}.weight"))?;
+        if w.dtype() == Dtype::Uint32 {
+            // A quantized pointwise (kernel 1) conv is a Linear over channels, stored 2-D like one.
+            anyhow::ensure!(padding == 0 && groups == 1, "{prefix}: only pointwise convs can be quantized");
+            return self.linear(prefix, x);
+        }
+        let y = ops::conv1d(x, w, 1, padding, 1, groups)?;
         self.add_bias(y, prefix)
     }
 
@@ -215,4 +237,29 @@ impl Encoder {
         y = l.get(&format!("{n}.weight"))?.multiply(&y)?.add(l.get(&format!("{n}.bias"))?)?;
         l.conv1d(&format!("{p}.pointwise_conv2"), &silu(&y)?, 0, 1)
     }
+}
+
+#[test]
+fn mixed_precision_pointwise_conv() -> Result<()> {
+    let ck = Checkpoint {
+        config: serde_json::json!({"quantization": {
+            "bits": 4, "group_size": 64, "pw": {"bits": 2, "group_size": 32}
+        }}),
+        weights: HashMap::from([
+            // Each two-bit code is 1, so each weight is 1 * 2 - 1.
+            ("pw.weight".into(), Array::from_slice(&[0x55555555u32; 2], &[1, 2])),
+            ("pw.scales".into(), Array::from_slice(&[2f32], &[1, 1])),
+            ("pw.biases".into(), Array::from_slice(&[-1f32], &[1, 1])),
+            ("pw.bias".into(), Array::from_slice(&[3f32], &[1])),
+        ]),
+    };
+    let layers = Layers::new(&ck);
+    assert_eq!(layers.quant_for("other").bits, Some(4));
+    assert_eq!(layers.quant_for("other").group_size, Some(64));
+    let x = Array::from_slice(&[1f32; 64], &[1, 2, 32]);
+    let y = layers.conv1d("pw", &x, 0, 1)?;
+    assert_eq!(y.shape(), &[1, 2, 1]);
+    assert_eq!(y.as_slice::<f32>(), &[35., 35.]);
+    assert!(layers.conv1d("pw", &x, 1, 1).is_err());
+    Ok(())
 }

@@ -10,7 +10,7 @@ use cadence_desktop_lib::{capture, engine};
 fn main() -> anyhow::Result<()> {
     let text = std::env::args().nth(1).unwrap_or_else(|| "Testing the Cadence microphone path, one two three.".into());
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let entry = engine::manifest(&root.join("models.toml"))?.into_iter().find(|e| e.id == "nano-q4").unwrap();
+    let entry = engine::manifest(&root.join("models.toml"))?.into_iter().find(|e| e.id == "nano-q3").unwrap();
     let mut host = engine::EngineHost::start(&entry, &root, &root.join("target/release"), Duration::from_secs(60))?;
 
     let rec = capture::start(std::env::var("MIC").ok().as_deref())?;

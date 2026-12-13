@@ -30,6 +30,7 @@ pub struct Nano {
     start_token: i32,
     eos_token: i32,
     pub dtype: Dtype,
+    pub cache_limit_bytes: Option<usize>,
 }
 
 impl Nano {
@@ -45,6 +46,9 @@ impl Nano {
             tokenizer,
             start_token: int("decoder_start_token_id")? as i32,
             eos_token: int("eos_token_id")? as i32,
+            cache_limit_bytes: ck.config["cadence_recipe"]["cache_limit_mb"]
+                .as_u64()
+                .and_then(|mb| usize::try_from(mb).ok()?.checked_mul(1_000_000)),
             dtype: ck.weights.get("model.encoder.subsampler.layers.0.weight").context("subsampler weight")?.dtype(),
         })
     }
@@ -196,6 +200,7 @@ mod tests {
             start_token: 0,
             eos_token,
             dtype: Dtype::Bfloat16,
+            cache_limit_bytes: None,
         }
     }
 

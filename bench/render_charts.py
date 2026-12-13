@@ -241,7 +241,7 @@ def render_public_bench(p: dict[str, str], public_data: dict) -> str:
         t(
             12,
             362,
-            "Note: Left panel light-purple = Wispr Canto-1. Cadence beats Wispr Flow (raw) on all 3 ESB sets and matches/beats 1.3 GB Cohere & cloud S1-Voice on AMI.",
+            "Note: Left panel light-purple = Wispr Canto-1. Cadence beats Wispr Flow (raw) on all 3 ESB sets and stays near 1.3 GB Cohere & cloud S1-Voice on AMI.",
             size=12,
             fill=p["muted"],
         )
@@ -260,7 +260,7 @@ def render_accuracy_noise(p: dict[str, str], _public_data: dict) -> str:
             "FLEURS 14-lang",
             "n=700 clips",
             [
-                ("Cadence", 6.41, 5.67, 7.16, p["cadence"], True, None),
+                ("Cadence", 6.57, 5.82, 7.32, p["cadence"], True, None),
                 ("Whisper", 7.67, 6.91, 8.43, p["whisper"], False, None),
                 ("Parakeet", None, None, None, p["parakeet"], False, "9/14 langs only"),
             ],
@@ -269,7 +269,7 @@ def render_accuracy_noise(p: dict[str, str], _public_data: dict) -> str:
             "FLEURS 9-lang",
             "n=450 clips",
             [
-                ("Cadence", 6.67, 5.72, 7.71, p["cadence"], True, None),
+                ("Cadence", 6.70, 5.75, 7.74, p["cadence"], True, None),
                 ("Whisper", 7.49, 6.53, 8.53, p["whisper"], False, None),
                 ("Parakeet", 10.18, 9.21, 11.15, p["parakeet"], False, None),
             ],
@@ -290,7 +290,7 @@ def render_accuracy_noise(p: dict[str, str], _public_data: dict) -> str:
         f'<rect x="650" y="7" width="178" height="22" rx="11" fill="{p["badgeBg"]}"/>',
         t(739, 22, "Lower error is better", size=12, weight="600", anchor="middle", fill=p["badgeFg"]),
         f'<rect x="12" y="38" width="12" height="12" rx="3" fill="{p["cadence"]}"/>',
-        t(29, 48.5, "Cadence (Nano Q4)", size=12, weight="600", fill=p["fg"]),
+        t(29, 48.5, "Cadence (Nano Q3)", size=12, weight="600", fill=p["fg"]),
         f'<rect x="172" y="38" width="12" height="12" rx="3" fill="{p["whisper"]}"/>',
         t(189, 48.5, "Whisper large-v3-turbo", size=12, fill=p["muted"]),
         f'<rect x="348" y="38" width="12" height="12" rx="3" fill="{p["parakeet"]}"/>',
@@ -376,7 +376,7 @@ def render_speed_footprint(p: dict[str, str], public_data: dict) -> str:
     lat_rows = [
         ("Wait after release", "6 s+ segmented", (25, 50), p["cadence"], "25–50 ms"),
         ("Apple SpeechAnalyzer", "macOS 26 default", 110, p["apple"], "110 ms"),
-        ("Nano MLX GPU", "Apple Silicon", 99, p["cadence"], f"99 ms ({rtfx_lo}–{rtfx_hi}×)"),
+        ("Nano MLX GPU", "Apple Silicon", 94, p["cadence"], f"94 ms ({rtfx_lo}–{rtfx_hi}×)"),
         ("Nano GGUF CPU", "M4 CPU (Win/Linux)", 400, p["whisper"], "400 ms"),
     ]
 
@@ -403,7 +403,7 @@ def render_speed_footprint(p: dict[str, str], public_data: dict) -> str:
 
     mem_rows = [
         ("Apple Speech", "Built into macOS 26", 0, 100, p["apple"]),
-        ("Nano MLX GPU", "Apple Silicon", 350, 362, p["cadence"]),
+        ("Nano MLX GPU", "Apple Silicon", 219, 297, p["cadence"]),
         ("Nano GGUF CPU", "Windows / Linux", 335, 422, p["whisper"]),
         ("SW Cohere / Para", "Superwhisper Pro", 494, None, p["parakeet"]),
     ]
@@ -436,20 +436,20 @@ def render_fleurs_langs(p: dict[str, str], _public_data: dict) -> str:
     sx = lambda v: x0 + (min(v, max_v) / max_v) * w
 
     langs = [
-        ("ko*", "Korean", 2.81, 3.72, None),
-        ("de", "German", 4.19, 4.19, 5.12),
-        ("es", "Spanish", 4.37, 4.13, 4.53),
-        ("it", "Italian", 5.06, 6.07, 5.14),
-        ("ja*", "Japanese", 5.63, 4.74, None),
-        ("en", "English", 5.69, 6.26, 6.17),
-        ("fr", "French", 6.63, 7.91, 6.48),
-        ("zh*", "Chinese", 6.65, 6.29, None),
-        ("nl", "Dutch", 6.68, 7.84, 8.82),
-        ("vi", "Vietnamese", 7.08, 12.06, None),
-        ("ar", "Arabic", 7.54, 13.16, None),
-        ("pt", "Portuguese", 8.40, 8.07, 8.32),
-        ("el", "Greek", 9.17, 14.04, 37.09),
-        ("pl", "Polish", 9.82, 8.89, 9.93),
+        ("de", "German", 4.28, 4.19, 5.12),
+        ("es", "Spanish", 4.53, 4.13, 4.53),
+        ("it", "Italian", 4.60, 6.07, 5.14),
+        ("ko*", "Korean", 4.81, 3.72, None),
+        ("ja*", "Japanese", 4.90, 4.74, None),
+        ("en", "English", 5.50, 6.26, 6.17),
+        ("fr", "French", 6.86, 7.91, 6.48),
+        ("zh*", "Chinese", 7.01, 6.29, None),
+        ("nl", "Dutch", 7.30, 7.84, 8.82),
+        ("ar", "Arabic", 7.42, 13.16, None),
+        ("vi", "Vietnamese", 7.58, 12.06, None),
+        ("pt", "Portuguese", 8.32, 8.07, 8.32),
+        ("el", "Greek", 9.42, 14.04, 37.09),
+        ("pl", "Polish", 9.47, 8.89, 9.93),
     ]
 
     parts: list[str] = [

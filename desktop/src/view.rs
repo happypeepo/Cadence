@@ -37,21 +37,21 @@ pub fn options(o: Options) -> Options {
 fn engine_name(id: &str) -> &str {
     match id {
         "apple-speech" => "apple speech",
-        "nano-q4" => "nano",
+        "nano-q3" => "nano",
         "nano-q4-gguf" => "nano (cpu)",
         "nano-q4-python" => "nano (python, for testing)",
         other => other,
     }
 }
 
-/// What an engine costs, for the picker. Measured: README "Measured", results/apple_host_report.md.
+/// What an engine costs, for the picker. Measured: README "Measured", results/apple_host_report.md, docs/quant_report.md.
 fn engine_cost(id: &str) -> Option<(&'static str, &'static str)> {
     // (on the row, under the row)
     Some(match id {
         "apple-speech" => ("no download · ~100 MB memory",
             "built into macOS 26 · ~100 MB memory while dictating · 7.7% word errors (FLEURS en)"),
-        "nano-q4" => ("350 MB download · ~360 MB memory",
-            "downloads 350 MB once · ~360 MB memory while running · 5.7% word errors (FLEURS en)"),
+        "nano-q3" => ("219 MB download · ~280 MB memory",
+            "downloads 219 MB once · ~280 MB memory while running · 5.5% word errors (FLEURS en)"),
         "nano-q4-gguf" => ("335 MB download · ~380 MB memory",
             "downloads 335 MB once · ~380 MB memory while running · 5.9% word errors (FLEURS en)"),
         _ => return None,

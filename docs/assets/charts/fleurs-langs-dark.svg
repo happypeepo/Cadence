@@ -18,96 +18,96 @@
 <line x1="735.0" y1="64" x2="735.0" y2="395" stroke="#21262d" stroke-width="1"/>
 <text x="735.0" y="413" font-size="12" fill="#8b949e" text-anchor="middle">16%</text>
 <line x1="135" y1="76" x2="735" y2="76" stroke="#21262d" stroke-width="0.8"/>
-<text x="124" y="80" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Korean <tspan fill="#8b949e" font-weight="400">(ko*)</tspan></text>
-<line x1="240.4" y1="76" x2="274.5" y2="76" stroke="#30363d" stroke-width="2.2"/>
-<rect x="270.0" y="71.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
-<circle cx="240.4" cy="76" r="5.5" fill="#58a6ff"/>
-<text x="230.4" y="80" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">2.8%</text>
+<text x="124" y="80" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">German <tspan fill="#8b949e" font-weight="400">(de)</tspan></text>
+<line x1="292.1" y1="76" x2="327.0" y2="76" stroke="#30363d" stroke-width="2.2"/>
+<circle cx="327.0" cy="76" r="5" fill="#0d1117" stroke="#d29922" stroke-width="2.2"/>
+<rect x="287.6" y="71.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
+<circle cx="295.5" cy="76" r="5.5" fill="#58a6ff"/>
+<text x="285.5" y="80" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">4.3%</text>
 <line x1="135" y1="99" x2="735" y2="99" stroke="#21262d" stroke-width="0.8"/>
-<text x="124" y="103" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">German <tspan fill="#8b949e" font-weight="400">(de)</tspan></text>
-<line x1="292.1" y1="99" x2="327.0" y2="99" stroke="#30363d" stroke-width="2.2"/>
-<circle cx="327.0" cy="99" r="5" fill="#0d1117" stroke="#d29922" stroke-width="2.2"/>
-<rect x="287.6" y="94.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
-<circle cx="292.1" cy="99" r="5.5" fill="#58a6ff"/>
-<text x="282.1" y="103" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">4.2%</text>
+<text x="124" y="103" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Spanish <tspan fill="#8b949e" font-weight="400">(es)</tspan></text>
+<line x1="289.9" y1="99" x2="304.9" y2="99" stroke="#30363d" stroke-width="2.2"/>
+<circle cx="304.9" cy="99" r="5" fill="#0d1117" stroke="#d29922" stroke-width="2.2"/>
+<rect x="285.4" y="94.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
+<circle cx="304.9" cy="99" r="5.5" fill="#58a6ff"/>
+<text x="294.9" y="103" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">4.5%</text>
 <line x1="135" y1="122" x2="735" y2="122" stroke="#21262d" stroke-width="0.8"/>
-<text x="124" y="126" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Spanish <tspan fill="#8b949e" font-weight="400">(es)</tspan></text>
-<line x1="289.9" y1="122" x2="304.9" y2="122" stroke="#30363d" stroke-width="2.2"/>
-<circle cx="304.9" cy="122" r="5" fill="#0d1117" stroke="#d29922" stroke-width="2.2"/>
-<rect x="285.4" y="117.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
-<circle cx="298.9" cy="122" r="5.5" fill="#58a6ff"/>
-<text x="288.9" y="126" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">4.4%</text>
+<text x="124" y="126" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Italian <tspan fill="#8b949e" font-weight="400">(it)</tspan></text>
+<line x1="307.5" y1="122" x2="362.6" y2="122" stroke="#30363d" stroke-width="2.2"/>
+<circle cx="327.8" cy="122" r="5" fill="#0d1117" stroke="#d29922" stroke-width="2.2"/>
+<rect x="358.1" y="117.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
+<circle cx="307.5" cy="122" r="5.5" fill="#58a6ff"/>
+<text x="297.5" y="126" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">4.6%</text>
 <line x1="135" y1="145" x2="735" y2="145" stroke="#21262d" stroke-width="0.8"/>
-<text x="124" y="149" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Italian <tspan fill="#8b949e" font-weight="400">(it)</tspan></text>
-<line x1="324.8" y1="145" x2="362.6" y2="145" stroke="#30363d" stroke-width="2.2"/>
-<circle cx="327.8" cy="145" r="5" fill="#0d1117" stroke="#d29922" stroke-width="2.2"/>
-<rect x="358.1" y="140.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
-<circle cx="324.8" cy="145" r="5.5" fill="#58a6ff"/>
-<text x="314.8" y="149" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">5.1%</text>
+<text x="124" y="149" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Korean <tspan fill="#8b949e" font-weight="400">(ko*)</tspan></text>
+<line x1="274.5" y1="145" x2="315.4" y2="145" stroke="#30363d" stroke-width="2.2"/>
+<rect x="270.0" y="140.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
+<circle cx="315.4" cy="145" r="5.5" fill="#58a6ff"/>
+<text x="305.4" y="149" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">4.8%</text>
 <line x1="135" y1="168" x2="735" y2="168" stroke="#21262d" stroke-width="0.8"/>
 <text x="124" y="172" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Japanese <tspan fill="#8b949e" font-weight="400">(ja*)</tspan></text>
-<line x1="312.8" y1="168" x2="346.1" y2="168" stroke="#30363d" stroke-width="2.2"/>
+<line x1="312.8" y1="168" x2="318.8" y2="168" stroke="#30363d" stroke-width="2.2"/>
 <rect x="308.2" y="163.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
-<circle cx="346.1" cy="168" r="5.5" fill="#58a6ff"/>
-<text x="336.1" y="172" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">5.6%</text>
+<circle cx="318.8" cy="168" r="5.5" fill="#58a6ff"/>
+<text x="308.8" y="172" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">4.9%</text>
 <line x1="135" y1="191" x2="735" y2="191" stroke="#21262d" stroke-width="0.8"/>
 <text x="124" y="195" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">English <tspan fill="#8b949e" font-weight="400">(en)</tspan></text>
-<line x1="348.4" y1="191" x2="369.8" y2="191" stroke="#30363d" stroke-width="2.2"/>
+<line x1="341.2" y1="191" x2="369.8" y2="191" stroke="#30363d" stroke-width="2.2"/>
 <circle cx="366.4" cy="191" r="5" fill="#0d1117" stroke="#d29922" stroke-width="2.2"/>
 <rect x="365.2" y="186.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
-<circle cx="348.4" cy="191" r="5.5" fill="#58a6ff"/>
-<text x="338.4" y="195" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">5.7%</text>
+<circle cx="341.2" cy="191" r="5.5" fill="#58a6ff"/>
+<text x="331.2" y="195" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">5.5%</text>
 <line x1="135" y1="214" x2="735" y2="214" stroke="#21262d" stroke-width="0.8"/>
 <text x="124" y="218" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">French <tspan fill="#8b949e" font-weight="400">(fr)</tspan></text>
 <line x1="378.0" y1="214" x2="431.6" y2="214" stroke="#30363d" stroke-width="2.2"/>
 <circle cx="378.0" cy="214" r="5" fill="#0d1117" stroke="#d29922" stroke-width="2.2"/>
 <rect x="427.1" y="209.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
-<circle cx="383.6" cy="214" r="5.5" fill="#58a6ff"/>
-<text x="373.6" y="218" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">6.6%</text>
+<circle cx="392.2" cy="214" r="5.5" fill="#58a6ff"/>
+<text x="382.2" y="218" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">6.9%</text>
 <line x1="135" y1="237" x2="735" y2="237" stroke="#21262d" stroke-width="0.8"/>
 <text x="124" y="241" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Chinese <tspan fill="#8b949e" font-weight="400">(zh*)</tspan></text>
-<line x1="370.9" y1="237" x2="384.4" y2="237" stroke="#30363d" stroke-width="2.2"/>
+<line x1="370.9" y1="237" x2="397.9" y2="237" stroke="#30363d" stroke-width="2.2"/>
 <rect x="366.4" y="232.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
-<circle cx="384.4" cy="237" r="5.5" fill="#58a6ff"/>
-<text x="374.4" y="241" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">6.7%</text>
+<circle cx="397.9" cy="237" r="5.5" fill="#58a6ff"/>
+<text x="387.9" y="241" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">7.0%</text>
 <line x1="135" y1="260" x2="735" y2="260" stroke="#21262d" stroke-width="0.8"/>
 <text x="124" y="264" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Dutch <tspan fill="#8b949e" font-weight="400">(nl)</tspan></text>
-<line x1="385.5" y1="260" x2="465.8" y2="260" stroke="#30363d" stroke-width="2.2"/>
+<line x1="408.8" y1="260" x2="465.8" y2="260" stroke="#30363d" stroke-width="2.2"/>
 <circle cx="465.8" cy="260" r="5" fill="#0d1117" stroke="#d29922" stroke-width="2.2"/>
 <rect x="424.5" y="255.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
-<circle cx="385.5" cy="260" r="5.5" fill="#58a6ff"/>
-<text x="375.5" y="264" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">6.7%</text>
+<circle cx="408.8" cy="260" r="5.5" fill="#58a6ff"/>
+<text x="398.8" y="264" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">7.3%</text>
 <line x1="135" y1="283" x2="735" y2="283" stroke="#21262d" stroke-width="0.8"/>
-<text x="124" y="287" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Vietnamese <tspan fill="#8b949e" font-weight="400">(vi)</tspan></text>
-<line x1="400.5" y1="283" x2="587.2" y2="283" stroke="#30363d" stroke-width="2.2"/>
-<rect x="582.8" y="278.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
-<circle cx="400.5" cy="283" r="5.5" fill="#58a6ff"/>
-<text x="390.5" y="287" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">7.1%</text>
+<text x="124" y="287" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Arabic <tspan fill="#8b949e" font-weight="400">(ar)</tspan></text>
+<line x1="413.2" y1="283" x2="628.5" y2="283" stroke="#30363d" stroke-width="2.2"/>
+<rect x="624.0" y="278.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
+<circle cx="413.2" cy="283" r="5.5" fill="#58a6ff"/>
+<text x="403.2" y="287" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">7.4%</text>
 <line x1="135" y1="306" x2="735" y2="306" stroke="#21262d" stroke-width="0.8"/>
-<text x="124" y="310" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Arabic <tspan fill="#8b949e" font-weight="400">(ar)</tspan></text>
-<line x1="417.8" y1="306" x2="628.5" y2="306" stroke="#30363d" stroke-width="2.2"/>
-<rect x="624.0" y="301.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
-<circle cx="417.8" cy="306" r="5.5" fill="#58a6ff"/>
-<text x="407.8" y="310" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">7.5%</text>
+<text x="124" y="310" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Vietnamese <tspan fill="#8b949e" font-weight="400">(vi)</tspan></text>
+<line x1="419.2" y1="306" x2="587.2" y2="306" stroke="#30363d" stroke-width="2.2"/>
+<rect x="582.8" y="301.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
+<circle cx="419.2" cy="306" r="5.5" fill="#58a6ff"/>
+<text x="409.2" y="310" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">7.6%</text>
 <line x1="135" y1="329" x2="735" y2="329" stroke="#21262d" stroke-width="0.8"/>
 <text x="124" y="333" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Portuguese <tspan fill="#8b949e" font-weight="400">(pt)</tspan></text>
-<line x1="437.6" y1="329" x2="450.0" y2="329" stroke="#30363d" stroke-width="2.2"/>
+<line x1="437.6" y1="329" x2="447.0" y2="329" stroke="#30363d" stroke-width="2.2"/>
 <circle cx="447.0" cy="329" r="5" fill="#0d1117" stroke="#d29922" stroke-width="2.2"/>
 <rect x="433.1" y="324.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
-<circle cx="450.0" cy="329" r="5.5" fill="#58a6ff"/>
-<text x="440.0" y="333" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">8.4%</text>
+<circle cx="447.0" cy="329" r="5.5" fill="#58a6ff"/>
+<text x="437.0" y="333" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">8.3%</text>
 <line x1="135" y1="352" x2="735" y2="352" stroke="#21262d" stroke-width="0.8"/>
 <text x="124" y="356" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Greek <tspan fill="#8b949e" font-weight="400">(el)</tspan></text>
-<line x1="478.9" y1="352" x2="735.0" y2="352" stroke="#30363d" stroke-width="2.2"/>
+<line x1="488.2" y1="352" x2="735.0" y2="352" stroke="#30363d" stroke-width="2.2"/>
 <text x="743" y="356" font-size="12" fill="#d29922" font-weight="600">→ Parakeet 37.1%</text>
 <rect x="657.0" y="347.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
-<circle cx="478.9" cy="352" r="5.5" fill="#58a6ff"/>
-<text x="468.9" y="356" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">9.2%</text>
+<circle cx="488.2" cy="352" r="5.5" fill="#58a6ff"/>
+<text x="478.2" y="356" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">9.4%</text>
 <line x1="135" y1="375" x2="735" y2="375" stroke="#21262d" stroke-width="0.8"/>
 <text x="124" y="379" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">Polish <tspan fill="#8b949e" font-weight="400">(pl)</tspan></text>
 <line x1="468.4" y1="375" x2="507.4" y2="375" stroke="#30363d" stroke-width="2.2"/>
 <circle cx="507.4" cy="375" r="5" fill="#0d1117" stroke="#d29922" stroke-width="2.2"/>
 <rect x="463.9" y="370.5" width="9" height="9" rx="1.5" fill="#8b949e"/>
-<circle cx="503.2" cy="375" r="5.5" fill="#58a6ff"/>
-<text x="493.2" y="379" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">9.8%</text>
+<circle cx="490.1" cy="375" r="5.5" fill="#58a6ff"/>
+<text x="480.1" y="379" font-size="12" fill="#58a6ff" font-weight="700" text-anchor="end">9.5%</text>
 </svg>

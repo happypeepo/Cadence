@@ -30,7 +30,7 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 </p>
 
 - **macOS 26 (Apple Silicon, default):** Apple SpeechAnalyzer (`apple-speech`) — **0 MB** download, **~100 MB** RAM, 9 languages.
-- **macOS (Apple Silicon, optional / pre-26 default):** Cohere Transcribe Nano 4-bit MLX GPU (`nano-q4`) — **350 MB** once, **~360 MB** RAM (`362 MB` peak), all 14 languages.
+- **macOS (Apple Silicon, optional / pre-26 default):** Cohere Transcribe Nano 3-bit MLX GPU (`nano-q3`) — **219 MB** once, **~280 MB** RAM (`297 MB` peak), all 14 languages.
 - **Windows & Linux (x64):** Cohere Transcribe Nano `Q4_K_M` GGUF CPU via `transcribe.cpp` (`nano-q4-gguf`) — **335 MB** download (319 MB on disk), **~422 MB** peak RAM, all 14 languages.
 
 **Get started:**
@@ -44,13 +44,13 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 - **Unsigned builds:** On macOS, open **System Settings → Privacy & Security → Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/Cadence.app`). On Windows SmartScreen, choose **More info → Run anyway**.
 - **Permissions:** Allow Microphone access everywhere. On macOS, grant **Accessibility** so Cadence can paste, listen for global `Esc` cancel, and bind bare-modifier push-to-talk.
 - **Linux:** Needs X11 or Wayland libraries, ALSA, and `libxdo` (the `.deb` installs them). Wayland paste uses `wl-copy` with `wtype` / `ydotool` / `dotool`, or bind `cadence-desktop --toggle` / `SIGUSR1`.
-- **Verification status:** `nano-q4` MLX is verified end-to-end (release `.dmg`, hotkey to pasted text, FLEURS + ESB runs); `apple-speech` is verified over its socket on macOS 26.6; Windows & Linux GGUF builds are CI-built only (not yet run on real Windows/Linux hardware). Intel Macs and Windows/Linux GPU backends (Vulkan, CUDA) are not built. Models verify SHA-256 on download and run offline afterward.
+- **Verification status:** `nano-q3` MLX is verified end-to-end (ESB + 14-language FLEURS holdouts, release runtime host); `apple-speech` is verified over its socket on macOS 26.6; Windows & Linux GGUF builds are CI-built only (not yet run on real Windows/Linux hardware). Intel Macs and Windows/Linux GPU backends (Vulkan, CUDA) are not built. Models verify SHA-256 on download and run offline afterward.
 
 </details>
 
 ## Highlights (v0.2.0)
 
-- ⚡ **Zero-downtime engine hot-swap & idle sleep:** `EngineManager` supervises Apple SpeechAnalyzer, 4-bit MLX GPU, and 4-bit GGUF CPU hosts with SHA-256 verification, bounded MLX/GGUF idle caches, and configurable **idle auto-sleep** (default 5 min: drops host RAM/GPU to **0 MB** and wakes in **~690 ms** while you speak).
+- ⚡ **Zero-downtime engine hot-swap & idle sleep:** `EngineManager` supervises Apple SpeechAnalyzer, 3-bit MLX GPU (`219 MB`), and 4-bit GGUF CPU hosts with SHA-256 verification, bounded MLX/GGUF idle caches, and configurable **idle auto-sleep** (default 5 min: drops host RAM/GPU to **0 MB** and wakes in **~690 ms** while you speak).
 - 🎤 **Hands-free & voice commands:** `"hey cadence"` wake word, Silero VAD + Smart Turn v3 endpointing, pause-based segmentation, and local English voice commands.
 - 📖 **Custom dictionary & snippets:** `< 1 ms` word-boundary replacements in `dictionary.toml`, template snippets (`{{date}}`, `{{iso_date}}`, `{{time}}`, `{{clipboard}}`), and an in-memory workspace vocabulary overlay.
 - 🕒 **Local history & timed WAV pruning:** Searchable `history.jsonl` with audio replay, re-transcribe, and configurable WAV retention (`off`, `1 week`, `1 month`, `3 months`, `6 months`).
@@ -59,7 +59,7 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 
 ## Benchmarks
 
-**1.14%–8.52%** Public En WER (LS to Earnings 22) · **6.41%** FLEURS 14-lang · **92–155 ms** MLX GPU (`96–127×` real-time) · **0–350 MB** Download
+**1.11%–8.62%** Public En WER (LS to Earnings 22) · **6.57%** FLEURS 14-lang · **92–156 ms** MLX GPU (`101–127×` real-time) · **0–219 MB** Download
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/charts/public-bench-dark.svg" />
@@ -67,9 +67,9 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
   <img alt="Open-Source Benchmarks: Cadence vs. Wispr Flow vs. Superwhisper" src="docs/assets/charts/public-bench-light.svg" />
 </picture>
 
-> **Where Cadence wins:** Beats **Wispr Flow (raw)** on all three ESB open sets (`2.67%` vs `3.5%` LS-Other, `7.37%` vs `10.6%` AMI, `8.52%` vs `8.6%` Earnings 22), crushes Superwhisper's free local Whisper Small (`7.3%–18.2%`), and matches/beats Superwhisper's 1.3 GB local Cohere & cloud S1-Voice on AMI Meetings (`7.37%` vs `7.4%`/`7.5%`) — at **96–127×** real-time in **350 MB**, completely offline and free.
+> **Where Cadence wins:** Beats **Wispr Flow (raw)** on all three ESB open sets (`2.90%` vs `3.5%` LS-Other, `7.76%` vs `10.6%` AMI, `8.49%` vs `8.6%` Earnings 22), crushes Superwhisper's free local Whisper Small (`7.3%–18.2%`), and stays near Superwhisper's 1.3 GB local Cohere & cloud S1-Voice on AMI Meetings (`7.76%` vs `7.4%`/`7.5%`) — at **101–127×** real-time in **219 MB**, completely offline and free.
 >
-> **Where paid cloud wins:** Wispr Canto-2 leads read English FLEURS (`2.1%` vs `6.18%`) and adds cloud LLM auto-cleanup; Superwhisper Pro adds local/cloud LLM Super Modes.
+> **Where paid cloud wins:** Wispr Canto-2 leads read English FLEURS (`2.1%` vs `6.32%`) and adds cloud LLM auto-cleanup; Superwhisper Pro adds local/cloud LLM Super Modes.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/charts/accuracy-noise-dark.svg" />
@@ -83,7 +83,7 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
   <img alt="Speed, Latency, and Memory Footprint" src="docs/assets/charts/speed-footprint-light.svg" />
 </picture>
 
-*Measured on an M4 MacBook Air (24 GB). Public ESB/FLEURS/Common Voice splits evaluated via [`bench/public_bench.py`](bench/public_bench.py) (`n=100` clips/split, stride=3 on sorted ESB splits, 1.5–25 s, Whisper normalizer; [`results/public_bench.json`](results/public_bench.json)). Host RSS & latency (`99 ms` p50 MLX, `400 ms` p50 GGUF CPU) measured across 10 FLEURS English clips on the current `metal-jit` / `F16` KV release builds (`Cadence.app` `51.1 MiB`, `cadence-desktop` `23.3 MB`). Wispr Flow & Superwhisper numbers are their published full-split results; dictation & wake-word runs use synthetic TTS (real speakers and Windows/Linux hardware not measured yet).*
+*Measured on an M4 MacBook Air (24 GB). Public ESB/FLEURS/Common Voice splits evaluated via [`bench/public_bench.py`](bench/public_bench.py) (`n=100` clips/split, stride=3 on sorted ESB splits, 1.5–25 s, Whisper normalizer; [`results/public_bench.json`](results/public_bench.json)). `nano-q3` idle (`277 MB`) & peak (`297 MB`) RSS measured across 700 FLEURS holdout clips (14 langs × 50); `nano-q4-gguf` CPU latency (`400 ms` p50) & RSS (`422 MB`) measured on 10 FLEURS En clips (`Cadence.app` `51.1 MiB`, `cadence-desktop` `23.3 MB`). Wispr Flow & Superwhisper numbers are their published full-split results; dictation & wake-word runs use synthetic TTS (real speakers and Windows/Linux hardware not measured yet).*
 
 <details>
 <summary>14-language breakdown, wake word, endpointing & bundle sizes</summary>
@@ -111,9 +111,9 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 | **Where it runs** | **100% local** (macOS, Win, Linux) | Cloud only (Mac, Win, iOS, Android) | Hybrid: local + cloud (Mac, Win, iOS, Android, Linux) |
 | **Works offline** | **Yes** (all features) | No | Yes (local Whisper / Parakeet / Cohere) |
 | **Price** | **Free, unlimited** | Weekly word cap; Pro **$15/mo** ($12/mo yr) | Free raw Whisper; Pro **$8.49/mo** / $84.99/yr / $250 life |
-| **Local footprint** | **0 MB** (macOS 26) or **335–350 MB** (14 langs) | N/A (cloud) | 75–500 MB (Free); 494 MB–3.0 GB (Pro) |
-| **ESB Open Bench** | **2.67%** LS-Other · **7.37%** AMI · **8.52%** Earn22 | 3.5% LS-Other · 10.6% AMI · 8.6% Earn22 *(raw)* | 2.2% LS-Other · 7.5% AMI · 8.3% Earn22 *(S1 cloud)* |
-| **Speed (RTFx)** | **96–127×** (local MLX GPU) | 5.1× (raw app, 1.28 s wait) | 26× (S1 cloud) · 24× (Cohere) · 118× (Parakeet) |
+| **Local footprint** | **0 MB** (macOS 26) or **219–335 MB** (14 langs) | N/A (cloud) | 75–500 MB (Free); 494 MB–3.0 GB (Pro) |
+| **ESB Open Bench** | **2.90%** LS-Other · **7.76%** AMI · **8.49%** Earn22 | 3.5% LS-Other · 10.6% AMI · 8.6% Earn22 *(raw)* | 2.2% LS-Other · 7.5% AMI · 8.3% Earn22 *(S1 cloud)* |
+| **Speed (RTFx)** | **101–127×** (local MLX GPU) | 5.1× (raw app, 1.28 s wait) | 26× (S1 cloud) · 24× (Cohere) · 118× (Parakeet) |
 | **Hands-free & AI** | **"hey cadence"** + commands + local dict/snippets | Hands-free + "Hey Flow" + cloud LLM rewrite | AI Super Modes + Meetings + local/cloud LLMs (Pro) |
 | **CLI / MCP & License** | **CLI, signals, `cadence-mcp` · PolyForm NC** | No · Closed | CLI · Closed |
 
@@ -122,7 +122,7 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 
 - **Wispr Flow:** Publishes proprietary 10 h / 3 h internal sets (2.73% En, 6.3% 14-lang mix), a 7-lang Open ASR Leaderboard run (3.71%), and public English subsets on FLEURS (2.1%), LibriSpeech (1.0%), and Common Voice (6.8%). Superwhisper's independent harness evaluates Wispr Flow (raw, cleanup off) at 8.7% macro WER / 5.1× speed across 8 datasets.
 - **Superwhisper:** Ships free local Whisper Tiny/Small and Pro local Parakeet/Cohere (1.3 GB, 8.4% ESB avg, 24×) plus cloud S1-Voice (6.6% avg, 26×).
-- **Handy comparison:** [Handy](https://github.com/cjpais/Handy) (MIT open source) also runs locally; on the same 700 FLEURS clips via `mlx-audio`, its open Whisper large-v3-turbo scored `7.67%` and Parakeet V3 scored `10.18%` (9 langs) vs Cadence's `6.41%` (`6.67%` on Parakeet's 9). Handy can also download Cohere Transcribe (~1.8 GB), which closes the accuracy gap.
+- **Handy comparison:** [Handy](https://github.com/cjpais/Handy) (MIT open source) also runs locally; on the same 700 FLEURS clips via `mlx-audio`, its open Whisper large-v3-turbo scored `7.67%` and Parakeet V3 scored `10.18%` (9 langs) vs Cadence `nano-q3`'s `6.57%` (`6.70%` on Parakeet's 9). Handy can also download Cohere Transcribe (~1.8 GB), which closes the accuracy gap.
 - **Sources (checked 2026-12-13):** [Wispr Canto-2](https://wisprflow.ai/canto-2) · [Wispr pricing](https://wisprflow.ai/pricing) · [Wispr data controls](https://wisprflow.ai/data-controls) · [Superwhisper benchmarks](https://superwhisper.com/benchmarks) · [Superwhisper models](https://superwhisper.com/models) · [Handy models](https://handy.computer/docs/models)
 
 </details>

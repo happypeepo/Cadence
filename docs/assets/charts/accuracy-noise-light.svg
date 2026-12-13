@@ -3,7 +3,7 @@
 <rect x="650" y="7" width="178" height="22" rx="11" fill="#ddf4ff"/>
 <text x="739" y="22" font-size="12" fill="#0969da" font-weight="600" text-anchor="middle">Lower error is better</text>
 <rect x="12" y="38" width="12" height="12" rx="3" fill="#0969da"/>
-<text x="29" y="48.5" font-size="12" fill="#1f2328" font-weight="600">Cadence (Nano Q4)</text>
+<text x="29" y="48.5" font-size="12" fill="#1f2328" font-weight="600">Cadence (Nano Q3)</text>
 <rect x="172" y="38" width="12" height="12" rx="3" fill="#6e7781"/>
 <text x="189" y="48.5" font-size="12" fill="#656d76">Whisper large-v3-turbo</text>
 <rect x="348" y="38" width="12" height="12" rx="3" fill="#bf8700"/>
@@ -23,11 +23,11 @@
 <text x="373.0" y="292" font-size="12" fill="#656d76" text-anchor="middle">40%</text>
 <text x="148" y="93" font-size="12.5" fill="#1f2328" font-weight="600" text-anchor="end">FLEURS 14-lang</text>
 <text x="148" y="109" font-size="12" fill="#656d76" text-anchor="end">n=700 clips</text>
-<rect x="158" y="76" width="34.5" height="12" rx="3" fill="#0969da" opacity="1"/>
-<line x1="188.5" y1="82" x2="196.5" y2="82" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>
-<line x1="188.5" y1="79" x2="188.5" y2="85" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>
-<line x1="196.5" y1="79" x2="196.5" y2="85" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>
-<text x="202.5" y="86.5" font-size="12" fill="#0969da" font-weight="700">6.4%</text>
+<rect x="158" y="76" width="35.3" height="12" rx="3" fill="#0969da" opacity="1"/>
+<line x1="189.3" y1="82" x2="197.3" y2="82" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>
+<line x1="189.3" y1="79" x2="189.3" y2="85" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>
+<line x1="197.3" y1="79" x2="197.3" y2="85" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>
+<text x="203.3" y="86.5" font-size="12" fill="#0969da" font-weight="700">6.6%</text>
 <rect x="158" y="93" width="41.2" height="12" rx="3" fill="#6e7781" opacity="0.82"/>
 <line x1="195.1" y1="99" x2="203.3" y2="99" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>
 <line x1="195.1" y1="96" x2="195.1" y2="102" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>
@@ -36,11 +36,11 @@
 <text x="162" y="121" font-size="12" fill="#656d76" font-style="italic">9/14 langs only</text>
 <text x="148" y="161" font-size="12.5" fill="#1f2328" font-weight="600" text-anchor="end">FLEURS 9-lang</text>
 <text x="148" y="177" font-size="12" fill="#656d76" text-anchor="end">n=450 clips</text>
-<rect x="158" y="144" width="35.9" height="12" rx="3" fill="#0969da" opacity="1"/>
-<line x1="188.7" y1="150" x2="199.4" y2="150" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>
-<line x1="188.7" y1="147" x2="188.7" y2="153" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>
-<line x1="199.4" y1="147" x2="199.4" y2="153" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>
-<text x="205.4" y="154.5" font-size="12" fill="#0969da" font-weight="700">6.7%</text>
+<rect x="158" y="144" width="36.0" height="12" rx="3" fill="#0969da" opacity="1"/>
+<line x1="188.9" y1="150" x2="199.6" y2="150" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>
+<line x1="188.9" y1="147" x2="188.9" y2="153" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>
+<line x1="199.6" y1="147" x2="199.6" y2="153" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>
+<text x="205.6" y="154.5" font-size="12" fill="#0969da" font-weight="700">6.7%</text>
 <rect x="158" y="161" width="40.3" height="12" rx="3" fill="#6e7781" opacity="0.82"/>
 <line x1="193.1" y1="167" x2="203.8" y2="167" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>
 <line x1="193.1" y1="164" x2="193.1" y2="170" stroke="#1f2328" stroke-width="1.3" opacity="0.7"/>

@@ -265,7 +265,8 @@ fn main() -> Result<()> {
     // A load failure exits non-zero with the error on stderr, before READY.
     let nano = Nano::load(&a.model).with_context(|| format!("loading {}", a.model))?;
     // Cap MLX's buffer recycling pool so long utterances don't pin 50-150 MB of scratch buffers.
-    let _ = mlx_rs::memory::set_cache_limit(MLX_CACHE_LIMIT_BYTES);
+    let cache_limit = nano.cache_limit_bytes.unwrap_or(MLX_CACHE_LIMIT_BYTES);
+    let _ = mlx_rs::memory::set_cache_limit(cache_limit);
     emit_progress(55, "initializing metal kernels")?;
     if !a.fast_wake {
         // Warm Metal inference + matmul kernels before READY (1 s exercises T > 8 encoder kernels).

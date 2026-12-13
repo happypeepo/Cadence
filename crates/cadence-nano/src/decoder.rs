@@ -98,14 +98,15 @@ impl Decoder {
         // Tied embeddings: QuantizedEmbedding.as_linear. Projects every position and then takes the last,
         // as Python does: MLX picks a different kernel (and rounding) for 1 row than for several.
         let e = "model.decoder.embed_tokens";
-        let logits = ops::quantized_matmul(&x, self.l.get(&format!("{e}.weight"))?, self.l.get(&format!("{e}.scales"))?, self.l.get(&format!("{e}.biases"))?, self.l.quant)?;
+        let logits = ops::quantized_matmul(&x, self.l.get(&format!("{e}.weight"))?, self.l.get(&format!("{e}.scales"))?, self.l.get(&format!("{e}.biases"))?, self.l.quant_for(e))?;
         Ok(logits.index((.., -1, ..)))
     }
 
     fn embed(&self, ids: &Array) -> Result<Array> {
         let e = "model.decoder.embed_tokens";
         let take = |n: &str| -> Result<Array> { Ok(self.l.get(&format!("{e}.{n}"))?.take_axis(ids, 0)?) };
-        let opts = DequantizeOptions { group_size: self.l.quant.group_size, bits: self.l.quant.bits, ..Default::default() };
+        let q = self.l.quant_for(e);
+        let opts = DequantizeOptions { group_size: q.group_size, bits: q.bits, ..Default::default() };
         Ok(ops::dequantize(take("weight")?, take("scales")?, &take("biases")?, opts)?)
     }
 
