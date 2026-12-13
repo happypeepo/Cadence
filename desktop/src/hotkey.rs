@@ -1,11 +1,8 @@
 //! Push-to-talk on the global hotkey. Hold: talk while the key is down. Toggle: tap to start, tap to stop.
-//! Hold mode also accepts a tap (released within HOLD_MIN) as a toggle, like the phone app's button.
 
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-
-pub const HOLD_MIN: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModifierKey {
@@ -99,14 +96,12 @@ pub enum Action {
     Stop,
 }
 
-/// What to do on a key event. `listening`: whether an utterance is open. `held`: how long the key was down
-/// (for a release).
-pub fn on_key(mode: Mode, listening: bool, pressed: bool, held: Duration) -> Option<Action> {
+/// Hold never latches, even if a modifier guard delivers both events together.
+pub fn on_key(mode: Mode, listening: bool, pressed: bool, _held: Duration) -> Option<Action> {
     match (mode, pressed, listening) {
         (_, true, false) => Some(Action::Start),
         (Mode::Toggle, true, true) => Some(Action::Stop),
-        (Mode::Hold, true, true) => Some(Action::Stop), // a second tap ends a tapped utterance
-        (Mode::Hold, false, true) if held >= HOLD_MIN => Some(Action::Stop),
+        (Mode::Hold, false, true) => Some(Action::Stop),
         _ => None,
     }
 }
@@ -161,7 +156,6 @@ mod tests {
     use super::*;
     use Action::*;
 
-    const SHORT: Duration = Duration::from_millis(100);
     const LONG: Duration = Duration::from_secs(2);
 
     #[test]
@@ -171,11 +165,14 @@ mod tests {
     }
 
     #[test]
-    fn hold_mode_tap_acts_as_toggle() {
-        assert_eq!(on_key(Mode::Hold, false, true, Duration::ZERO), Some(Start));
-        assert_eq!(on_key(Mode::Hold, true, false, SHORT), None); // quick release keeps listening
-        assert_eq!(on_key(Mode::Hold, true, true, Duration::ZERO), Some(Stop)); // second tap ends it
-        assert_eq!(on_key(Mode::Hold, false, false, SHORT), None); // its release does nothing
+    fn hold_never_latches_and_ignores_repeated_events() {
+        for ms in [0, 1, 179, 180, 181, 399, 400, 401] {
+            let elapsed = Duration::from_millis(ms);
+            assert_eq!(on_key(Mode::Hold, false, true, Duration::ZERO), Some(Start));
+            assert_eq!(on_key(Mode::Hold, true, true, elapsed), None);
+            assert_eq!(on_key(Mode::Hold, true, false, elapsed), Some(Stop));
+            assert_eq!(on_key(Mode::Hold, false, false, elapsed), None);
+        }
     }
 
     #[test]

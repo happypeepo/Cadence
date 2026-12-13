@@ -2,8 +2,7 @@
 //! Supports both on-demand push-to-talk `Recording` and continuous `AudioBus` standby with hot-plug
 //! device recovery and pause/resume stream release.
 
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
@@ -16,7 +15,11 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
 use rubato::{Fft, FixedSync, Indexing, Resampler};
 
+use crate::segment::P90Tracker;
+
 pub const SR: u32 = 16_000;
+const MAX_TAIL: Duration = Duration::from_millis(400);
+const MAX_BACKLOG: usize = 60 * SR as usize;
 
 /// Same rule as the phone receiver's segmenter (cadence/phone/segment.py): quiet is below this fraction of
 /// the loud (p90) 20 ms frame level so far.
@@ -148,64 +151,6 @@ fn push_trimmed(samples: &[f32], delay_left: &mut usize, total_out: &mut usize, 
     dst.extend_from_slice(valid);
 }
 
-#[derive(Copy, Clone, Debug)]
-struct OrdF32(f32);
-
-impl PartialEq for OrdF32 {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.total_cmp(&other.0).is_eq()
-    }
-}
-
-impl Eq for OrdF32 {}
-
-impl PartialOrd for OrdF32 {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for OrdF32 {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.0.total_cmp(&other.0)
-    }
-}
-
-/// Incremental `O(log N)` tracker maintaining the exact `sorted[len * 9 / 10]` order statistic.
-struct TopDecileTracker {
-    low: BinaryHeap<OrdF32>,
-    high: BinaryHeap<Reverse<OrdF32>>,
-}
-
-impl TopDecileTracker {
-    fn new() -> Self {
-        Self { low: BinaryHeap::new(), high: BinaryHeap::new() }
-    }
-
-    fn push(&mut self, val: f32) {
-        let x = OrdF32(val);
-        if self.low.peek().is_none_or(|&top| x <= top) {
-            self.low.push(x);
-        } else {
-            self.high.push(Reverse(x));
-        }
-        let n = self.low.len() + self.high.len();
-        let target_low = (n * 9 / 10) + 1;
-        while self.low.len() > target_low {
-            let v = self.low.pop().expect("low non-empty");
-            self.high.push(Reverse(v));
-        }
-        while self.low.len() < target_low {
-            let Reverse(v) = self.high.pop().expect("high non-empty");
-            self.low.push(v);
-        }
-    }
-
-    fn loud(&self) -> f32 {
-        self.low.peek().map_or(0.0, |v| v.0)
-    }
-}
-
 /// Incremental 20 ms frame RMS tracker for quiet-tail detection at 16 kHz.
 pub struct QuietTracker {
     frame_samples: usize,
@@ -213,7 +158,7 @@ pub struct QuietTracker {
     tail_rms: VecDeque<f32>,
     tail_len: usize,
     total_frames: usize,
-    p90: TopDecileTracker,
+    p90: P90Tracker,
 }
 
 impl QuietTracker {
@@ -225,7 +170,7 @@ impl QuietTracker {
             tail_rms: VecDeque::with_capacity(tail_len),
             tail_len,
             total_frames: 0,
-            p90: TopDecileTracker::new(),
+            p90: P90Tracker::new(),
         }
     }
 
@@ -263,6 +208,16 @@ pub struct LiveState {
     quiet: QuietTracker,
 }
 
+impl LiveState {
+    fn append(&mut self, samples: &[f32]) -> Result<()> {
+        ensure!(self.audio_16k.len() + samples.len() <= MAX_BACKLOG,
+            "recording interrupted: transcription fell behind the microphone");
+        self.quiet.push(samples);
+        self.audio_16k.extend_from_slice(samples);
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct AudioReader {
     state: Arc<Mutex<LiveState>>,
@@ -289,8 +244,47 @@ impl AudioReader {
     }
 }
 
+#[derive(Default)]
+struct StopState {
+    release: Option<Instant>,
+    immediate: bool,
+    closed: Option<Instant>,
+}
+
+/// One per recording. The input thread observes release/cancel even during a blocked decode.
+#[derive(Clone, Default)]
+pub struct CaptureControl(Arc<Mutex<StopState>>);
+
+impl CaptureControl {
+    pub fn stop(&self) {
+        self.0.lock().unwrap().release.get_or_insert_with(Instant::now);
+    }
+
+    pub fn cancel(&self) {
+        self.0.lock().unwrap().immediate = true;
+    }
+
+    pub fn tail_elapsed(&self) -> Duration {
+        let st = self.0.lock().unwrap();
+        st.release.zip(st.closed).map_or(Duration::ZERO, |(start, end)| end.saturating_duration_since(start))
+    }
+
+    fn should_stop(&self, quiet: bool) -> bool {
+        let st = self.0.lock().unwrap();
+        st.immediate || st.release.is_some_and(|t| quiet || t.elapsed() >= MAX_TAIL)
+    }
+
+    fn finish(&self) {
+        let mut st = self.0.lock().unwrap();
+        if st.release.is_none() {
+            // Legacy callers and calibration finish without a quiet tail.
+            st.immediate = true;
+        }
+    }
+}
+
 pub struct Recording {
-    stop: Arc<AtomicBool>,
+    control: CaptureControl,
     state: Arc<Mutex<LiveState>>,
     rms_bits: Arc<AtomicU32>,
     handle: Option<JoinHandle<Result<Vec<f32>>>>,
@@ -316,10 +310,11 @@ struct OpenedStream {
 
 fn open_input(want: Option<&str>) -> Result<OpenedStream> {
     let host = cpal::default_host();
-    let device = want
-        .and_then(|w| host.input_devices().ok()?.find(|d| name(d) == w))
-        .or_else(|| host.default_input_device())
-        .ok_or_else(|| anyhow!("no microphone found"))?;
+    let device = match want {
+        Some(w) => host.input_devices()?.find(|d| name(d) == w)
+            .ok_or_else(|| anyhow!("selected microphone disconnected: {w}"))?,
+        None => host.default_input_device().ok_or_else(|| anyhow!("no microphone found"))?,
+    };
     let dev_name = name(&device);
     let config = device.default_input_config().context("reading the microphone's format")?;
     let (rate, channels) = (config.sample_rate(), config.channels() as usize);
@@ -361,9 +356,31 @@ fn build_mono_f32(
     out: Arc<Mutex<Vec<f32>>>,
     errored: Arc<AtomicBool>,
 ) -> Result<cpal::Stream> {
-    build_stream::<f32>(device, config, errored, move |data| {
-        out.lock().unwrap().extend_from_slice(data);
+    build_stream::<f32>(device, config, errored.clone(), move |data| {
+        if let Some(mut raw) = raw_buffer(&out, data.len(), &errored) {
+            raw.extend_from_slice(data);
+        }
     })
+}
+
+/// The consumer only swaps preallocated buffers. Never wait for it, allocate on
+/// the audio callback, or report a dropped input block as continuous speech.
+fn raw_buffer<'a>(
+    raw: &'a Mutex<Vec<f32>>,
+    count: usize,
+    errored: &AtomicBool,
+) -> Option<std::sync::MutexGuard<'a, Vec<f32>>> {
+    for _ in 0..16 {
+        if let Ok(buf) = raw.try_lock() {
+            if count <= buf.capacity() - buf.len() {
+                return Some(buf);
+            }
+            break;
+        }
+        std::hint::spin_loop();
+    }
+    errored.store(true, Ordering::Release);
+    None
 }
 
 fn build<T: SizedSample>(
@@ -376,8 +393,8 @@ fn build<T: SizedSample>(
 where
     f32: FromSample<T>,
 {
-    build_stream::<T>(device, config, errored, move |data| {
-        let mut out = out.lock().unwrap();
+    build_stream::<T>(device, config, errored.clone(), move |data| {
+        let Some(mut out) = raw_buffer(&out, data.len() / channels, &errored) else { return };
         if channels == 1 {
             out.extend(data.iter().map(|&s| <f32 as FromSample<T>>::from_sample_(s)));
         } else {
@@ -394,20 +411,32 @@ fn chunk_rms(samples: &[f32]) -> f32 {
     (tail.iter().map(|x| x * x).sum::<f32>() / tail.len().max(1) as f32).sqrt()
 }
 
-/// Records from the named input device, or the system default when None or no longer connected.
+/// Records from the named input device, or the system default only when None.
 /// The cpal::Stream lives exclusively on the spawned capture thread so `Recording` is Send without unsafe.
 pub fn start(device: Option<&str>) -> Result<Recording> {
+    start_controlled(device, CaptureControl::default(), || {})
+}
+
+/// Call from a worker. The capture thread acknowledges stream closure even on startup failure.
+pub fn start_controlled(
+    device: Option<&str>,
+    control: CaptureControl,
+    on_closed: impl FnOnce() + Send + 'static,
+) -> Result<Recording> {
     let want = device.map(String::from);
-    let stop = Arc::new(AtomicBool::new(false));
     let state = Arc::new(Mutex::new(LiveState {
         audio_16k: Vec::with_capacity(SR as usize),
         quiet: QuietTracker::new(SR),
     }));
     let rms_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
     let (init_tx, init_rx) = mpsc::channel();
-    let (stop_c, state_c, rms_c) = (stop.clone(), state.clone(), rms_bits.clone());
-
-    let handle = std::thread::spawn(move || capture_thread(want.as_deref(), stop_c, state_c, rms_c, init_tx));
+    let (control_c, state_c, rms_c) = (control.clone(), state.clone(), rms_bits.clone());
+    let handle = std::thread::spawn(move || {
+        let result = capture_thread(want.as_deref(), &control_c, state_c, rms_c, init_tx);
+        control_c.0.lock().unwrap().closed = Some(Instant::now());
+        on_closed();
+        result
+    });
     let dev_name = match init_rx.recv() {
         Ok(Ok(n)) => n,
         Ok(Err(e)) => {
@@ -420,19 +449,24 @@ pub fn start(device: Option<&str>) -> Result<Recording> {
         }
     };
 
-    Ok(Recording { stop, state, rms_bits, handle: Some(handle), device: dev_name })
+    Ok(Recording { control, state, rms_bits, handle: Some(handle), device: dev_name })
 }
 
 fn capture_thread(
     want: Option<&str>,
-    stop: Arc<AtomicBool>,
+    control: &CaptureControl,
     state: Arc<Mutex<LiveState>>,
     rms_bits: Arc<AtomicU32>,
     init_tx: mpsc::Sender<Result<String>>,
 ) -> Result<Vec<f32>> {
-    let mut opened = match open_input(want) {
+    let opened = match (|| {
+        ensure!(!control.should_stop(true), "recording stopped before microphone opened");
+        let input = open_input(want)?;
+        ensure!(!control.should_stop(true), "recording stopped while microphone opened");
+        Ok(input)
+    })() {
         Ok(x) => {
-            let _ = init_tx.send(Ok(x.device.clone()));
+            init_tx.send(Ok(x.device.clone())).map_err(|_| anyhow!("recording abandoned"))?;
             x
         }
         Err(e) => {
@@ -441,6 +475,15 @@ fn capture_thread(
         }
     };
 
+    record_opened(opened, control, state, rms_bits)
+}
+
+fn record_opened(
+    mut opened: OpenedStream,
+    control: &CaptureControl,
+    state: Arc<Mutex<LiveState>>,
+    rms_bits: Arc<AtomicU32>,
+) -> Result<Vec<f32>> {
     let mut resampler = StreamResampler::new(opened.rate)?;
     let mut raw_scratch = Vec::with_capacity(opened.rate as usize);
     let mut s16_scratch = Vec::with_capacity(opened.rate as usize);
@@ -451,15 +494,13 @@ fn capture_thread(
         resampler.push_into(chunk, &mut s16_scratch)?;
         if !s16_scratch.is_empty() {
             rms_bits.store(chunk_rms(&s16_scratch).to_bits(), Ordering::Relaxed);
-            let mut st = state.lock().unwrap();
-            st.quiet.push(&s16_scratch);
-            st.audio_16k.extend_from_slice(&s16_scratch);
+            state.lock().unwrap().append(&s16_scratch)?;
         }
         Ok(())
     };
 
     let mut last_audio = Instant::now();
-    while !stop.load(Ordering::Relaxed) {
+    loop {
         std::thread::sleep(Duration::from_millis(15));
         raw_scratch.clear();
         std::mem::swap(&mut raw_scratch, &mut *opened.raw.lock().unwrap());
@@ -467,34 +508,22 @@ fn capture_thread(
             last_audio = Instant::now();
             flush_chunk(&raw_scratch, &mut resampler)?;
         }
-        if opened.errored.load(Ordering::Relaxed) || last_audio.elapsed() > Duration::from_secs(2) {
-            // Reopen device on hot-plug/disconnect while recording.
-            opened.stream.take();
-            if let Ok(reopened) = open_input(want) {
-                let tail = resampler.finish()?;
-                if !tail.is_empty() {
-                    let mut st = state.lock().unwrap();
-                    st.quiet.push(&tail);
-                    st.audio_16k.extend_from_slice(&tail);
-                }
-                resampler = StreamResampler::new(reopened.rate)?;
-                opened = reopened;
-                last_audio = Instant::now();
-            } else {
-                std::thread::sleep(Duration::from_millis(250));
-            }
+        ensure!(!opened.errored.load(Ordering::Acquire) && last_audio.elapsed() <= Duration::from_secs(2),
+            "recording interrupted: microphone disconnected, stalled or overflowed");
+        if control.should_stop(state.lock().unwrap().quiet.is_quiet()) {
+            break;
         }
     }
 
     opened.stream.take();
+    ensure!(!opened.errored.load(Ordering::Acquire), "recording interrupted while stopping microphone");
     raw_scratch.clear();
     std::mem::swap(&mut raw_scratch, &mut *opened.raw.lock().unwrap());
     flush_chunk(&raw_scratch, &mut resampler)?;
     let tail_16k = resampler.finish()?;
     let mut st = state.lock().unwrap();
     if !tail_16k.is_empty() {
-        st.quiet.push(&tail_16k);
-        st.audio_16k.extend_from_slice(&tail_16k);
+        st.append(&tail_16k)?;
     }
     Ok(std::mem::take(&mut st.audio_16k))
 }
@@ -507,6 +536,14 @@ pub fn ends_quiet(samples: &[f32], rate: u32) -> bool {
 }
 
 impl Recording {
+    pub fn control(&self) -> CaptureControl {
+        self.control.clone()
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.handle.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     pub fn reader(&self) -> AudioReader {
         AudioReader { state: self.state.clone(), rms_bits: self.rms_bits.clone() }
     }
@@ -529,8 +566,17 @@ impl Recording {
     /// Stops the microphone, flushes the resampler, and returns only the remaining undrained tail
     /// 16 kHz samples (or the complete recording if `drain_16k` was never called).
     pub fn finish(mut self) -> Result<Vec<f32>> {
-        self.stop.store(true, Ordering::Relaxed);
+        self.control.finish();
         self.handle.take().expect("capture handle").join().map_err(|_| anyhow!("capture thread panicked"))?
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        if self.handle.is_some() {
+            // Error exit (e.g. failed calibration). Never join a device thread on the UI.
+            self.control.cancel();
+        }
     }
 }
 
@@ -581,11 +627,7 @@ impl AudioBus {
         let handle = std::thread::spawn(move || {
             let initial_want = want_c.lock().unwrap().clone();
             let first = match open_input(initial_want.as_deref()) {
-                Ok(x) => {
-                    *active_c.lock().unwrap() = x.device.clone();
-                    let _ = init_tx.send(Ok(()));
-                    x
-                }
+                Ok(x) => x,
                 Err(e) => {
                     let _ = init_tx.send(Err(e));
                     return;
@@ -593,8 +635,12 @@ impl AudioBus {
             };
             let mut resampler = match StreamResampler::new(first.rate) {
                 Ok(r) => r,
-                Err(_) => return,
+                Err(e) => {
+                    let _ = init_tx.send(Err(e));
+                    return;
+                }
             };
+            *active_c.lock().unwrap() = first.device.clone();
             let mut raw_scratch = Vec::with_capacity(first.rate as usize);
             let mut s16_scratch = Vec::with_capacity(first.rate as usize);
             let mut opened = Some(first);
@@ -602,6 +648,9 @@ impl AudioBus {
                 let (mu, cvar) = &*wake_c;
                 mu.lock().unwrap().stream_open = true;
                 cvar.notify_all();
+            }
+            if init_tx.send(Ok(())).is_err() {
+                return;
             }
 
             let set_stream_open = |open: bool| {
@@ -649,9 +698,17 @@ impl AudioBus {
                                 drop(reopened);
                                 continue;
                             }
-                            if let Ok(r) = StreamResampler::new(reopened.rate) {
-                                resampler = r;
-                            }
+                            resampler = match StreamResampler::new(reopened.rate) {
+                                Ok(r) => r,
+                                Err(e) => {
+                                    drop(reopened);
+                                    *err_c.lock().unwrap() = Some(format!("input conversion failed: {e}"));
+                                    wait_interruptible(Duration::from_millis(backoff_ms), true);
+                                    continue;
+                                }
+                            };
+                            raw_scratch.clear();
+                            raw_scratch.reserve(reopened.rate as usize);
                             *active_c.lock().unwrap() = reopened.device.clone();
                             *err_c.lock().unwrap() = None;
                             opened = Some(reopened);
@@ -674,55 +731,32 @@ impl AudioBus {
                     continue;
                 }
 
-                let (errored, rate) = {
+                let mut errored = {
                     let cur = opened.as_ref().expect("opened checked above");
                     raw_scratch.clear();
                     std::mem::swap(&mut raw_scratch, &mut *cur.raw.lock().unwrap());
-                    (cur.errored.load(Ordering::Relaxed), cur.rate)
+                    cur.errored.load(Ordering::Acquire)
                 };
 
-                if !raw_scratch.is_empty() {
+                if !errored && !raw_scratch.is_empty() {
                     last_audio = Instant::now();
                     backoff_ms = 250;
-                    if resampler.push_into(&raw_scratch, &mut s16_scratch).is_ok() && !s16_scratch.is_empty() {
+                    errored = resampler.push_into(&raw_scratch, &mut s16_scratch).is_err();
+                    if !errored && !s16_scratch.is_empty() {
                         rms_c.store(chunk_rms(&s16_scratch).to_bits(), Ordering::Relaxed);
                         on_chunk(&s16_scratch);
                     }
-                } else if raw_scratch.capacity() < rate as usize {
-                    raw_scratch.reserve(rate as usize - raw_scratch.capacity());
                 }
 
                 let device_changed = dirty_c.swap(false, Ordering::AcqRel);
                 if device_changed || errored || last_audio.elapsed() > Duration::from_secs(2) {
                     opened.take();
                     set_stream_open(false);
-                    if paused_c.load(Ordering::Acquire) || stop_c.load(Ordering::Acquire) {
-                        continue;
-                    }
-                    let want = want_c.lock().unwrap().clone();
-                    match open_input(want.as_deref()) {
-                        Ok(reopened) => {
-                            if paused_c.load(Ordering::Acquire) || stop_c.load(Ordering::Acquire) {
-                                drop(reopened);
-                                continue;
-                            }
-                            if let Ok(r) = StreamResampler::new(reopened.rate) {
-                                resampler = r;
-                            }
-                            *active_c.lock().unwrap() = reopened.device.clone();
-                            *err_c.lock().unwrap() = None;
-                            opened = Some(reopened);
-                            set_stream_open(true);
-                            last_audio = Instant::now();
-                            backoff_ms = 250;
-                            on_devices_changed();
-                        }
-                        Err(e) => {
-                            *err_c.lock().unwrap() = Some(format!("{e:#}"));
-                            wait_interruptible(Duration::from_millis(backoff_ms), true);
-                            backoff_ms = (backoff_ms * 2).min(2000);
-                        }
-                    }
+                    *active_c.lock().unwrap() = String::new();
+                    *err_c.lock().unwrap() = Some("microphone changed or interrupted".into());
+                    rms_c.store(0.0f32.to_bits(), Ordering::Relaxed);
+                    // Notify the coordinator immediately so a hands-free turn cannot span a gap.
+                    on_devices_changed();
                 }
             }
             opened.take();
@@ -834,8 +868,89 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cancelled_open_acknowledges_without_opening_input() {
+        let control = CaptureControl::default();
+        control.cancel();
+        let (tx, rx) = mpsc::channel();
+        assert!(start_controlled(None, control.clone(), move || tx.send(()).unwrap()).is_err());
+        assert!(rx.try_recv().is_ok());
+        assert!(control.0.lock().unwrap().closed.is_some());
+    }
+
+    /// Drive the actual capture loop from prefilled input without an OS device.
+    fn fake_recording(errored: bool) -> Recording {
+        let control = CaptureControl::default();
+        let state = Arc::new(Mutex::new(LiveState { audio_16k: vec![], quiet: QuietTracker::new(SR) }));
+        let rms_bits = Arc::new(AtomicU32::new(0));
+        let (stop, st, rms) = (control.clone(), state.clone(), rms_bits.clone());
+        let handle = std::thread::spawn(move || {
+            let opened = OpenedStream {
+                stream: None,
+                device: "test".into(),
+                rate: SR,
+                raw: Arc::new(Mutex::new(vec![0.2; SR as usize / 2])),
+                errored: Arc::new(AtomicBool::new(errored)),
+            };
+            let result = record_opened(opened, &stop, st, rms);
+            stop.0.lock().unwrap().closed = Some(Instant::now());
+            result
+        });
+        Recording { control, state, rms_bits, handle: Some(handle), device: "test".into() }
+    }
+
+    #[test]
+    fn controlled_finish_honors_the_tail_and_cancel_overrides_release() {
+        let rec = fake_recording(false);
+        let control = rec.control();
+        control.stop();
+        let audio = rec.finish().unwrap();
+        assert_eq!(audio.len(), SR as usize / 2);
+        assert!((MAX_TAIL..=Duration::from_millis(500)).contains(&control.tail_elapsed()));
+
+        let rec = fake_recording(false);
+        let control = rec.control();
+        control.stop();
+        control.cancel();
+        // No worker drains or joins the recording while capture receives stop.
+        let start = Instant::now();
+        while !rec.is_finished() && start.elapsed() < Duration::from_millis(200) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(rec.is_finished());
+        assert!(control.tail_elapsed() <= Duration::from_millis(200));
+        rec.finish().unwrap();
+    }
+
+    #[test]
+    fn dropping_recording_signals_capture_and_disconnect_is_an_error() {
+        let rec = fake_recording(false);
+        let control = rec.control();
+        drop(rec);
+        assert!(control.should_stop(false));
+        let rec = fake_recording(true);
+        assert!(rec.finish().unwrap_err().to_string().contains("interrupted"));
+    }
+
+    #[test]
+    fn input_buffers_fail_closed_on_backpressure() {
+        let mut st = LiveState { audio_16k: vec![0.0; MAX_BACKLOG], quiet: QuietTracker::new(SR) };
+        assert!(st.append(&[0.0]).is_err());
+        assert_eq!(st.audio_16k.len(), MAX_BACKLOG);
+
+        let raw = Mutex::new(Vec::with_capacity(4));
+        let failed = AtomicBool::new(false);
+        let mut guard = raw_buffer(&raw, 4, &failed).unwrap();
+        guard.extend_from_slice(&[1.0; 4]);
+        assert!(raw_buffer(&raw, 1, &failed).is_none());
+        assert!(failed.swap(false, Ordering::Relaxed));
+        drop(guard);
+        assert!(raw_buffer(&raw, 1, &failed).is_none());
+        assert!(failed.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn top_decile_tracker_matches_reference_sort() {
-        let mut tracker = TopDecileTracker::new();
+        let mut tracker = P90Tracker::new();
         let mut vals = Vec::new();
         let mut rng = 0x1234_5678u32;
         for i in 0..300 {

@@ -1,5 +1,5 @@
 //! Pause detection for transcribing while the user talks: cut 16 kHz audio at pauses so at release only
-//! the tail remains to transcribe. Port of `cadence/phone/segment.py` (6 s minimum, 500 ms pause).
+//! the tail remains to transcribe. Prefer a 500 ms pause after 6 s, but bound continuous speech too.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -8,6 +8,8 @@ pub const SR: usize = 16_000;
 pub const FRAME: usize = SR / 50; // 20 ms (320 samples)
 pub const MIN_PAUSE_FRAMES: usize = 25; // 500 ms of quiet
 pub const MIN_SEGMENT: usize = 6 * SR;
+pub const MAX_SEGMENT: usize = 30 * SR;
+const SEARCH_SPAN: usize = 5 * SR;
 const QUIET: f32 = 0.15;
 
 #[derive(Copy, Clone, Debug)]
@@ -34,17 +36,44 @@ impl Ord for OrdF32 {
 }
 
 /// Incremental `O(log N)` tracker for exact linear-interpolated 90th percentile (`numpy.percentile(..., 90)`).
-struct P90Tracker {
+pub(crate) struct P90Tracker {
     low: BinaryHeap<OrdF32>,
     high: BinaryHeap<Reverse<OrdF32>>,
+    recent: std::collections::VecDeque<f32>,
 }
 
 impl P90Tracker {
-    fn new() -> Self {
-        Self { low: BinaryHeap::new(), high: BinaryHeap::new() }
+    pub(crate) fn new() -> Self {
+        Self { low: BinaryHeap::new(), high: BinaryHeap::new(), recent: Default::default() }
     }
 
-    fn push(&mut self, val: f32) -> f32 {
+    /// Quiet-tail detection uses the upper order statistic instead of interpolation.
+    pub(crate) fn loud(&self) -> f32 {
+        let n = self.low.len() + self.high.len();
+        if n * 9 / 10 < self.low.len() {
+            self.low.peek().map_or(0.0, |v| v.0)
+        } else {
+            self.high.peek().map_or(0.0, |Reverse(v)| v.0)
+        }
+    }
+
+    pub(crate) fn push(&mut self, val: f32) -> f32 {
+        // Rebase once per minute, preserving 5 s so a pause across the boundary still registers.
+        if self.low.len() + self.high.len() >= 60 * SR / FRAME {
+            self.low.clear();
+            self.high.clear();
+            while let Some(rms) = self.recent.pop_front() {
+                self.insert(rms);
+            }
+        }
+        if self.recent.len() == SEARCH_SPAN / FRAME {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(val);
+        self.insert(val)
+    }
+
+    fn insert(&mut self, val: f32) -> f32 {
         let x = OrdF32(val);
         if self.low.peek().is_none_or(|&top| x <= top) {
             self.low.push(x);
@@ -84,14 +113,15 @@ pub struct Segmenter {
     pending: Vec<f32>,
     run: usize,
     last_cut: usize,
+    quietest: Option<(f32, usize)>,
 }
 
 impl Segmenter {
     pub fn new() -> Self {
-        Self { p90: P90Tracker::new(), frame_count: 0, pending: Vec::new(), run: 0, last_cut: 0 }
+        Self { p90: P90Tracker::new(), frame_count: 0, pending: Vec::new(), run: 0, last_cut: 0, quietest: None }
     }
 
-    /// Feeds 16 kHz mono audio and returns any new sample indices where a quiet pause cut occurs.
+    /// Feeds 16 kHz mono audio and returns absolute cut positions.
     pub fn push(&mut self, audio: &[f32]) -> Vec<usize> {
         if !audio.is_empty() {
             self.pending.extend_from_slice(audio);
@@ -116,7 +146,19 @@ impl Segmenter {
                 if cut.saturating_sub(self.last_cut) >= MIN_SEGMENT {
                     cuts.push(cut);
                     self.last_cut = cut;
+                    self.quietest = None;
                 }
+            }
+            let end = self.frame_count * FRAME;
+            let span = end - self.last_cut;
+            if span >= MAX_SEGMENT - SEARCH_SPAN && self.quietest.is_none_or(|(min, _)| r <= min) {
+                self.quietest = Some((r, end));
+            }
+            if span >= MAX_SEGMENT {
+                // Pick the quietest frame in the last five seconds. Keep every sample exactly once.
+                let (_, cut) = self.quietest.take().expect("reached search span");
+                cuts.push(cut);
+                self.last_cut = cut;
             }
         }
         self.pending.drain(..n * FRAME);
@@ -211,6 +253,28 @@ mod tests {
         }
         assert_eq!(cuts, split_points(&audio));
         assert_eq!(cuts.len(), 2);
+    }
+
+    #[test]
+    fn continuous_twenty_minute_recording_has_bounded_segments_and_history() {
+        let mut s = Segmenter::new();
+        let mut second = vec![0.2; SR];
+        let mut previous = 0;
+        for i in 0..1200 {
+            second.fill(0.2);
+            if i == 28 {
+                second[..FRAME].fill(0.001);
+            }
+            for cut in s.push(&second) {
+                if previous == 0 {
+                    assert_eq!(cut, 28 * SR + FRAME);
+                }
+                assert!((MIN_SEGMENT..=MAX_SEGMENT).contains(&(cut - previous)));
+                previous = cut;
+            }
+            assert!((i + 1) * SR - previous <= MAX_SEGMENT);
+            assert!(s.p90.low.len() + s.p90.high.len() <= 60 * SR / FRAME);
+        }
     }
 
     #[test]

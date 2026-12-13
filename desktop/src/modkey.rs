@@ -146,14 +146,12 @@ fn spawn_timer_thread(state: Arc<(Mutex<SharedState>, Condvar)>) -> JoinHandle<(
             }
             let now = Instant::now();
             if let Some(ev) = st.guard.poll(now) {
-                let on_hotkey = st.on_hotkey.clone();
-                let on_cancel = st.on_cancel.clone();
-                drop(st);
+                // Enqueue the press before the platform thread can enqueue its release.
+                // Releasing this lock first can strand Hold in the recording state.
                 match ev {
-                    ChordEvent::Hotkey(p) => on_hotkey(p),
-                    ChordEvent::Cancel => on_cancel(),
+                    ChordEvent::Hotkey(p) => (st.on_hotkey)(p),
+                    ChordEvent::Cancel => (st.on_cancel)(),
                 }
-                st = mu.lock().unwrap();
                 continue;
             }
             match st.guard.next_deadline() {
@@ -992,6 +990,29 @@ mod tests {
             g.modifier_up(t0 + Duration::from_millis(1200)),
             vec![ChordEvent::Hotkey(false)]
         );
+    }
+
+    #[test]
+    fn rapid_modifier_release_never_latches_hold() {
+        use crate::hotkey::{on_key, Action, Mode};
+        let mut guard = ChordGuard::new();
+        let start = Instant::now();
+        for ms in [0, CHORD_GUARD_MS - 1, CHORD_GUARD_MS, 399, 400, 401] {
+            let held = Duration::from_millis(ms);
+            guard.modifier_down(start);
+            let promoted = guard.poll(start + held);
+            let events = promoted.into_iter().chain(guard.modifier_up(start + held));
+            let mut live = false;
+            for event in events {
+                let ChordEvent::Hotkey(down) = event else { panic!("unexpected cancellation") };
+                match on_key(Mode::Hold, live, down, held) {
+                    Some(Action::Start) => live = true,
+                    Some(Action::Stop) => live = false,
+                    None => {}
+                }
+            }
+            assert!(!live);
+        }
     }
 
     #[test]

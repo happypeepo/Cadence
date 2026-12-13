@@ -102,8 +102,29 @@ impl Entry {
     /// Downloads missing model files into `root`, checking each file's sha256; `progress(done, total)` in bytes.
     /// shortcut: no resume; an interrupted download starts that file again on the next start.
     pub fn ensure_model(&self, root: &Path, progress: impl FnMut(u64, u64)) -> Result<()> {
+        self.fetch_files(root, false, progress)
+    }
+
+    /// Explicit integrity check. Do not hash hundreds of MB synchronously at startup.
+    pub fn verify_cached(&self, root: &Path) -> Result<()> {
         let dir = self.model_path(root);
-        let missing: Vec<_> = self.files.iter().filter(|(f, _)| !dir.join(f).exists()).collect();
+        for (name, sha) in &self.files {
+            verify_file(&dir.join(name), sha)?;
+        }
+        Ok(())
+    }
+
+    /// Replace only missing or invalid assets, preserving old bytes until verification succeeds.
+    pub fn repair_model(&self, root: &Path, progress: impl FnMut(u64, u64)) -> Result<()> {
+        self.fetch_files(root, true, progress)
+    }
+
+    fn fetch_files(&self, root: &Path, verify: bool, progress: impl FnMut(u64, u64)) -> Result<()> {
+        let dir = self.model_path(root);
+        let missing: Vec<_> = self.files.iter().filter(|(f, sha)| {
+            let path = dir.join(f);
+            if verify { verify_file(&path, sha).is_err() } else { !path.is_file() }
+        }).collect();
         if missing.is_empty() {
             return Ok(());
         }
@@ -114,6 +135,16 @@ impl Entry {
             .collect();
         download_verified(&dir, &specs, progress)
     }
+}
+
+fn verify_file(path: &Path, expected: &str) -> Result<()> {
+    let mut file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).with_context(|| format!("reading {}", path.display()))?;
+    if format!("{:x}", hash.finalize()) != expected {
+        bail!("{}: checksum mismatch", path.display());
+    }
+    Ok(())
 }
 
 pub struct PipelinePaths {
@@ -187,6 +218,8 @@ const MAX_PAYLOAD_BYTES: usize = 64 << 20;
 
 fn http_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_global(Some(Duration::from_secs(1800)))
         .tls_config(
             ureq::tls::TlsConfig::builder()
                 .provider(ureq::tls::TlsProvider::NativeTls)
@@ -207,8 +240,10 @@ fn download_verified(dir: &Path, specs: &[(String, String, &str)], mut progress:
     let (total, mut done) = (sizes.iter().sum::<u64>(), 0u64);
     for (f, url, sha) in specs {
         let mut body = agent.get(url).call().with_context(|| format!("downloading {url}"))?.into_body().into_reader();
-        let part = dir.join(format!("{f}.part"));
-        let mut out = std::fs::File::create(&part)?;
+        let seq = HOST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let part = dir.join(format!("{f}.{}.{seq}.part", std::process::id()));
+        let mut out = std::fs::File::create_new(&part)?;
+        let mut staged = StagedDownload(Some(part.clone()));
         let mut hash = Sha256::new();
         let mut buf = vec![0u8; 1 << 20];
         loop {
@@ -222,14 +257,25 @@ fn download_verified(dir: &Path, specs: &[(String, String, &str)], mut progress:
             progress(done, total);
         }
         out.sync_all()?;
+        drop(out);
         let got = format!("{:x}", hash.finalize());
         if &got != sha {
-            let _ = std::fs::remove_file(&part);
             bail!("{f}: checksum mismatch (got {got}, expected {sha})");
         }
         std::fs::rename(&part, dir.join(f))?;
+        staged.0 = None;
     }
     Ok(())
+}
+
+struct StagedDownload(Option<PathBuf>);
+
+impl Drop for StagedDownload {
+    fn drop(&mut self) {
+        if let Some(part) = &self.0 {
+            let _ = std::fs::remove_file(part);
+        }
+    }
 }
 
 /// Apple's SpeechAnalyzer (the apple-speech engine) needs macOS 26 on Apple Silicon.
@@ -938,6 +984,59 @@ mod tests {
     fn reads_the_repo_manifest_in_file_order() {
         let ids: Vec<String> = manifest(&root().join("models.toml")).unwrap().into_iter().map(|e| e.id).collect();
         assert_eq!(ids, ["apple-speech", "nano-q3", "nano-q4-gguf", "nano-q4-python"]);
+    }
+
+    #[test]
+    fn cached_assets_are_checked_offline_and_repaired_selectively() {
+        let dir = std::env::temp_dir().join(format!("cad-repair-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut entry = Entry {
+            id: "mock".into(), runtime: "rust".into(), license: String::new(), model: String::new(),
+            source: None,
+            files: vec![
+                ("ok".into(), format!("{:x}", Sha256::digest(b"known"))),
+                ("broken".into(), format!("{:x}", Sha256::digest(b"fresh"))),
+            ],
+        };
+        std::fs::write(dir.join("ok"), b"known").unwrap();
+        assert!(entry.verify_cached(&dir).is_err());
+        std::fs::write(dir.join("broken"), b"stale").unwrap();
+        assert!(entry.verify_cached(&dir).unwrap_err().to_string().contains("checksum mismatch"));
+        assert!(entry.repair_model(&dir, |_, _| {}).is_err());
+        assert_eq!(std::fs::read(dir.join("broken")).unwrap(), b"stale");
+
+        // A deliberate hash mismatch must leave the original file intact and no .part behind.
+        for bytes in ["wrong", "fresh"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            entry.source = Some(format!("http://{}", listener.local_addr().unwrap()));
+            let server = std::thread::spawn(move || {
+                for method in ["HEAD", "GET"] {
+                    let (mut conn, _) = listener.accept().unwrap();
+                    let mut lines = BufReader::new(&conn).lines();
+                    assert!(lines.next().unwrap().unwrap().starts_with(&format!("{method} /broken ")));
+                    while !lines.next().unwrap().unwrap().is_empty() {}
+                    write!(conn, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n").unwrap();
+                    if method == "GET" {
+                        conn.write_all(bytes.as_bytes()).unwrap();
+                    }
+                }
+            });
+            let result = entry.repair_model(&dir, |_, _| {});
+            if bytes == "fresh" {
+                result.unwrap();
+            } else {
+                assert!(result.unwrap_err().to_string().contains("checksum mismatch"));
+            }
+            server.join().unwrap();
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+            if bytes == "wrong" {
+                assert_eq!(std::fs::read(dir.join("broken")).unwrap(), b"stale");
+            }
+        }
+        entry.source = None;
+        entry.verify_cached(&dir).unwrap();
+        entry.repair_model(&dir, |_, _| panic!("valid files should not be fetched")).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Needs the release host binaries and the models; skips each engine otherwise.
