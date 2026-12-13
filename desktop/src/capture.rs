@@ -2,8 +2,8 @@
 //! Supports both on-demand push-to-talk `Recording` and continuous `AudioBus` standby with hot-plug
 //! device recovery and pause/resume stream release.
 
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::VecDeque;
+use crate::segment::P90Tracker;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
@@ -148,64 +148,6 @@ fn push_trimmed(samples: &[f32], delay_left: &mut usize, total_out: &mut usize, 
     dst.extend_from_slice(valid);
 }
 
-#[derive(Copy, Clone, Debug)]
-struct OrdF32(f32);
-
-impl PartialEq for OrdF32 {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.total_cmp(&other.0).is_eq()
-    }
-}
-
-impl Eq for OrdF32 {}
-
-impl PartialOrd for OrdF32 {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for OrdF32 {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.0.total_cmp(&other.0)
-    }
-}
-
-/// Incremental `O(log N)` tracker maintaining the exact `sorted[len * 9 / 10]` order statistic.
-struct TopDecileTracker {
-    low: BinaryHeap<OrdF32>,
-    high: BinaryHeap<Reverse<OrdF32>>,
-}
-
-impl TopDecileTracker {
-    fn new() -> Self {
-        Self { low: BinaryHeap::new(), high: BinaryHeap::new() }
-    }
-
-    fn push(&mut self, val: f32) {
-        let x = OrdF32(val);
-        if self.low.peek().is_none_or(|&top| x <= top) {
-            self.low.push(x);
-        } else {
-            self.high.push(Reverse(x));
-        }
-        let n = self.low.len() + self.high.len();
-        let target_low = (n * 9 / 10) + 1;
-        while self.low.len() > target_low {
-            let v = self.low.pop().expect("low non-empty");
-            self.high.push(Reverse(v));
-        }
-        while self.low.len() < target_low {
-            let Reverse(v) = self.high.pop().expect("high non-empty");
-            self.low.push(v);
-        }
-    }
-
-    fn loud(&self) -> f32 {
-        self.low.peek().map_or(0.0, |v| v.0)
-    }
-}
-
 /// Incremental 20 ms frame RMS tracker for quiet-tail detection at 16 kHz.
 pub struct QuietTracker {
     frame_samples: usize,
@@ -213,7 +155,7 @@ pub struct QuietTracker {
     tail_rms: VecDeque<f32>,
     tail_len: usize,
     total_frames: usize,
-    p90: TopDecileTracker,
+    p90: P90Tracker,
 }
 
 impl QuietTracker {
@@ -225,7 +167,7 @@ impl QuietTracker {
             tail_rms: VecDeque::with_capacity(tail_len),
             tail_len,
             total_frames: 0,
-            p90: TopDecileTracker::new(),
+            p90: P90Tracker::new(),
         }
     }
 
@@ -835,7 +777,7 @@ mod tests {
 
     #[test]
     fn top_decile_tracker_matches_reference_sort() {
-        let mut tracker = TopDecileTracker::new();
+        let mut tracker = P90Tracker::new();
         let mut vals = Vec::new();
         let mut rng = 0x1234_5678u32;
         for i in 0..300 {
