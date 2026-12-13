@@ -1,6 +1,22 @@
 # Cadence Integrations & Quick-Start Guide
 
-Cadence (`v0.2.0`) exposes local **CLI control flags** and **Unix signals** (`SIGUSR1` / `SIGUSR2`) on `cadence-desktop`, plus an **optional separate MCP add-on binary** (`cadence-mcp`, not bundled in the main desktop installers) so coding agents, editors, launchers, and Linux Wayland compositors can drive offline dictation without sending any audio or text to the cloud.
+Cadence (`v0.2.1`) exposes local **CLI control flags** and **Unix signals** (`SIGUSR1` / `SIGUSR2`) on `cadence-desktop`, plus an **optional separate MCP add-on binary** (`cadence-mcp`, not bundled in the main desktop installers) so coding agents, editors, launchers, and Linux Wayland compositors can drive offline dictation through a local connection. A connected app or agent may forward what it receives to its own provider.
+
+## Choose access in Cadence
+
+External controls are off by default. Bringing an already-running window forward works even when other commands are disabled. These grants cover local clients under the same user account, including CLI scripts and MCP. There is no per-agent isolation. Enable only the operations you intend to use.
+
+| Task | Required in addition to external controls |
+|---|---|
+| Check status | No content permission. Status excludes dictated text. |
+| Return speech as text with `cadence_dictate` or `--dictate --no-paste` | External microphone. Text-only requests never dispatch commands or read clipboard content. |
+| Start or toggle a recording, including via Raycast or a Unix signal | External microphone and external insertion. Automatic insertion also depends on a verifiable target. |
+| Stop or cancel an external recording | External microphone. A local hotkey or wake session cannot be controlled this way. |
+| Retrieve saved text with Last or History | Text history and external history access |
+| Read vocabulary or snippets | External vocabulary read |
+| Change vocabulary, snippets, engine or language | External vocabulary write |
+
+Check these permissions again after upgrading. If a grant is denied, use the desktop settings. A client cannot grant itself access.
 
 ## Prerequisites
 
@@ -13,7 +29,7 @@ Cadence (`v0.2.0`) exposes local **CLI control flags** and **Unix signals** (`SI
    - **Linux:** `/usr/bin/cadence-desktop` (`.deb`) or wherever you unpacked `cadence-desktop`.
    - **Windows:** `%LOCALAPPDATA%\Programs\Cadence\cadence-desktop.exe` (or add its folder to `PATH`).
 3. **For coding-agent MCP integrations (`cadence-mcp`, optional download):**
-   - Download the standalone `cadence-mcp` archive for your OS from the optional `mcp-v0.2.0` GitHub release (separate from the main desktop installers) and place `cadence-mcp` on your `PATH`, **or** build/install it directly from source:
+   - Use a matching published standalone archive if available, or install directly from source.
      ```bash
      cargo install --path crates/cadence-mcp
      ```
@@ -30,7 +46,7 @@ When launched (`cadence-mcp` / `cadence-mcp --stdio`), the optional MCP server s
 |---|---|
 | `cadence_status` | Engine readiness, active language, recording state |
 | `cadence_dictate` | Record and return transcript (`no_paste: true` by default so text goes straight to the agent) |
-| `cadence_get_last` | Fetch the most recent dictated utterance |
+| `cadence_get_last` | Fetch the most recent saved utterance |
 | `cadence_search_history` | Search recent local transcripts (`history.jsonl`) |
 | `cadence_sync_workspace_vocab` | Locally index repo filenames, stems, and crates into Cadence's workspace vocabulary overlay |
 | `cadence_add_dictionary_term` | Add a persistent replacement rule to `dictionary.toml` |

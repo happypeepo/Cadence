@@ -4,7 +4,6 @@
 
 use std::io::{BufRead, Write};
 use std::path::Path;
-use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -125,31 +124,11 @@ fn handle_tool_call(
     let outcome = match name {
         "cadence_status" => call_ipc(client, &IpcMethod::Status),
         "cadence_dictate" => {
-            let no_paste = args
-                .get("no_paste")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            let language = args
-                .get("language")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            let timeout_s = args
-                .get("timeout_s")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(30)
-                .clamp(1, 300);
-            let timed_client = client
-                .clone()
-                .with_timeout(Duration::from_secs(timeout_s.saturating_add(15)));
-            call_ipc(
-                &timed_client,
-                &IpcMethod::Dictate {
-                    no_paste,
-                    language,
-                    timeout_s,
-                    source: "mcp".into(),
-                },
-            )
+            let mut params = args.as_object().cloned()
+                .ok_or_else(|| (-32602, "dictation arguments must be an object".to_string()))?;
+            params.insert("source".into(), "mcp".into());
+            let method = IpcMethod::from_wire("dictate", Value::Object(params))?;
+            call_ipc(client, &method)
         }
         "cadence_get_last" => call_ipc(client, &IpcMethod::Last),
         "cadence_search_history" => {
@@ -254,6 +233,9 @@ fn handle_tool_call(
             }
         }
         "cadence_control" => {
+            if args.as_object().is_none_or(|p| p.keys().any(|k| k != "action" && k != "value")) {
+                return Err((-32602, "invalid control arguments".into()));
+            }
             let action = args
                 .get("action")
                 .and_then(|v| v.as_str())
@@ -371,7 +353,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "cadence_dictate",
-            "description": "Capture a voice dictation utterance via Cadence and return the transcript without pasting into the focused window by default.",
+            "description": "Record with external microphone access and return text only by default. Automatic insertion requires a separate permission.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -384,7 +366,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "cadence_get_last",
-            "description": "Get the most recent dictation result and timing metrics.",
+            "description": "Read the last saved transcript with external history access.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
@@ -452,7 +434,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "cadence_control",
-            "description": "Control Cadence recording or settings.",
+            "description": "Control external sessions or settings with Cadence permissions. Start and toggle require external microphone and insertion access.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -544,7 +526,10 @@ mod tests {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/insert.rs"), "").unwrap();
 
+        #[cfg(unix)]
         let sock = dir.join("ctl.sock");
+        #[cfg(windows)]
+        let sock = PathBuf::from(format!(r"\\.\pipe\cadence-mcp-{}", std::process::id()));
         let recorded: Arc<Mutex<Vec<IpcMethod>>> = Arc::new(Mutex::new(Vec::new()));
         let rec_clone = Arc::clone(&recorded);
 
@@ -628,6 +613,23 @@ mod tests {
 
         drop(server);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_microphone_requests_are_rejected_before_ipc() {
+        for (name, args) in [
+            ("cadence_dictate", json!({"timeout_s":0})),
+            ("cadence_dictate", json!({"no_paste":"true"})),
+            ("cadence_dictate", json!({"language":""})),
+            ("cadence_dictate", json!({"no_past":true})),
+            ("cadence_control", json!({"action":"start", "no_paste":true})),
+        ] {
+            let responses = run_mcp_lines(&[json!({
+                "jsonrpc":"2.0", "id":1, "method":"tools/call",
+                "params":{"name": name, "arguments": args}
+            })], Path::new("not-running"));
+            assert_eq!(responses[0]["error"]["code"], -32602);
+        }
     }
 
     #[test]
