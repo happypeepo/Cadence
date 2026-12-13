@@ -18,8 +18,8 @@
 <text x="20" y="173" font-size="12" fill="#656d76">macOS 26 default (9 langs) · 42% synth dictation</text>
 <rect x="286" y="116" width="268" height="68" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
 <text x="298" y="136" font-size="12" fill="#656d76" font-weight="600">Bundle &amp; Binary Sizes</text>
-<text x="298" y="156" font-size="13.5" fill="#1f2328" font-weight="700">37 MB app · 241 MB .app</text>
-<text x="298" y="173" font-size="12" fill="#656d76">13 MB ONNX pipeline · 174 MB mlx.metallib</text>
+<text x="298" y="156" font-size="13.5" fill="#1f2328" font-weight="700">23 MB app · 51 MB .app</text>
+<text x="298" y="173" font-size="12" fill="#656d76">22 MB .dmg · 10 MB Win · 13 MB ONNX</text>
 <rect x="564" y="116" width="268" height="68" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
 <text x="576" y="136" font-size="12" fill="#656d76" font-weight="600">GGUF CPU Parity (M4)</text>
 <text x="576" y="156" font-size="13.5" fill="#1f2328" font-weight="700">5.34% vs 5.42% MLX</text>

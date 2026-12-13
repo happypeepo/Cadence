@@ -30,8 +30,8 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 </p>
 
 - **macOS 26 (Apple Silicon, default):** Apple SpeechAnalyzer (`apple-speech`) — **0 MB** download, **~100 MB** RAM, 9 languages.
-- **macOS (Apple Silicon, optional / pre-26 default):** Cohere Transcribe Nano 4-bit MLX GPU (`nano-q4`) — **350 MB** once, **~355 MB** RAM, all 14 languages.
-- **Windows & Linux (x64):** Cohere Transcribe Nano `Q4_K_M` GGUF CPU via `transcribe.cpp` (`nano-q4-gguf`) — **335 MB** download (319 MB on disk), **~380 MB** RAM, all 14 languages.
+- **macOS (Apple Silicon, optional / pre-26 default):** Cohere Transcribe Nano 4-bit MLX GPU (`nano-q4`) — **350 MB** once, **~360 MB** RAM (`362 MB` peak), all 14 languages.
+- **Windows & Linux (x64):** Cohere Transcribe Nano `Q4_K_M` GGUF CPU via `transcribe.cpp` (`nano-q4-gguf`) — **335 MB** download (319 MB on disk), **~422 MB** peak RAM, all 14 languages.
 
 **Get started:**
 - **Talk:** Hold **Alt+Space** (or switch to a bare modifier like **Right ⌥**, **Fn**, or **Caps Lock** in Settings), or enable **"hey cadence"** wake word. Press `Esc` anytime to cancel.
@@ -83,7 +83,7 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
   <img alt="Speed, Latency, and Memory Footprint" src="docs/assets/charts/speed-footprint-light.svg" />
 </picture>
 
-*Measured on an M4 MacBook Air (24 GB). Public ESB/FLEURS/Common Voice splits evaluated via [`bench/public_bench.py`](bench/public_bench.py) (`n=100` clips/split, stride=3 on sorted ESB splits, 1.5–25 s, Whisper normalizer; [`results/public_bench.json`](results/public_bench.json)). Wispr Flow & Superwhisper numbers are their published full-split results. Dictation & wake-word runs use synthetic TTS; real speakers and Windows/Linux hardware are not measured yet.*
+*Measured on an M4 MacBook Air (24 GB). Public ESB/FLEURS/Common Voice splits evaluated via [`bench/public_bench.py`](bench/public_bench.py) (`n=100` clips/split, stride=3 on sorted ESB splits, 1.5–25 s, Whisper normalizer; [`results/public_bench.json`](results/public_bench.json)). Host RSS & latency (`99 ms` p50 MLX, `400 ms` p50 GGUF CPU) measured across 10 FLEURS English clips on the current `metal-jit` / `F16` KV release builds (`Cadence.app` `51.1 MiB`, `cadence-desktop` `23.3 MB`). Wispr Flow & Superwhisper numbers are their published full-split results; dictation & wake-word runs use synthetic TTS (real speakers and Windows/Linux hardware not measured yet).*
 
 <details>
 <summary>14-language breakdown, wake word, endpointing & bundle sizes</summary>

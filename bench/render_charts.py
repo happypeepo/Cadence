@@ -376,8 +376,8 @@ def render_speed_footprint(p: dict[str, str], public_data: dict) -> str:
     lat_rows = [
         ("Wait after release", "6 s+ segmented", (25, 50), p["cadence"], "25–50 ms"),
         ("Apple SpeechAnalyzer", "macOS 26 default", 110, p["apple"], "110 ms"),
-        ("Nano MLX GPU", "Apple Silicon", 114, p["cadence"], f"114 ms ({rtfx_lo}–{rtfx_hi}×)"),
-        ("Nano GGUF CPU", "M4 CPU (Win/Linux)", 352, p["whisper"], "352 ms"),
+        ("Nano MLX GPU", "Apple Silicon", 99, p["cadence"], f"99 ms ({rtfx_lo}–{rtfx_hi}×)"),
+        ("Nano GGUF CPU", "M4 CPU (Win/Linux)", 400, p["whisper"], "400 ms"),
     ]
 
     for i, (label, sub, val, col, text_lbl) in enumerate(lat_rows):
@@ -403,8 +403,8 @@ def render_speed_footprint(p: dict[str, str], public_data: dict) -> str:
 
     mem_rows = [
         ("Apple Speech", "Built into macOS 26", 0, 100, p["apple"]),
-        ("Nano MLX GPU", "Apple Silicon", 350, 355, p["cadence"]),
-        ("Nano GGUF CPU", "Windows / Linux", 335, 380, p["whisper"]),
+        ("Nano MLX GPU", "Apple Silicon", 350, 362, p["cadence"]),
+        ("Nano GGUF CPU", "Windows / Linux", 335, 422, p["whisper"]),
         ("SW Cohere / Para", "Superwhisper Pro", 494, None, p["parakeet"]),
     ]
 
@@ -504,7 +504,7 @@ def render_subsystems(p: dict[str, str], _public_data: dict) -> str:
         ("Voice Commands", "95.0% accuracy", "6/10 command recall · 0/70 false positives", 286, 36),
         ("Turn Endpointing", "80/80 ends · 338 ms", "p95 566 ms · 88.6% cutoff on mid-sentence pause", 564, 36),
         ("Apple SpeechAnalyzer", "7.7% En · 110 ms", "macOS 26 default (9 langs) · 42% synth dictation", 8, 116),
-        ("Bundle & Binary Sizes", "37 MB app · 241 MB .app", "13 MB ONNX pipeline · 174 MB mlx.metallib", 286, 116),
+        ("Bundle & Binary Sizes", "23 MB app · 51 MB .app", "22 MB .dmg · 10 MB Win · 13 MB ONNX", 286, 116),
         ("GGUF CPU Parity (M4)", "5.34% vs 5.42% MLX", "40 FLEURS clips · 72.5% exact transcript match", 564, 116),
     ]
 
