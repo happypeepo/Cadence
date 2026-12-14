@@ -247,6 +247,9 @@ impl IpcMethod {
                     },
                     _ => return Err(invalid("expected object, string, or null".into())),
                 };
+                if lang.as_deref().is_some_and(|l| !valid_language(l)) {
+                    return Err(invalid("expected a language code".into()));
+                }
                 Ok(Self::SetLanguage(lang))
             }
             "set_engine" => {
@@ -357,7 +360,7 @@ fn return_only() -> bool {
     true
 }
 
-fn valid_language(lang: &str) -> bool {
+pub fn valid_language(lang: &str) -> bool {
     let mut parts = lang.split('-');
     parts.next().is_some_and(|l| (2..=3).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphabetic()))
         && lang.len() <= 35

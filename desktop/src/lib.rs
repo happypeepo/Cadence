@@ -1659,6 +1659,8 @@ impl Cadence {
                     "engine": self.live_engine.as_deref().unwrap_or(&self.settings.engine),
                     "engine_state": engine_state,
                     "language": self.settings.language,
+                    "language_mode": if self.settings.language.is_some() { "explicit" }
+                        else if self.settings.engine == "apple-speech" { "system" } else { "auto" },
                     "hotkey": self.settings.hotkey,
                     "mode": self.settings.mode,
                     "wake_word": self.settings.wake_word,
@@ -1721,19 +1723,32 @@ impl Cadence {
                 return;
             }
             IpcMethod::SetLanguage(lang) => {
-                let mut next = self.settings.clone();
-                next.language = lang;
-                self.apply(next);
-                Ok(json!({ "language": self.settings.language }))
+                if let Err(reason) = self.speech.check(lang.as_deref()) {
+                    Err((-32602, reason))
+                } else {
+                    let mut next = self.settings.clone();
+                    next.language = lang;
+                    self.apply(next);
+                    if self.save_error.is_some() {
+                        Err((-32000, "Language change rejected. Check Cadence settings.".into()))
+                    } else {
+                        Ok(json!({ "language": self.settings.language }))
+                    }
+                }
             }
             IpcMethod::SetEngine(engine) => {
                 if !self.engines.is_empty() && !self.engines.iter().any(|e| e == &engine) {
                     Err((-32602, format!("unknown engine `{engine}`")))
                 } else {
                     let mut next = self.settings.clone();
+                    if next.engine != engine { next.language = None; }
                     next.engine = engine;
                     self.apply(next);
-                    Ok(json!({ "engine": self.settings.engine }))
+                    if self.save_error.is_some() {
+                        Err((-32000, "Engine change rejected. Check Cadence settings.".into()))
+                    } else {
+                        Ok(json!({ "engine": self.settings.engine, "starting": self.switching }))
+                    }
                 }
             }
             IpcMethod::ReloadDictionary => {
@@ -2644,6 +2659,26 @@ mod tests {
         app.session = Some(s);
         app.complete(3, transcript("late"));
         assert!(app.last.is_none() && app.session.is_none());
+    }
+
+    #[test]
+    fn external_language_selection_reports_missing_assets_and_busy_sessions() {
+        let mut app = Cadence::new();
+        app.settings.engine = "apple-speech".into();
+        app.settings.ipc_enabled = true;
+        app.settings.allow_vocabulary_write = true;
+        app.speech = Speech::from_info(&json!({"id":"apple-speech","capabilities":{
+            "languages":["en","fr"], "system_locale":"en-US","installed":["en","system"]}}));
+        let (tx, rx) = channel();
+        app.handle_ipc(IpcMethod::Status, tx.into());
+        assert_eq!(rx.recv().unwrap().unwrap()["language_mode"], "system");
+        for (lang, code) in [("fr", -32602), ("xx", -32602), ("en", -32000)] {
+            let (tx, rx) = channel();
+            app.session = Some(session(1, Stage::Recording));
+            app.handle_ipc(IpcMethod::SetLanguage(Some(lang.into())), tx.into());
+            assert_eq!(rx.recv().unwrap().unwrap_err().0, code);
+            assert!(app.settings.language.is_none());
+        }
     }
 
     #[test]

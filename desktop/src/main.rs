@@ -127,11 +127,13 @@ fn parse_args(args: &[String]) -> Result<CliCmd, String> {
                 }
                 i += 1;
             }
-            Ok(CliCmd::Dictate {
-                no_paste,
-                language,
-                timeout_s: timeout_s.clamp(1, 300),
-            })
+            if !(1..=300).contains(&timeout_s) {
+                return Err("--timeout must be between 1 and 300 seconds".into());
+            }
+            if language.as_deref().is_some_and(|l| !ipc::valid_language(l)) {
+                return Err("--lang requires a language code".into());
+            }
+            Ok(CliCmd::Dictate { no_paste, language, timeout_s })
         }
         other => Err(format!("unknown option `{other}` (run with --help for usage)")),
     }
@@ -228,7 +230,7 @@ fn run_cli(cmd: CliCmd) -> u8 {
                     let state = val["state"].as_str().unwrap_or("unknown");
                     let engine = val["engine"].as_str().unwrap_or("unknown");
                     let engine_state = val["engine_state"].as_str().unwrap_or("unknown");
-                    let lang = val["language"].as_str().unwrap_or("auto");
+                    let lang = val["language"].as_str().or_else(|| val["language_mode"].as_str()).unwrap_or("auto");
                     let hotkey = val["hotkey"].as_str().unwrap_or("");
                     let mode = val["mode"].as_str().unwrap_or("");
                     println!("state: {state}");
@@ -385,6 +387,16 @@ mod tests {
         assert!(parse_args(&s(&["--install-plugin", "claude", "--dry-run"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert!(parse_args(&s(&["--install-plugin"])).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_recording_parameters_before_connecting() {
+        for flag in ["--timeout=0", "--timeout=301", "--lang=italian", "--lang=en--GB"] {
+            assert!(parse_args(&s(&["--dictate", flag])).is_err());
+        }
+        for flag in ["--timeout=1", "--timeout=300", "--lang=en"] {
+            assert!(parse_args(&s(&["--dictate", flag])).is_ok());
+        }
     }
 
     #[test]

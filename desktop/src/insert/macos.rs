@@ -210,14 +210,20 @@ pub fn capture_target() -> Option<Target> {
 pub(super) fn deliver(target: &Target, text: &str) -> Result<()> {
     let key = Owned::string("AXSelectedText").context("Cannot prepare insertion")?;
     let value = Owned::string(text).context("Cannot prepare text")?;
+    dispatch_once(target, capture_target().as_ref(), |field| unsafe {
+        AXUIElementSetAttributeValue(field.raw(), key.0, value.0)
+    })
+}
+
+fn dispatch_once(target: &Target, current: Option<&Target>, write: impl FnOnce(&Element) -> i32) -> Result<()> {
     ensure!(
-        capture_target().as_ref() == Some(target),
+        current == Some(target),
         "The original field or selection changed. Use Copy instead."
     );
     // Write to the recorded element, never to whichever field happens to be frontmost now.
     // An AX timeout is ambiguous. Sending another edit could duplicate the first write.
     ensure!(
-        unsafe { AXUIElementSetAttributeValue(target.field.raw(), key.0, value.0) } == 0,
+        write(&target.field) == 0,
         "Couldn't verify insertion. Check the original field before copying."
     );
     Ok(())
@@ -314,5 +320,27 @@ mod tests {
         assert!(base != target(10, 11, 22, 7, 0));
         assert!(base != target(10, 11, 12, 8, 0));
         assert!(base != target(10, 11, 12, 7, 2));
+
+        let choices = [
+            None, // revoked trust, unsupported or secure field
+            Some(target(20, 11, 12, 7, 0)),
+            Some(target(10, 21, 12, 7, 0)),
+            Some(target(10, 11, 22, 7, 0)),
+            Some(target(10, 11, 12, 8, 0)),
+            Some(target(10, 11, 12, 7, 2)),
+        ];
+        for i in 0..1000 {
+            let changed = choices[i % choices.len()].as_ref();
+            assert!(dispatch_once(&base, changed, |_| panic!("wrong destination")).is_err());
+            let mut calls = 0;
+            let status = if i % 2 == 0 { 0 } else { -25204 }; // ambiguous AX failure
+            let result = dispatch_once(&base, Some(&base), |field| {
+                assert!(std::ptr::eq(field, &base.field));
+                calls += 1;
+                status
+            });
+            assert_eq!(calls, 1);
+            assert_eq!(result.is_ok(), status == 0);
+        }
     }
 }

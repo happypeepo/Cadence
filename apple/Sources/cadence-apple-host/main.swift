@@ -162,13 +162,14 @@ struct HostConfig: Sendable {
         ["text": text, "language": language ?? NSNull(), "engine_id": cfg.engineID, "latency_s": latency,
          "words": NSNull(), "hints_used": [String]()]
     }
-    if samples.allSatisfy({ $0 == 0 }) { return transcript("", 0) }
     let start = Date()
     let engineID = cfg.engineID
     let text = try blocking { () async throws -> String in
         guard let loc = await resolveLocale(for: language) else {
             throw EngineError(type: "UnsupportedLanguage", message: "\(engineID) does not support \(language ?? Locale.current.identifier)")
         }
+        // Match the Nano protocol: unsupported explicit languages fail even on silence.
+        if samples.allSatisfy({ $0 == 0 }) { return "" }
         let id = loc.identifier(.bcp47)
         if await AppleSpeech.status(loc) != .installed {
             await AppleSpeech.invalidateCache(for: loc)
