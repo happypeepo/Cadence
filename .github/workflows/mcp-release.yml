@@ -8,10 +8,14 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+
   build:
+    needs: verify
     strategy:
       fail-fast: false
       matrix:
@@ -27,12 +31,19 @@ jobs:
             ext: ""
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: "1.95.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build cadence-mcp
-        run: cargo build --release -p cadence-mcp
+        run: cargo build --release --locked -p cadence-mcp
 
       - name: Package optional archive
         shell: bash
@@ -43,33 +54,47 @@ jobs:
           mkdir -p "dist/$name"
           cp "target/release/cadence-mcp${{ matrix.ext }}" "dist/$name/"
           cp -R integrations "dist/$name/integrations"
+          cp LICENSE "dist/$name/"
           if [[ "${{ runner.os }}" == "macOS" ]]; then
             codesign --force --sign - --timestamp=none "dist/$name/cadence-mcp"
           fi
           if [[ "${{ runner.os }}" == "Windows" ]]; then
             (cd dist && 7z a -tzip "$name.zip" "$name")
+            python desktop/scripts/artifact_info.py mcp dist "$name.zip"
           else
             tar -czf "dist/$name.tar.gz" -C dist "$name"
+            python3 desktop/scripts/artifact_info.py mcp dist "$name.tar.gz"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cadence-mcp-${{ matrix.arch }}
           path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.sha256
+            dist/*.build.json
           if-no-files-found: error
 
   release:
     needs: build
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          draft: true
-          files: dist/*
+      - name: Verify final assets and create a new draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist
+          checksums=(*.sha256)
+          [[ ${#checksums[@]} == 3 ]]
+          sha256sum -c "${checksums[@]}"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "$GITHUB_REF_NAME" --notes "Preview candidate. Review packaging and signing evidence before publication." ./*

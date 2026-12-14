@@ -3,14 +3,14 @@
 name = "cadence-desktop" # set, or cargo-packager 0.11.8 fails on a --config file path
 product-name = "Cadence"
 identifier = "dev.cadence.desktop"
-description = "Local dictation: hold a hotkey, talk, and the text is typed into the app you're in."
+description = "Local dictation: hold a hotkey, speak, then copy your text or insert into a verified field."
 authors = ["Cadence"]
 category = "Utility"
 icons = ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"]
 binaries = [{ path = "cadence-desktop", main = true }]
 # Beside the executable on Windows, Contents/Resources on macOS, usr/lib/cadence-desktop on Linux; lib.rs
-# looks in all three. Models download on first start into the config dir.
-resources = ["../models.toml"]
+# looks in all three. Download models on request.
+resources = ["../models.toml", "../LICENSE"]
 
 [macos]
 minimum-system-version = "13.0"
