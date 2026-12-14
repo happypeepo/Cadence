@@ -204,15 +204,13 @@ def e2e_rows():
     apps = {}
     for m in sorted(E2E.glob("*.meta.json")):
         meta = json.loads(m.read_text())
+        if meta.get("scope") != "installed" or meta["app"] == "fake" or meta.get("decoy"):
+            continue
+        if not meta.get("identity", {}).get("bundle_sha256_executable"):
+            raise ValueError("Installed benchmark is missing the executable digest")
         apps[meta["app"]] = (meta, scored(read_jsonl(E2E / f"{meta['app']}.jsonl")))
     out, notes = [], []
     names = ["cadence", *APPS]
-    # Until the desktop app exists, the Python stand-in (Rust host, AX insert) fills Cadence's cells;
-    # its verdicts are tagged so they don't count as product results.
-    stand_in = "cadence" not in apps and "fake" in apps
-    if stand_in:
-        apps["cadence"] = apps["fake"]
-
     def cell(app, f):
         return f(*apps[app]) if app in apps else "n/a (no app)" if app == "reference" else "not measured"
 
@@ -234,21 +232,17 @@ def e2e_rows():
 
     for label, f in [("End of speech to inserted text, ms p50 / p95", lat), ("Inserted-text WER %", wer),
                      ("RAM MB, phys_footprint app + helpers, median / peak", ram), ("Disk MB, bundle + models", disk)]:
-        if stand_in and label.startswith("Disk"):
-            cells = ["n/a (stand-in)", *(cell(a, f) for a in APPS)]
-            v = ["not measured"] * len(APPS)
-        else:
-            cells = [cell(a, f) + (" (stand-in)" if a == "cadence" and stand_in else "") for a in names]
-            v = ["n/a" if b == "reference" else "not measured" if "cadence" not in apps or b not in apps else
-                 e2e_verdict(label, apps["cadence"], apps[b]) + (" (stand-in)" if stand_in else "") for b in APPS]
+        cells = [cell(a, f) for a in names]
+        v = ["n/a" if b == "reference" else "not measured" if "cadence" not in apps or b not in apps else
+             e2e_verdict(label, apps["cadence"], apps[b]) for b in APPS]
         n = {a: len(apps[a][1]) for a in names if a in apps}
         out.append((label, *cells, *v, ", ".join(f"{TITLES.get(a, 'Cadence')} n={k}" for a, k in n.items())))
     for app, (meta, rows) in apps.items():
-        if app == "fake" and stand_in:
-            continue
         x = [r["eos_to_final_ms"] for r in rows if r["eos_to_final_ms"] is not None]
-        who = ("Cadence stand-in (`fake`: Python, Rust host, AX insert; not the desktop app)"
-               if app == "cadence" and stand_in else TITLES.get(app, app))
+        who = TITLES.get(app, app)
+        if not x:
+            notes.append(f"- {who} had no observed final writes in {len(rows)} trials.")
+            continue
         notes.append(f"- {who}: {len(rows)} clips ({meta['sets']}), "
                      f"end of speech to text p50 {np.median(x):.0f} ms, p95 {np.percentile(x, 95):.0f} ms; "
                      f"release to text p50 {np.median([r['release_to_final_ms'] for r in rows if r['release_to_final_ms'] is not None]):.0f} ms; "

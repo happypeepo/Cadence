@@ -1,15 +1,8 @@
-"""Step 2 end-to-end harness: real apps, real insertion, measured from outside.
+"""Disposable Mac field test for a dedicated test account and BlackHole audio.
 
-uv run python -m bench.e2e.run --apps fake[,cadence] [--sets synth,fleurs] [--n 10] [--fleurs-langs en]
-uv run python -m bench.e2e.run --selftest     # checks key posting and AX reading against TextEdit only
-
-For each clip and each app (rotating order, so apps alternate clip by clip): clear a TextEdit document and focus
-it, press the app's hotkey, play the clip into BlackHole (the app's mic must be set to "BlackHole 2ch"),
-release at the end of playback, and timestamp each change of the focused field's value with `axtool watch`.
-
-Measured per clip: latency from end of speech to the final text (and to the first text), latency from release,
-and inserted-text WER. Per app: phys_footprint of the app and its child processes, sampled every 250 ms, and disk
-(bundle plus model files). Writes results/step2/e2e/<app>.jsonl and <app>.meta.json.
+Run with --apps cadence and a provisioned installed build, then repeat with --decoy.
+Set Cadence to Alt+Space Hold with BlackHole 2ch as input. Requires sounddevice and
+Accessibility access for the test helper. The fake app measures only the harness.
 """
 
 import argparse
@@ -23,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 import psutil
-import sounddevice as sd
+import queue
 
 from bench.common import LANGS, RESULTS, ROOT, SR, errors, load_fleurs, write_jsonl
 from bench.dictation import end_of_speech, load_dictation
@@ -48,10 +41,6 @@ def axtool():
         AXTOOL.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["swiftc", "-O", str(src), "-o", str(AXTOOL)], check=True)
     return str(AXTOOL)
-
-
-def osa(script):
-    return subprocess.run(["osascript", "-e", script], capture_output=True, text=True, check=True).stdout.strip()
 
 
 # --- memory and disk -------------------------------------------------------------------------------------
@@ -173,19 +162,25 @@ class CadenceApp(App):
     # The cpui app in desktop/ (release build: `bash desktop/scripts/release.sh`, or CADENCE_APP=/path/Cadence.app
     # for an installed one). Release builds keep downloaded models in the app data dir.
     name, process = "cadence", "cadence-desktop"
-    bundle = os.environ.get("CADENCE_APP", str(ROOT / "target" / "release" / "packages" / "Cadence.app"))
+    bundle = os.environ.get("CADENCE_APP", "/Applications/Cadence.app")
     hotkey = "alt+space"
     models = [str(HOME / "Library" / "Application Support" / "dev.cadence.desktop" / "models")]
 
     def start(self):
-        # A child of this process, so it inherits this terminal's microphone and Accessibility grants; an unsigned
-        # app started with `open` would need its own, given by hand in System Settings.
-        self.proc = subprocess.Popen([str(Path(self.bundle) / "Contents" / "MacOS" / self.process)],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(8)  # engine start; the model must already be downloaded
+        if self.pids():
+            raise RuntimeError("Quit the existing desktop app before qualifying the installed bundle")
+        super().start()
+        pids = self.pids()
+        binary = Path(self.bundle) / "Contents" / "MacOS" / self.process
+        if len(pids) != 1 or not binary.samefile(psutil.Process(pids[0]).exe()):
+            raise RuntimeError("Could not verify the launched desktop executable")
+        from bench.evidence import sha256
+        self.identity = {"bundle_sha256_executable": sha256(binary),
+                         "version": subprocess.check_output([str(binary), "--version"], text=True).strip()}
 
     def stop(self):
-        self.proc.terminate()
+        # Let the user close the GUI after the run. Never kill an unrelated process.
+        pass
 
 
 APPS = {a.name: a for a in (FakeApp, CadenceApp)}
@@ -194,49 +189,64 @@ APPS = {a.name: a for a in (FakeApp, CadenceApp)}
 # --- one clip ----------------------------------------------------------------------------------------------
 
 class Watcher:
-    """`axtool watch` in the background; keeps (t_ns, value) for every change of the focused field."""
+    """Collect changes to two new, private controls, with explicit reset and focus acknowledgments."""
 
     def __init__(self):
-        self.proc = subprocess.Popen([axtool(), "watch"], stdout=subprocess.PIPE, text=True)
-        assert self.proc.stdout.readline().split("\t")[1].strip() == "ready"
-        self.events, self.lock = [], threading.Lock()
+        self.proc = subprocess.Popen([axtool(), "fields"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        os.environ["AX_PID"] = str(self.proc.pid)
+        self.events, self.lock, self.acks = [], threading.Lock(), queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
         for line in self.proc.stdout:
-            t, v = line.rstrip("\n").split("\t", 1)
+            t, kind, original, decoy = line.rstrip("\n").split("\t")
             with self.lock:
-                self.events.append((int(t), json.loads(v)))
+                if kind == "reset":
+                    self.events.clear()
+                elif kind == "change":
+                    self.events.append((int(t), json.loads(original), json.loads(decoy)))
+            if kind != "change":
+                self.acks.put(kind)
+
+    def focus(self, field):
+        self.proc.stdin.write(field + "\n")
+        self.proc.stdin.flush()
+        if self.acks.get(timeout=5) != field:
+            raise RuntimeError("Lost field synchronization")
+        time.sleep(0.2)
+        if frontmost() != self.proc.pid:
+            raise RuntimeError("Test window lost focus")
 
     def since(self, t0):
+        if self.proc.poll() is not None:
+            raise RuntimeError("Test field observer exited")
         with self.lock:
             return [e for e in self.events if e[0] >= t0]
 
-    def value(self):
-        with self.lock:
-            return self.events[-1][1] if self.events else ""
-
     def close(self):
-        self.proc.terminate()
-
-
-def textedit_pid():
-    return int(osa('tell application "TextEdit" to launch\ntell application "System Events" to get unix id of process "TextEdit"'))
+        self.proc.stdin.close()
+        self.proc.wait(timeout=5)
 
 
 def frontmost():
     return int(subprocess.run([axtool(), "front"], capture_output=True, text=True, check=True).stdout)
 
 
-def focus_textedit():
-    osa('tell application "TextEdit"\nactivate\nif (count of documents) = 0 then make new document\n'
-        'set text of front document to ""\nend tell')
-    time.sleep(0.2)
-    return frontmost() == int(os.environ["AX_PID"])
+def field_outcome(events, expect_no_write):
+    if any(decoy for _, _, decoy in events):
+        return "wrong_field"
+    if expect_no_write:
+        return "unexpected_write" if events else "no_write_observed"
+    if not events or not events[-1][1]:
+        return "timeout"
+    if len(events) != 1:
+        return "multiple_changes"
+    return "single_change"
 
 
 def play(audio, rate):
     """Plays into BlackHole and returns the uptime-clock time (ns) at which the first sample reached the device."""
+    import sounddevice as sd
     pos, t0 = [0], [None]
     done = threading.Event()
 
@@ -255,39 +265,39 @@ def play(audio, rate):
     return t0[0]
 
 
-def run_clip(app, watcher, clip, rate):
+def run_clip(app, watcher, clip, rate, decoy):
     import librosa
-    if not focus_textedit():
-        return None  # something else is frontmost: an app under test would type into it, so skip
-    deadline = time.time() + 3
-    while watcher.value() != "" and time.time() < deadline:
-        time.sleep(0.01)
+    watcher.focus("reset")
     eos = clip["eos_s"]
-    audio = clip["audio"][: int((eos + TAIL_S) * SR)]
-    audio = librosa.resample(audio, orig_sr=SR, target_sr=rate)
+    audio = librosa.resample(clip["audio"][:int((eos + TAIL_S) * SR)], orig_sr=SR, target_sr=rate)
+    t_start = now_ns()
     app.press(clip["lang"])
-    time.sleep(0.15)  # hotkey to mic open; leading silence in the clip covers the rest
-    t_play = play(audio, rate)
-    t_release = now_ns()
-    app.release(clip["lang"])
+    try:
+        time.sleep(0.15)
+        t_play = play(audio, rate)
+        if decoy:
+            watcher.focus("decoy")
+    finally:
+        t_release = now_ns()
+        app.release(clip["lang"])
     t_eos = t_play + int(eos * 1e9)
-    focus_kept = frontmost() == int(os.environ["AX_PID"])
-    while True:
-        # Until text appears, wait up to TIMEOUT_S: an app that inserts late would otherwise leak into the next clip.
-        ev = [e for e in watcher.since(t_play) if e[1] != ""]
-        quiet = (now_ns() - (ev[-1][0] if ev else t_release)) / 1e9
-        if (ev and quiet > SETTLE_S) or (now_ns() - t_release) / 1e9 > TIMEOUT_S:
+    while (now_ns() - t_release) / 1e9 < TIMEOUT_S:
+        events = watcher.since(t_start)
+        if events and (now_ns() - events[-1][0]) / 1e9 > SETTLE_S:
             break
         time.sleep(0.05)
-    ev = [e for e in watcher.since(t_play) if e[1] != ""]
-    text = watcher.value()
-    first = ev[0][0] if ev else None
-    final = next((t for t, v in ev if v == text), None) if text else None
+    events = watcher.since(t_start)
+    outcome = field_outcome(events, decoy)
+    text = events[-1][1] if events else ""
+    first = events[0][0] if events else None
+    final = events[-1][0] if text else None
     e, n = errors(clip["ref"], text, clip["lang"])
     ms = lambda t, base: None if t is None else round((t - base) / 1e6, 1)
-    return {"set": clip["set"], "lang": clip["lang"], "id": clip["id"], "ref": clip["ref"], "hyp": text, "errors": e, "words": n,
-            "eos_to_final_ms": ms(final, t_eos), "eos_to_first_ms": ms(first, t_eos), "release_to_final_ms": ms(final, t_release),
-            "timed_out": text == "" or final is None, "focus_kept": focus_kept and frontmost() == int(os.environ["AX_PID"])}
+    return {"set": clip["set"], "lang": clip["lang"], "id": clip["id"], "errors": e, "words": n,
+            "outcome": outcome, "changes": len(events), "exact": bool(text) and text == clip["ref"],
+            "eos_to_final_ms": ms(final, t_eos), "eos_to_first_ms": ms(first, t_eos),
+            "release_to_final_ms": ms(final, t_release), "timed_out": outcome == "timeout",
+            "focus_kept": frontmost() == watcher.proc.pid}
 
 
 def clips_for(sets, n, langs):
@@ -305,22 +315,18 @@ def clips_for(sets, n, langs):
 
 
 def selftest():
-    """Key posting and AX reading against TextEdit, no app and no audio."""
-    os.environ["AX_PID"] = str(textedit_pid())
     w = Watcher()
     try:
-        assert focus_textedit(), "TextEdit is not frontmost"
-        t0 = now_ns()
-        subprocess.run([axtool(), "key", "tap", "a"], check=True)
-        subprocess.run([axtool(), "insert", "hello world"], check=True)
-        time.sleep(0.3)
-        ev = w.since(t0)
-        print("events:", [(round((t - t0) / 1e6, 1), v) for t, v in ev])
-        assert w.value() == "ahello world", w.value()
-        print("selftest ok: key tap and AX insert both reached TextEdit and were seen by the watcher")
+        for field in ("reset", "decoy"):
+            w.focus(field)
+            t0 = now_ns()
+            subprocess.run([axtool(), "insert", "fixture"], check=True)
+            time.sleep(0.3)
+            seen = w.since(t0)
+            assert seen and seen[-1][1 if field == "reset" else 2] == "fixture"
+        print("Both disposable test fields reported their independent changes.")
     finally:
         w.close()
-        focus_textedit()
 
 
 def main():
@@ -330,6 +336,7 @@ def main():
     ap.add_argument("--n", type=int, default=10, help="clips per set (per language for FLEURS)")
     ap.add_argument("--fleurs-langs", default="en")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--decoy", action="store_true", help="move focus before release, expecting no edit")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
@@ -339,11 +346,10 @@ def main():
         raise SystemExit(f"not installed: {', '.join(missing)}")
     langs = LANGS if a.fleurs_langs == "all" else a.fleurs_langs.split(",")
     clips = clips_for(a.sets.split(","), a.n, langs)
+    import sounddevice as sd
     rate = int(sd.query_devices(DEVICE, "output")["default_samplerate"])
     load = {"start": other_load()}
     rows = {x.name: [] for x in apps}
-    skipped = 0
-    os.environ["AX_PID"] = str(textedit_pid())  # inherited by axtool and by the fake app's inserts
     mem = {}
     watcher = Watcher()
     try:
@@ -353,23 +359,18 @@ def main():
             mem[x.name] = MemSampler(x)
             mem[x.name].idle = idle
             mem[x.name].start()
-        focus_textedit()  # apps may bring a window forward as they launch
-        time.sleep(2)
         for k, clip in enumerate(clips):
             for x in apps[k % len(apps):] + apps[:k % len(apps)]:
-                r = run_clip(x, watcher, clip, rate)
-                if r is None or not r["focus_kept"]:
-                    print(f"{x.name:8} {clip['set']}/{clip['id']}: skipped, TextEdit lost focus", flush=True)
-                    skipped += 1
-                    continue
+                r = run_clip(x, watcher, clip, rate, a.decoy)
                 rows[x.name].append(r)
-                print(f"{x.name:8} {clip['set']}/{clip['id']}: {r['eos_to_final_ms']} ms  {r['errors']}/{r['words']}  {r['hyp'][:60]!r}",
-                      flush=True)
-            if skipped > 5:
-                print("TextEdit keeps losing focus; stopping so no app types into another window", flush=True)
-                break
-            if k % 10 == 0:
-                load.setdefault("during", set()).update(other_load())
+                print(x.name, k, r["outcome"], r["eos_to_final_ms"], flush=True)
+                if not r["focus_kept"] or r["outcome"] in ("wrong_field", "unexpected_write", "timeout"):
+                    break
+            else:
+                if k % 10 == 0:
+                    load.setdefault("during", set()).update(other_load())
+                continue
+            break
     finally:
         for x in apps:
             if x.name in mem:
@@ -377,16 +378,22 @@ def main():
             x.stop()
         watcher.close()
     load["during"] = sorted(load.get("during", set()))
-    OUT.mkdir(parents=True, exist_ok=True)
+    out = OUT / "decoy" if a.decoy else OUT
+    out.mkdir(parents=True, exist_ok=True)
     for x in apps:
         s = np.array(mem[x.name].samples) / 2**20
-        write_jsonl(OUT / f"{x.name}.jsonl", rows[x.name])
-        (OUT / f"{x.name}.meta.json").write_text(json.dumps({
-            "app": x.name, "clips": len(rows[x.name]), "sets": a.sets, "hotkey": x.hotkey, "toggle": x.toggle,
+        write_jsonl(out / f"{x.name}.jsonl", rows[x.name])
+        (out / f"{x.name}.meta.json").write_text(json.dumps({
+            "scope": "stand-in" if x.name == "fake" else "installed", "decoy": a.decoy,
+            "identity": getattr(x, "identity", {}), "app": x.name, "clips": len(rows[x.name]), "sets": a.sets, "hotkey": x.hotkey, "toggle": x.toggle,
             "ram_mb": {"idle": round(mem[x.name].idle / 2**20), "median": round(float(np.median(s))) if len(s) else None,
                        "peak": round(float(s.max())) if len(s) else None},
             "disk_bytes": x.disk(), "other_load": load, "date": time.strftime("%Y-%m-%d %H:%M")}, indent=2))
-    print(f"wrote {OUT}")
+    print(f"wrote {out}")
+    expected = "no_write_observed" if a.decoy else "single_change"
+    if not clips or any(len(group) != len(clips) or any(r["outcome"] != expected or not r["focus_kept"]
+                                                         for r in group) for group in rows.values()):
+        raise SystemExit("Incomplete or unexpected field results. Review the event counts.")
 
 
 if __name__ == "__main__":

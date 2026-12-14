@@ -81,6 +81,54 @@ func postKey(_ spec: String, down: Bool) {
     }
 }
 
+// Dedicated, disposable controls. The parent scores transient values in memory.
+// Never clear, activate or sample an existing document owned by another application.
+func runFields() -> Never {
+    setvbuf(stdout, nil, _IOLBF, 0)
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 260),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.title = "Cadence test · original above, decoy below"
+    let fields = [140, 10].map { y -> NSTextView in
+        let field = NSTextView(frame: NSRect(x: 10, y: y, width: 480, height: 110))
+        field.isRichText = false
+        field.isAutomaticSpellingCorrectionEnabled = false
+        field.isAutomaticTextReplacementEnabled = false
+        window.contentView!.addSubview(field)
+        return field
+    }
+    window.center()
+    window.makeKeyAndOrderFront(nil)
+    var last = ["", ""]
+    func report(_ kind: String) {
+        last = fields.map { $0.string }
+        print("\(now())\t\(kind)\t\(json(last[0]))\t\(json(last[1]))")
+    }
+    Timer.scheduledTimer(withTimeInterval: 0.003, repeats: true) { _ in
+        if fields.map({ $0.string }) != last { report("change") }
+    }
+    DispatchQueue.global().async {
+        while let cmd = readLine() {
+            DispatchQueue.main.async {
+                if cmd == "reset" {
+                    for field in fields { field.string = "" }
+                    app.activate(ignoringOtherApps: true)
+                    window.makeKeyAndOrderFront(nil)
+                } else if cmd != "decoy" { exit(2) }
+                let field = fields[cmd == "reset" ? 0 : 1]
+                if !window.makeFirstResponder(field) { exit(3) }
+                report(cmd)
+            }
+        }
+        exit(0)
+    }
+    app.run()
+    exit(0)
+}
+
+if CommandLine.arguments.dropFirst().first == "fields" { runFields() }
+
 let args = CommandLine.arguments
 guard AXIsProcessTrusted() else {
     FileHandle.standardError.write("axtool: no Accessibility permission for this process\n".data(using: .utf8)!)
