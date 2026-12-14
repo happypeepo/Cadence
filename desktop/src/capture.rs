@@ -601,10 +601,11 @@ pub struct AudioBus {
 impl AudioBus {
     pub fn start(
         device: Option<&str>,
+        stop: Arc<AtomicBool>,
         mut on_chunk: impl FnMut(&[f32]) + Send + 'static,
         on_devices_changed: impl Fn() + Send + 'static,
     ) -> Result<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
+        ensure!(!stop.load(Ordering::Acquire), "wake listening cancelled");
         let paused = Arc::new(AtomicBool::new(false));
         let latest_rms = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let want_device = Arc::new(Mutex::new(device.map(String::from)));
@@ -625,6 +626,10 @@ impl AudioBus {
             wake.clone(),
         );
         let handle = std::thread::spawn(move || {
+            if stop_c.load(Ordering::Acquire) {
+                let _ = init_tx.send(Err(anyhow::anyhow!("wake listening cancelled")));
+                return;
+            }
             let initial_want = want_c.lock().unwrap().clone();
             let first = match open_input(initial_want.as_deref()) {
                 Ok(x) => x,

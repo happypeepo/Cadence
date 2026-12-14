@@ -8,11 +8,10 @@ use std::time::Duration;
 use cadence_notch::{bar_heights, level_from_rms, Phase};
 use cpui::{BaseColor, Color, FontSpec, Options, Theme, Ui};
 
-use crate::commands::language_name;
 use crate::history::{AudioRetention, HistoryEntry};
 use crate::hotkey::{self, Mode, ModifierKey};
 use crate::media::MediaAction;
-use crate::{Cadence, CalibrationState, EngineState, Tab, ENROLL_TAKES, LANGUAGES};
+use crate::{Cadence, CalibrationState, EngineState, Tab, ENROLL_TAKES, Output, Stage};
 
 const KEY_WIDTH: f32 = 112.0;
 const VALUE_WIDTH: f32 = 230.0;
@@ -38,24 +37,10 @@ fn engine_name(id: &str) -> &str {
     match id {
         "apple-speech" => "apple speech",
         "nano-q3" => "nano",
-        "nano-q4-gguf" => "nano (cpu)",
+        "nano-q4-gguf" => "nano (GGUF)",
         "nano-q4-python" => "nano (python, for testing)",
         other => other,
     }
-}
-
-/// What an engine costs, for the picker. Measured: README "Measured", results/apple_host_report.md, docs/quant_report.md.
-fn engine_cost(id: &str) -> Option<(&'static str, &'static str)> {
-    // (on the row, under the row)
-    Some(match id {
-        "apple-speech" => ("no download · ~100 MB memory",
-            "built into macOS 26 · ~100 MB memory while dictating · 7.7% word errors (FLEURS en)"),
-        "nano-q3" => ("219 MB download · ~280 MB memory",
-            "downloads 219 MB once · ~280 MB memory while running · 5.5% word errors (FLEURS en)"),
-        "nano-q4-gguf" => ("335 MB download · ~380 MB memory",
-            "downloads 335 MB once · ~380 MB memory while running · 5.9% word errors (FLEURS en)"),
-        _ => return None,
-    })
 }
 
 pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
@@ -113,53 +98,65 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
 
 fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok: Color, bad: Color) {
     ui.scroll().w_fill().h_fill().gap(14).scrollbar_gutter().children(|ui| {
-        // welcome box, like a terminal app's banner
         ui.column().w_fill().px(16).py(12).gap(6).border(1, ok).rounded(8).children(|ui| {
-            ui.row().gap(8).children(|ui| {
-                ui.text("✦").text_color(ok);
-                ui.text("Welcome to Cadence").font_semibold();
-            });
-            ui.text(format_args!("  hold {keys_text} in any app to dictate")).muted();
-            let engine = match &app.engine {
-                EngineState::Ready(id) => engine_name(id),
-                EngineState::Starting => "starting…",
-                EngineState::Failed(_) => "stopped",
-            };
-            ui.text(format_args!("  engine: {engine}")).muted();
+            let gesture = if app.settings.mode == Mode::Hold { "Hold to talk" } else { "Press to start and stop" };
+            ui.text(format_args!("{gesture} · {keys_text}")).font_semibold();
+            if let Some(device) = &app.actual_mic {
+                ui.text(format_args!("Last input · {device}")).muted().truncate();
+            }
+            if let Some(notice) = app.settings.privacy_notice() {
+                ui.text(notice).text_color(bad);
+                if app.settings.is_damaged() && ui.button("Back up and reset settings").clicked() {
+                    let mut next = app.settings.clone();
+                    match next.repair(&app.settings_path) {
+                        Ok(()) => app.apply(next),
+                        Err(e) => app.save_error = Some(e.to_string()),
+                    }
+                }
+            }
+            if !app.settings.setup_complete {
+                ui.text("Try a short sentence here. Practice is never saved or sent to another app.");
+                ui.text("Then try a blank note. If the destination changes, use Copy.").muted();
+            }
+            #[cfg(target_os = "macos")]
+            if !crate::insert::accessibility_trusted() {
+                ui.text("Copy only. Accessibility allows typing into verified fields.").muted();
+                if ui.button("Request Accessibility access").small().clicked() { crate::insert::request_accessibility(); }
+            }
+            #[cfg(not(target_os = "macos"))]
+            ui.text("Use Copy for manual insertion on this platform.").muted();
+            if app.modkey.is_none() {
+                ui.text("Global Escape and modifier keys unavailable. Use Stop or Cancel here.").muted();
+            }
+            if app.session.is_none() {
+                ui.row().gap(8).children(|ui| {
+                    if ui.button("Try dictation").disabled(app.can_start(app.settings.language.as_deref()).is_err()).clicked() {
+                        app.begin(crate::UtteranceSource::Hotkey, app.settings.language.clone(), Output::Practice);
+                    }
+                    if !app.settings.setup_complete && !app.settings.is_damaged() && ui.button("Finish setup").outline().clicked() {
+                        let mut next = app.settings.clone();
+                        next.setup_complete = true;
+                        next.acknowledge_privacy();
+                        app.apply(next);
+                    }
+                });
+            }
         });
-
-        // the last dictation, shown like a tool call and its result
-        match &app.last {
-            Some(last) => {
-                ui.column().w_fill().gap(4).children(|ui| {
-                    ui.row().gap(8).children(|ui| {
-                        ui.text("●").text_color(ok);
-                        let text = if last.text.is_empty() { "(no speech heard)" } else { last.text.as_str() };
-                        ui.text(text).selectable();
-                    });
-                    let copied = app.copied_at.is_some_and(|at| at.elapsed() < Duration::from_millis(1500));
-                    ui.row().gap(8).items_center().children(|ui| {
-                        ui.text("  ⎿").muted();
-                        ui.text(format_args!("{:.1} s of speech · pasted in {:.0} ms", last.audio_s, last.stop_to_text_ms))
-                            .muted();
-                        let label = if copied { "copied" } else { "copy" };
-                        if ui.button(label).ghost().small().aria_label("Copy the last dictation").clicked() {
-                            ui.copy_text(&last.text);
-                            app.copied_at = Some(std::time::Instant::now());
-                            ui.request_repaint_after(Duration::from_millis(1600));
-                        }
-                    });
-                });
-            }
-            None => {
-                ui.column().gap(4).children(|ui| {
-                    ui.text("Tips for getting started:").muted();
-                    ui.text(" 1. Click into any app where you type").muted();
-                    ui.text(format_args!(" 2. Hold {keys_text} and talk, then let go")).muted();
-                    ui.text(" 3. Your words are typed in for you").muted();
-                });
-            }
+        let mut dismiss = false;
+        if let Some(last) = &app.last {
+            ui.text(&last.text).selectable();
+            ui.row().gap(8).items_center().children(|ui| {
+                ui.text(format_args!("{} · {:.1}s · text ready in {:.0} ms", app.outcome, last.audio_s, last.stop_to_text_ms)).muted();
+                let copied = app.copied_at.is_some_and(|at| at.elapsed() < Duration::from_millis(1500));
+                if ui.button(if copied { "copied" } else { "copy" }).disabled(last.text.is_empty()).small().aria_label("Copy last dictation").clicked() {
+                    ui.copy_text(&last.text);
+                    app.copied_at = Some(std::time::Instant::now());
+                    ui.request_repaint_after(Duration::from_millis(1600));
+                }
+                dismiss = ui.button("dismiss").ghost().small().clicked();
+            });
         }
+        if dismiss { app.last = None; }
 
         // settings, like a /config list: click a value to change it
         ui.column().w_fill().gap(2).children(|ui| {
@@ -175,7 +172,7 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
                     }
                 } else {
                     ui.text(keys_text).w(VALUE_WIDTH);
-                    if ui.button("change").ghost().small().aria_label("Change the dictation shortcut").clicked() {
+                    if ui.button("change").disabled(app.session.is_some()).ghost().small().aria_label("Change the dictation shortcut").clicked() {
                         app.save_error = None;
                         app.capturing_hotkey = true;
                     }
@@ -190,6 +187,7 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
                         (ModifierKey::Fn, "Fn"),
                         (ModifierKey::CapsLock, "Caps Lock"),
                     ] {
+                        if app.modkey.is_none() || (cfg!(windows) && mk == ModifierKey::Fn) { continue; }
                         if ui.button(label).outline().small().clicked() {
                             app.capturing_hotkey = false;
                             next.hotkey = mk.canonical().to_string();
@@ -209,25 +207,39 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
                 .collect();
             cycle_row(ui, "microphone", &mut next.microphone, &mics);
 
-            static LANGS: OnceLock<Vec<(Option<String>, &'static str)>> = OnceLock::new();
-            let langs = LANGS.get_or_init(|| {
-                std::iter::once((None, "detect automatically"))
-                    .chain(LANGUAGES.iter().map(|&c| (Some(c.to_string()), language_name(c))))
-                    .collect()
-            });
-            cycle_row(ui, "language", &mut next.language, langs);
-
-            if app.engines.len() > 1 {
-                let engines: Vec<(String, String)> = app.engines.iter().map(|e| match engine_cost(e) {
-                    Some((cost, _)) => (e.clone(), format!("{} · {cost}", engine_name(e))),
-                    None => (e.clone(), engine_name(e).to_string()),
-                }).collect();
-                cycle_row(ui, "engine", &mut next.engine, &engines);
-                if let Some((_, detail)) = engine_cost(&next.engine) {
-                    ui.text(format_args!("  {detail}")).muted();
+            if matches!(app.engine, EngineState::Ready(_)) {
+                let langs = app.speech.options();
+                cycle_row(ui, "language", &mut next.language, &langs);
+                if let Err(reason) = app.speech.check(next.language.as_deref()) {
+                    ui.text(reason).text_color(bad);
+                    if app.speech.install_locale(next.language.as_deref()).is_some() &&
+                        ui.button("Install language · size varies").disabled(app.switching).clicked() {
+                        app.install_language();
+                    }
                 }
             }
-
+            if app.engines.len() > 1 {
+                let engines: Vec<_> = app.engines.iter().map(|e| (e.clone(), engine_name(e))).collect();
+                cycle_row(ui, "engine", &mut next.engine, &engines);
+                if next.engine != app.settings.engine { next.language = None; }
+            }
+            if next.engine != "apple-speech" && !app.switching {
+                let size = if next.engine == "nano-q3" { "219 MB" } else { "335 MB" };
+                if ui.button(format!("Download or repair model · {size}")).small().clicked() {
+                    app.launch_checked(None, true);
+                }
+            }
+            const TOGGLES: [(bool, &str); 2] = [(false, "off"), (true, "on")];
+            cycle_row(ui, "save history", &mut next.history_enabled, &TOGGLES);
+            if next.history_enabled {
+                let opts = AudioRetention::ALL.map(|r| (r, r.label()));
+                cycle_row(ui, "save audio", &mut next.audio_retention, &opts);
+            }
+            ui.text("Off stops new saves. Existing clips keep their expiry. Clear them in History.").muted().text_sm();
+            if ui.button(if app.advanced { "Hide advanced settings" } else { "Advanced settings" }).outline().small().clicked() {
+                app.advanced = !app.advanced;
+            }
+            if app.advanced {
             const IDLE_SLEEP_OPTS: [(u64, &str); 4] = [
                 (0, "off"),
                 (120, "2 min"),
@@ -236,8 +248,11 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
             ];
             cycle_row(ui, "idle sleep", &mut next.engine_idle_sleep_secs, &IDLE_SLEEP_OPTS);
 
-            const TOGGLES: [(bool, &str); 2] = [(true, "on"), (false, "off")];
             cycle_row(ui, "commands", &mut next.commands, &TOGGLES);
+            ui.text("Local commands only switch language or disable wake listening.").text_sm().muted();
+            cycle_row(ui, "clipboard", &mut next.allow_clipboard_snippets, &TOGGLES);
+            ui.text("Allow matched local snippets to include clipboard text.").text_sm().muted();
+            ui.text("Wake mode keeps the mic open. Calibration downloads voice assets and saves a local voice profile.").text_sm().muted();
 
             const WAKE_OPTS: [(bool, &str); 2] = [(false, "off"), (true, "on (hey cadence)")];
             cycle_row(ui, "wake word", &mut next.wake_word, &WAKE_OPTS);
@@ -287,14 +302,6 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
             ];
             cycle_row(ui, "media audio", &mut next.media_action, &MEDIA_OPTS);
 
-            const RETENTION_OPTS: [(AudioRetention, &str); 5] = [
-                (AudioRetention::Off, "off"),
-                (AudioRetention::OneWeek, "1 week"),
-                (AudioRetention::OneMonth, "1 month"),
-                (AudioRetention::ThreeMonths, "3 months"),
-                (AudioRetention::SixMonths, "6 months"),
-            ];
-            cycle_row(ui, "audio clips", &mut next.audio_retention, &RETENTION_OPTS);
             let (clip_count, clip_bytes) = app.clip_usage;
             let clip_mb = clip_bytes as f64 / 1_000_000.0;
             ui.row().gap(6).items_center().children(|ui| {
@@ -306,14 +313,18 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
             });
 
             cycle_row(ui, "launch at login", &mut next.launch_at_login, &TOGGLES);
-            cycle_row(ui, "agent mic access", &mut next.allow_agent_mic_trigger, &TOGGLES);
-
-            let sock_label = if app.ipc_active { "socket active" } else { "socket off" };
-            ui.row().gap(4).items_center().children(|ui| {
-                ui.text("  integrations").muted().w(KEY_WIDTH);
-                ui.text(format_args!("{sock_label} · local IPC (optional cadence-mcp)")).muted().text_sm().truncate();
-            });
-
+            cycle_row(ui, "external", &mut next.ipc_enabled, &TOGGLES);
+            ui.text("External permissions apply to local clients under your account, including connected agents.").text_sm().muted();
+            if next.ipc_enabled {
+                cycle_row(ui, "mic trigger", &mut next.allow_agent_mic_trigger, &TOGGLES);
+                cycle_row(ui, "insert text", &mut next.allow_external_insert, &TOGGLES);
+                cycle_row(ui, "read history", &mut next.allow_history_read, &TOGGLES);
+                cycle_row(ui, "read terms", &mut next.allow_vocabulary_read, &TOGGLES);
+                cycle_row(ui, "edit settings", &mut next.allow_vocabulary_write, &TOGGLES);
+                ui.text("Edit settings also permits vocabulary and snippet changes.").text_sm().muted();
+                if !app.ipc_active { ui.text("Local control socket unavailable.").text_color(bad); }
+            }
+            }
             if let Some(e) = &app.save_error {
                 ui.text(format_args!("  ✗ {e}")).text_color(bad);
             }
@@ -325,6 +336,13 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
 
     // the prompt box: what to do right now
     ui.column().w_fill().gap(6).children(|ui| {
+        if let Some(s) = &app.session {
+            let can_stop = matches!(s.stage, Stage::Recording | Stage::Opening);
+            ui.row().gap(8).children(|ui| {
+                if can_stop && ui.button("Stop").clicked() { app.stop_dictation(); }
+                if ui.button("Cancel").outline().clicked() { app.cancel_dictation(); }
+            });
+        }
         if let EngineState::Failed(e) = app.engine.clone() {
             ui.row().gap(8).items_center().children(|ui| {
                 ui.text(format_args!("✗ engine stopped: {e}")).text_color(bad).truncate();
@@ -337,7 +355,7 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
         if let Some(note) = app.note.as_ref().filter(|_| !starting) {
             ui.text(format_args!("✗ {note}")).text_color(bad);
         }
-        let (border, prompt) = match (&app.engine, &app.calibration, app.listening, app.transcribing, app.settings.mode) {
+        let (border, mut prompt) = match (&app.engine, &app.calibration, app.listening(), app.transcribing(), app.settings.mode) {
             (_, CalibrationState::Preparing, ..) => (ok, "preparing wake-word calibration…".to_string()),
             (_, CalibrationState::Listening { done, total, hint }, ..) => (bad, format!("({}/{total}) {hint}", done + 1)),
             (_, CalibrationState::Saving, ..) => (ok, "saving your voice profile…".to_string()),
@@ -352,6 +370,19 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
             (_, _, _, _, Mode::Hold) => (t.border_strong, format!("hold {keys_text} and talk")),
             (_, _, _, _, Mode::Toggle) => (t.border_strong, format!("press {keys_text} and talk")),
         };
+        if let Some(s) = &app.session {
+            match s.stage {
+                Stage::Opening => prompt = "opening microphone…".into(),
+                Stage::Stopping | Stage::Cancelling => prompt = "closing microphone…".into(),
+                Stage::Recording if matches!(s.output, Output::Practice) || s.source != crate::UtteranceSource::Hotkey =>
+                    prompt = "listening… choose Stop to finish".into(),
+                _ => {}
+            }
+        } else if app.switching {
+            prompt = "preparing speech engine…".into();
+        } else if matches!(app.engine, EngineState::Ready(_)) && app.speech.check(app.settings.language.as_deref()).is_err() {
+            prompt = "check your speech language".into();
+        }
         ui.row().w_fill().px(12).py(10).gap(8).border(1, border).rounded(8).children(|ui| {
             ui.text(">").text_color(ok);
             ui.text(prompt);
@@ -361,11 +392,14 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
                 ui.progress(f as f64).w_fill();
             }
         }
-        let (dot, colour, state) = match (&app.engine, app.listening, app.transcribing) {
+        let (dot, colour, state) = match (&app.engine, app.listening(), app.transcribing()) {
             (EngineState::Failed(_), ..) => ("✗", bad, "engine stopped"),
             (EngineState::Starting, ..) => ("◌", t.muted_foreground, "starting"),
             (_, true, _) => ("●", bad, "listening"),
             (_, _, true) => ("◐", ok, "transcribing"),
+            _ if app.switching => ("◌", t.muted_foreground, "preparing"),
+            _ if app.calibration != CalibrationState::Idle => ("●", bad, "calibrating"),
+            _ if app.speech.check(app.settings.language.as_deref()).is_err() => ("◌", bad, "language required"),
             (EngineState::Ready(_), ..) => ("●", ok, "ready"),
         };
         ui.row().w_fill().px(4).justify_between().children(|ui| {
@@ -373,7 +407,7 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
                 ui.text(dot).text_color(colour).text_sm();
                 ui.text(state).muted().text_sm();
             });
-            ui.text("nothing leaves this computer").muted().text_sm();
+            ui.text(if app.settings.wake_word { "wake microphone enabled" } else { "on-device speech" }).muted().text_sm();
         });
     });
 }
@@ -397,7 +431,7 @@ fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>, ok: Color, bad: Color) {
         if ui.button("clear clips").ghost().small().disabled(app.clip_usage.0 == 0).clicked() {
             app.clear_history_clips();
         }
-        if ui.button("clear all").ghost().small().disabled(total == 0).clicked() {
+        if ui.button("clear all").ghost().small().disabled(total == 0 && app.last.is_none()).clicked() {
             app.clear_history_all();
         }
     });
@@ -422,7 +456,7 @@ fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>, ok: Color, bad: Color) {
 
         for entry in &entries {
             let id = entry.id.clone();
-            let text = entry.text.clone();
+            let text = entry.effective_text().to_string();
             let has_clip = entry.clip_file.is_some();
             let is_playing = app.playing_clip_id.as_deref() == Some(id.as_str());
             let is_retranscribing = app.retranscribing_id.as_deref() == Some(id.as_str());
@@ -435,13 +469,15 @@ fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>, ok: Color, bad: Color) {
                 ui.column().w_fill().px(10).py(8).gap(4).bordered().children(|ui| {
                     ui.row().w_fill().gap(8).items_center().justify_between().children(|ui| {
                         let ts = format_timestamp_ms(entry.created_at_ms);
-                        let lang = entry.language.as_deref().unwrap_or("auto");
-                        let mut meta = format!("{ts} · {} · {lang}", engine_name(&entry.engine));
-                        if entry.is_command {
+                        let lang = entry.effective_language().unwrap_or("default");
+                        let mut meta = format!("{ts} · {} · {lang}", engine_name(entry.effective_engine()));
+                        if let Some(delivery) = &entry.delivery {
+                            meta.push_str(" · ");
+                            meta.push_str(delivery);
+                        } else if entry.is_command {
                             meta.push_str(" · cmd");
-                        }
-                        if entry.paste_failed {
-                            meta.push_str(" · paste failed");
+                        } else if entry.paste_failed {
+                            meta.push_str(" · manual copy");
                         }
                         ui.text(meta).muted().text_sm().truncate();
                         if is_retranscribing {
@@ -451,15 +487,27 @@ fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>, ok: Color, bad: Color) {
 
                     let display_text = if text.is_empty() { "(no speech heard)" } else { text.as_str() };
                     ui.text(display_text).selectable();
+                    if has_clip && !entry.clip_complete() {
+                        ui.text("Partial or unverified recording · replay only").text_sm().muted();
+                    }
+                    if entry.revision.is_some() {
+                        ui.text(format_args!("Original · {}", entry.text)).selectable();
+                        if ui.button("Restore original").small().clicked() { app.set_revision(&id, None); }
+                    }
+                    if let Some((_, rev)) = app.preview.as_ref().filter(|(key, _)| key == &id).cloned() {
+                        ui.text(format_args!("Retry · {} · {}", rev.engine, rev.text)).selectable();
+                        ui.row().gap(6).children(|ui| {
+                            if ui.button("Use retry").small().clicked() { app.set_revision(&id, Some(rev.clone())); }
+                            if ui.button("Copy retry").small().clicked() { ui.copy_text(&rev.text); }
+                            if ui.button("Discard").small().clicked() { app.invalidate_retry(); }
+                        });
+                    }
 
                     ui.row().w_fill().gap(4).items_center().children(|ui| {
                         if ui.button(if copied { "copied" } else { "copy" }).ghost().small().clicked() {
                             ui.copy_text(&text);
                             app.history_copied_id = Some((id.clone(), std::time::Instant::now()));
                             ui.request_repaint_after(Duration::from_millis(1600));
-                        }
-                        if ui.button("paste").ghost().small().disabled(text.is_empty()).clicked() {
-                            app.paste_history_text(&text);
                         }
                         if has_clip {
                             let play_label = if is_playing { "■" } else { "▶" };
@@ -476,7 +524,7 @@ fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>, ok: Color, bad: Color) {
                                 .button("↻")
                                 .ghost()
                                 .small()
-                                .disabled(!engine_ready || any_retranscribing)
+                                .disabled(!entry.clip_complete() || !engine_ready || any_retranscribing || app.session.is_some())
                                 .aria_label("Re-transcribe clip")
                                 .clicked()
                             {

@@ -2,11 +2,10 @@
 # Decided 2026-12-09 from step 1 (docs/step1_analysis.md): Nano is the only engine (updated to Q3 for v0.2).
 # Phonon and Qwen3-ASR were benchmarked in step 1 and removed; see git history to restore them.
 
-# `source` + `files`: release builds download missing files from `source` into the app data dir on first
-# start and check each sha256. Pinned revisions only. Dev builds read models/ in the repo.
+# Download or repair fetches pinned files into the app data directory on request.
+# The desktop verifies cached model files before opening them.
 
-# Default on macOS 26+ (Apple Silicon): Apple's SpeechAnalyzer through apple/'s cadence-apple-host. No download:
-# the model is part of macOS. Older Macs, Windows and Linux never list it (desktop/src/engine.rs, runs_here).
+# Apple Silicon with macOS 26+. Some languages require an Apple asset installation.
 [apple-speech]
 family = "apple"
 license = "Apple macOS speech recognition (system component)"

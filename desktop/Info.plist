@@ -6,6 +6,6 @@
   <key>LSUIElement</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Cadence records your voice while you hold the dictation hotkey and transcribes it on this Mac.</string>
+  <string>Cadence uses your microphone for dictation and voice setup on this Mac. Wake listening and control by local apps are optional.</string>
 </dict>
 </plist>

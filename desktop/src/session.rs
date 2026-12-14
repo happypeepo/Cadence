@@ -1,0 +1,427 @@
+//! Admission and completion live on the UI thread. Audio and recognition workers
+//! carry only the session ID, never a target handle or authority to deliver text.
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stage {
+    Opening,
+    Recording,
+    Stopping,
+    Cancelling,
+    Decoding,
+}
+
+pub(super) enum Output {
+    ReturnOnly,
+    Practice,
+    Insert(Option<insert::Target>),
+}
+
+pub(super) struct Session {
+    pub id: u64,
+    pub source: UtteranceSource,
+    pub stage: Stage,
+    pub language: Option<String>,
+    pub engine: String,
+    pub output: Output,
+    pub retain: bool,
+    pub audio: bool,
+    pub reply: Option<IpcResponder>,
+    pub expires: Option<Instant>,
+    pub control: Option<capture::CaptureControl>,
+    pub stop: Option<Sender<Instant>>,
+}
+
+impl Session {
+    pub fn external(&self) -> bool {
+        matches!(self.source, UtteranceSource::Cli | UtteranceSource::Mcp)
+    }
+}
+
+impl Cadence {
+    pub fn listening(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.stage != Stage::Decoding)
+    }
+
+    pub fn transcribing(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.stage == Stage::Decoding)
+    }
+
+    pub(super) fn owns(&self, id: u64) -> bool {
+        self.session.as_ref().is_some_and(|s| s.id == id)
+    }
+
+    pub(super) fn can_start(&self, language: Option<&str>) -> Result<(), String> {
+        if self.session.is_some()
+            || self.standby_starting
+            || self.retranscribing_id.is_some()
+            || self.calibration != CalibrationState::Idle
+        {
+            return Err("Cadence is busy".into());
+        }
+        if self.switching || !matches!(self.engine, EngineState::Ready(_)) {
+            return Err("engine is not ready yet".into());
+        }
+        self.speech.check(language)
+    }
+
+    fn admit(&mut self, source: UtteranceSource, language: Option<String>, output: Output) -> u64 {
+        self.dictate_gen += 1;
+        let id = self.dictate_gen;
+        let retain = self.settings.history_enabled && !matches!(output, Output::Practice);
+        self.session = Some(Session {
+            id,
+            source,
+            stage: Stage::Opening,
+            language,
+            output,
+            retain,
+            engine: self
+                .live_engine
+                .clone()
+                .unwrap_or_else(|| self.settings.engine.clone()),
+            audio: retain && self.settings.audio_retention != AudioRetention::Off,
+            reply: None,
+            expires: None,
+            control: None,
+            stop: None,
+        });
+        self.note = self.hotkey_error.clone();
+        self.esc_enabled.store(true, Ordering::Relaxed);
+        self.show_indicator(Phase::Recording);
+        let manager = self.manager.clone();
+        std::thread::spawn(move || manager.warm());
+        id
+    }
+
+    pub(super) fn begin(
+        &mut self,
+        source: UtteranceSource,
+        language: Option<String>,
+        output: Output,
+    ) {
+        if let Some(s) = &self.standby {
+            s.set_paused(true);
+        }
+        let id = self.admit(source, language.clone(), output);
+        let control = capture::CaptureControl::default();
+        let (tx, rx) = channel();
+        let s = self.session.as_mut().unwrap();
+        s.control = Some(control.clone());
+        s.stop = Some(tx);
+        let keep_audio = s.audio;
+        let mic = self.settings.microphone.clone();
+        let manager = self.manager.clone();
+        let send = self.send();
+        let closed = send.clone();
+        std::thread::spawn(move || {
+            match capture::start_controlled(mic.as_deref(), control, move || {
+                closed(Msg::CaptureClosed(id))
+            }) {
+                Ok(rec) => {
+                    send(Msg::Opened(id, rec.reader(), rec.device.clone()));
+                    run_utterance(id, rec, rx, language, keep_audio, manager, send);
+                }
+                Err(e) => send(Msg::Transcribed(id, Err(format!("microphone: {e:#}")))),
+            }
+        });
+    }
+
+    pub(super) fn opened(&mut self, id: u64) {
+        let Some(s) = self
+            .session
+            .as_mut()
+            .filter(|s| s.id == id && s.stage == Stage::Opening)
+        else {
+            return;
+        };
+        s.stage = Stage::Recording;
+        let wake = s.source == UtteranceSource::WakeWord;
+        self.play_cue(if wake {
+            SoundCue::Wake
+        } else {
+            SoundCue::Start
+        });
+        self.media_guard =
+            MediaGuard::engage(self.settings.media_action, self.settings.duck_volume);
+        #[cfg(target_os = "macos")]
+        if let Some(bits) = self
+            .reader
+            .as_ref()
+            .map(|r| r.rms_bits())
+            .or_else(|| self.standby.as_ref().map(|s| s.bus.rms_bits()))
+        {
+            self.start_meter(bits);
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.start_meter();
+    }
+
+    pub(super) fn admit_wake(&mut self, gen: u64, reply: Sender<Option<u64>>) {
+        let language = self.settings.language.clone();
+        if gen != self.standby_gen
+            || !self.settings.wake_word
+            || self.standby.is_none()
+            || self.can_start(language.as_deref()).is_err()
+        {
+            let _ = reply.send(None);
+            return;
+        }
+        let id = self.admit(
+            UtteranceSource::WakeWord,
+            language,
+            Output::Insert(insert::capture_target()),
+        );
+        if reply.send(Some(id)).is_err() {
+            self.cancel_dictation();
+        } else {
+            self.opened(id);
+        }
+    }
+
+    pub fn stop_dictation(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        match s.stage {
+            Stage::Opening => return self.cancel_dictation(),
+            Stage::Recording => s.stage = Stage::Stopping,
+            _ => return,
+        }
+        self.deadline.clear_dictate_timeout();
+        let now = Instant::now();
+        if s.reply.is_some() {
+            let timeout = ipc::finalization_timeout();
+            s.expires = Some(s.expires.unwrap_or(now + timeout).min(now + timeout));
+            self.deadline.schedule_dictate_timeout(Duration::from_millis(200), s.id);
+        }
+        if let Some(control) = &s.control {
+            control.stop();
+            if let Some(tx) = s.stop.take() {
+                let _ = tx.send(now);
+            }
+        } else if let Some(standby) = &self.standby {
+            standby.hands_free_stop.store(true, Ordering::Release);
+            let id = s.id;
+            self.capture_closed(id);
+        }
+    }
+
+    pub fn cancel_dictation(&mut self) {
+        self.pressed_at = None;
+        let Some(s) = &mut self.session else { return };
+        if s.stage == Stage::Cancelling {
+            return;
+        }
+        let closed = s.stage == Stage::Decoding || s.control.is_none();
+        s.stage = Stage::Cancelling;
+        if let Some(control) = &s.control {
+            control.cancel();
+            s.stop.take();
+        } else if let Some(standby) = &self.standby {
+            standby.hands_free_cancel.store(true, Ordering::Release);
+        }
+        if let Some(reply) = s.reply.take() {
+            let _ = reply.send(Err((-32002, "dictation cancelled".into())));
+        }
+        self.deadline.clear_dictate_timeout();
+        if closed {
+            self.finish_session();
+        }
+    }
+
+    pub(super) fn capture_closed(&mut self, id: u64) {
+        let Some(s) = self.session.as_mut().filter(|s| s.id == id) else {
+            return;
+        };
+        if s.stage == Stage::Cancelling {
+            self.finish_session();
+            self.play_cue(SoundCue::Cancel);
+        } else if s.stage != Stage::Decoding {
+            s.stage = Stage::Decoding;
+            self.stop_meter();
+            self.reader = None;
+            self.media_guard = None;
+            self.play_cue(SoundCue::Stop);
+            self.show_indicator(Phase::Transcribing);
+        }
+    }
+
+    fn finish_session(&mut self) -> Option<Session> {
+        let s = self.session.take()?;
+        self.esc_enabled.store(false, Ordering::Relaxed);
+        self.deadline.clear_dictate_timeout();
+        self.reader = None;
+        self.media_guard = None;
+        self.hide_indicator();
+        if let Some(standby) = &self.standby {
+            standby.set_paused(false);
+        }
+        Some(s)
+    }
+
+    pub(super) fn start_dictation(&mut self) {
+        let lang = self.settings.language.clone();
+        if let Err(e) = self.can_start(lang.as_deref()) {
+            self.note = Some(e);
+            if self.session.is_none() {
+                self.notch_message("Check Cadence setup");
+            }
+            return;
+        }
+        self.begin(
+            UtteranceSource::Hotkey,
+            lang,
+            Output::Insert(insert::capture_target()),
+        );
+    }
+
+    pub(super) fn on_hotkey(&mut self, pressed: bool) {
+        if self.capturing_hotkey {
+            return;
+        }
+        if pressed && self.pressed_at.is_some() {
+            return;
+        }
+        let held = self
+            .pressed_at
+            .take()
+            .map(|t| t.elapsed())
+            .unwrap_or_default();
+        if pressed {
+            self.pressed_at = Some(Instant::now());
+        }
+        if self.session.as_ref().is_some_and(|s| {
+            s.source != UtteranceSource::Hotkey || matches!(s.output, Output::Practice)
+        }) {
+            return;
+        }
+        match hotkey::on_key(self.settings.mode, self.listening(), pressed, held) {
+            Some(Action::Start) => self.start_dictation(),
+            Some(Action::Stop) => self.stop_dictation(),
+            None => {}
+        }
+    }
+
+    pub(super) fn complete(&mut self, id: u64, result: Result<(Last, Option<Vec<f32>>), String>) {
+        if !self.owns(id) {
+            return;
+        }
+        if self.session.as_ref().is_some_and(|s| {
+            s.stage == Stage::Cancelling
+                || s.reply.as_ref().is_some_and(IpcResponder::is_closed)
+                || s.expires.is_some_and(|t| t <= Instant::now())
+        }) {
+            self.cancel_dictation();
+            self.finish_session();
+            return;
+        }
+        let mut s = self.finish_session().unwrap();
+        let (mut last, audio) = match result {
+            Ok(value) => value,
+            Err(e) => {
+                self.note = Some(format!("transcription failed: {e}"));
+                self.notch_message("Transcription failed");
+                if let Some(reply) = s.reply {
+                    let _ = reply.send(Err((-32000, "transcription failed".into())));
+                }
+                return;
+            }
+        };
+        let mut command = false;
+        let mut allow_delivery = true;
+        let external = s.external();
+        let local = !external && matches!(s.output, Output::Insert(_));
+        let empty = last.text.trim().is_empty();
+        if !empty && local && self.settings.commands {
+            match commands::parse(&last.text) {
+                Some(Command::StopListening) => {
+                    let mut next = self.settings.clone();
+                    next.wake_word = false;
+                    self.apply(next);
+                    command = true;
+                }
+                Some(Command::SwitchLanguage(lang))
+                    if self.speech.check(lang.as_deref()).is_ok() =>
+                {
+                    let mut next = self.settings.clone();
+                    next.language = lang;
+                    self.apply(next);
+                    command = true;
+                }
+                // Never synthesize Return, Undo, deletion or selection keystrokes.
+                _ => {}
+            }
+        }
+        if !empty && !command && self.settings.dictionary {
+            self.dictionary.reload_if_changed();
+            let needs_clip = local
+                && self
+                    .dictionary
+                    .match_snippet(&last.text)
+                    .is_some_and(|rule| rule.body.contains("{{clipboard}}"));
+            let clip = (needs_clip && self.settings.allow_clipboard_snippets)
+                .then(insert::clipboard_text)
+                .flatten();
+            if needs_clip && clip.is_none() {
+                self.note = Some("Clipboard snippet unavailable. Review the spoken text.".into());
+                allow_delivery = false;
+            } else if local {
+                last.text = self.dictionary.apply(&last.text, clip.as_deref()).text;
+                if needs_clip {
+                    s.retain = false;
+                }
+            } else {
+                last.text = self.dictionary.replace_words(&last.text).text;
+            }
+        }
+        let previous_outcome = self.outcome;
+        self.outcome = if empty || last.text.is_empty() {
+            "no speech"
+        } else if command {
+            "command"
+        } else {
+            match &s.output {
+                Output::ReturnOnly => "returned",
+                Output::Practice => "practice",
+                Output::Insert(Some(target))
+                    if allow_delivery && insert::paste_to_target(target, &last.text).is_ok() =>
+                {
+                    "dispatched"
+                }
+                Output::Insert(_) => {
+                    if allow_delivery {
+                        self.note = Some("Check the destination before copying. Insertion could not be verified.".into());
+                    }
+                    self.notch_message("Text ready in Cadence");
+                    "ready to copy"
+                }
+            }
+        };
+        if let Some(reply) = s.reply.take() {
+            let _ = reply.send(Ok(json!({
+                "text": last.text, "raw_text": last.raw_text, "audio_s": last.audio_s,
+                "engine_ms": last.engine_ms, "stop_to_text_ms": last.stop_to_text_ms, "outcome": self.outcome
+            })));
+        }
+        if !empty && s.retain {
+            self.record_history(
+                &last,
+                &s,
+                command,
+                audio.filter(|_| s.audio),
+            );
+        }
+        if empty {
+            if self.last.is_some() {
+                self.outcome = previous_outcome;
+            }
+            self.note = Some("No speech detected.".into());
+        } else {
+            self.copied_at = None;
+            self.last = Some(last);
+        }
+    }
+}

@@ -83,6 +83,7 @@ pub struct HistoryEntry {
     pub source: UtteranceSource,
     pub is_command: bool,
     pub paste_failed: bool,
+    pub delivery: Option<String>,
     pub clip_file: Option<String>,
     pub captured_samples: Option<usize>,
     pub retained_samples: Option<usize>,
