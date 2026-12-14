@@ -8,7 +8,6 @@ import json
 import time
 from pathlib import Path
 
-import mlx.core as mx
 import numpy as np
 
 from bench.common import LANGS, RESULTS, SR, TRANSCRIPT_MODE, error_rate, load_fleurs, write_jsonl
@@ -46,6 +45,7 @@ def transcribe(model, family, audio, lang):
 
 
 def main():
+    import mlx.core as mx
     ap = argparse.ArgumentParser()
     ap.add_argument("--family", required=True, choices=["cohere"])
     ap.add_argument("--model", required=True)

@@ -105,6 +105,7 @@ def main():
     ap.add_argument("--hosts", type=Path, help="override built host directory, e.g. Cadence.app/Contents/MacOS")
     ap.add_argument("--cache", type=Path, default=common.CLIP_CACHE)
     ap.add_argument("--n", type=int, default=50, help="cached FLEURS English clips, 0 to skip")
+    ap.add_argument("--quiet", action="store_true", help="repeat the same English clips at -30 dB gain")
     ap.add_argument("--writing", action="store_true", help="render 35 speech fixtures locally with macOS say")
     ap.add_argument("--out", type=Path, default=RESULTS / "verified/quality.json")
     a = ap.parse_args()
@@ -114,6 +115,10 @@ def main():
     sets = {"silence": list(silence_clips())}
     if a.n:
         sets["fleurs_en"] = cached_clips(a.cache, a.n)
+        if a.quiet:
+            gain = np.float32(10 ** (-30 / 20))
+            sets["fleurs_en_minus30db"] = [(i, audio * gain, ref, tokens)
+                                           for i, audio, ref, tokens in sets["fleurs_en"]]
     if a.writing:
         sets["writing"] = list(writing_clips())
     directories = {"nano-q3": a.q3, "nano-q4-gguf": a.gguf}
