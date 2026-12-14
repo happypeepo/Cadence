@@ -119,6 +119,7 @@ fn paths() -> &'static Paths {
         match bundled {
             Some(manifest) => {
                 let resources = manifest.parent().map(PathBuf::from);
+                engine::prune_retired_models(&config_dir()); // free space left by older releases
                 Paths { manifest, models: config_dir(), hosts: exe_dir, resources }
             }
             None => {

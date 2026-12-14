@@ -223,6 +223,23 @@ const PIPELINE_FILES: [(&str, &str, &str); 4] = [
     ),
 ];
 
+/// Model folders earlier releases downloaded that no shipped engine uses any more.
+/// nano-q4: v0.1's 4-bit MLX default (348 MB), replaced by nano-q3 in v0.2.
+const RETIRED_MODELS: [&str; 1] = ["nano-q4"];
+
+/// Deletes retired model folders under `models_root/models`. Only for the installed app's config dir:
+/// in a repo checkout the dev-only Python host still reads models/nano-q4.
+pub fn prune_retired_models(models_root: &Path) {
+    for name in RETIRED_MODELS {
+        let dir = models_root.join("models").join(name);
+        if dir.is_dir() {
+            if let Err(err) = std::fs::remove_dir_all(&dir) {
+                eprintln!("could not remove retired model {}: {err}", dir.display());
+            }
+        }
+    }
+}
+
 /// Ensures the 4 pinned ONNX pipeline models exist under `models_root/models/pipeline` and locates `hey_cadence.onnx`.
 pub fn ensure_pipeline_models(
     models_root: &Path,
@@ -1067,6 +1084,28 @@ mod tests {
     fn reads_the_repo_manifest_in_file_order() {
         let ids: Vec<String> = manifest(&root().join("models.toml")).unwrap().into_iter().map(|e| e.id).collect();
         assert_eq!(ids, ["apple-speech", "nano-q3", "nano-q4-gguf", "nano-q4-python"]);
+    }
+
+    #[test]
+    fn prune_removes_only_retired_models() {
+        let tmp = std::env::temp_dir().join(format!("cad-prune-{}", std::process::id()));
+        for d in ["nano-q4", "nano-q3", "nano-q4-gguf", "pipeline"] {
+            std::fs::create_dir_all(tmp.join("models").join(d)).unwrap();
+            std::fs::write(tmp.join("models").join(d).join("f"), b"x").unwrap();
+        }
+        prune_retired_models(&tmp);
+        prune_retired_models(&tmp); // second launch: nothing left to remove, no error
+        assert!(!tmp.join("models/nano-q4").exists());
+        for d in ["nano-q3", "nano-q4-gguf", "pipeline"] {
+            assert!(tmp.join("models").join(d).join("f").exists(), "{d} was removed");
+        }
+        // The retired id must not come back as a shipped engine's folder.
+        for e in manifest(&root().join("models.toml")).unwrap() {
+            if e.runtime != "python" {
+                assert!(RETIRED_MODELS.iter().all(|r| e.model != format!("models/{r}")), "{} uses a retired folder", e.id);
+            }
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]
