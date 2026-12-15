@@ -30,7 +30,7 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 
 - **macOS 26 (Apple Silicon, default):** Apple SpeechAnalyzer (`apple-speech`) — **0 MB** download, **~100 MB** RAM, 9 languages.
 - **macOS (Apple Silicon, optional / pre-26 default):** [Cohere Transcribe Nano 3-bit MLX GPU](https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit) (`nano-q3`) — **219 MB** once, **~280 MB** RAM (`297 MB` peak), all 14 languages.
-- **Windows & Linux (x64, portable Q3):** Cohere Transcribe Nano `Q3_K_M` text-only GGUF CPU — **228 MB** bundled, all 14 languages. Extract to a private writable folder and run `Start Cadence Q3.cmd` (Windows) or `./start-cadence-q3.sh` (Linux). Keep launch-at-login off so Cadence uses the portable profile ([checksums](https://github.com/happypeepo/Cadence/releases/download/v0.2.1/Cadence-0.2.1-Q3.sha256) · [portable manifest](tools/gguf-q3/q3.toml) · [build guide](tools/gguf-q3/README.md)).
+- **Windows & Linux (x64, portable Q3):** [Cohere Transcribe Nano `Q3_K_M` text-only GGUF CPU](https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit-gguf) — **228 MB** bundled, all 14 languages. Extract to a private writable folder and run `Start Cadence Q3.cmd` (Windows) or `./start-cadence-q3.sh` (Linux). Keep launch-at-login off so Cadence uses the portable profile ([checksums](https://github.com/happypeepo/Cadence/releases/download/v0.2.1/Cadence-0.2.1-Q3.sha256) · [portable manifest](tools/gguf-q3/q3.toml) · [build guide](tools/gguf-q3/README.md)).
 
 **Get started:**
 - **Talk:** Hold **Alt+Space** (Option+Space on macOS, or switch to a bare modifier like **Right ⌥**, **Fn**, or **Caps Lock** in Settings), or enable **"hey cadence"** wake word. Press `Esc` anytime to cancel, or use **Try dictation** inside the app to practice without saving to history.
@@ -175,4 +175,13 @@ Full decisions and roadmap: [`docs/plan.md`](docs/plan.md) · [`docs/v0.2-plan.m
 
 ## License
 
-PolyForm Noncommercial 1.0.0 — see [`LICENSE`](LICENSE). Model weights and runtimes retain their respective licenses (see [`models.toml`](models.toml), [`CONTRIBUTING.md`](CONTRIBUTING.md), and [`SECURITY.md`](SECURITY.md)).
+Cadence uses [PolyForm Noncommercial 1.0.0](LICENSE). The same license covers Cadence’s original contributions to the Q3 models and their documentation on Hugging Face. Commercial use of those contributions requires separate permission.
+
+| Q3 model on Hugging Face | Platform | License details |
+| --- | --- | --- |
+| [MLX · 219 MB](https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit) | Apple Silicon | [MLX license and notices](https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit#license) |
+| [GGUF · 228 MB](https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit-gguf) | Windows and Linux x64 | [GGUF license and notices](https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit-gguf#license) |
+
+The [CohereLabs base model](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) and its upstream components retain their [Apache 2.0 license](https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit-gguf/blob/main/LICENSE-APACHE). Earlier releases retain the rights granted with those copies. Other models and runtimes have their own terms.
+
+See [model configuration](models.toml), [contributing](CONTRIBUTING.md) and [security reporting](SECURITY.md).
