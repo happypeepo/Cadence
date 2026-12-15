@@ -1,1 +1,1 @@
-export {default} from './playground'
+export { default } from './playground'

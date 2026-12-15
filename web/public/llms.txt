@@ -1,0 +1,33 @@
+# Cadence
+
+> Cadence is local voice dictation for Apple Silicon macOS, Windows x64 and Linux x64. It also runs in the browser with Rust WebAssembly and Cohere Transcribe Nano. Cadence is source-available under PolyForm Noncommercial 1.0.0. Commercial use requires separate permission.
+
+Hold Alt + Space (Option + Space on Mac) or opt into wake listening. Recognition works offline once the required files are installed. Mac uses verified field insertion where possible. Use Copy for other targets. The v0.2.1 public preview has wider testing on Apple Silicon. Native Windows and Linux microphone and delivery testing is pending.
+
+## Product
+
+- [Cadence](/): Overview, prerecorded samples and common questions.
+- [Downloads](/downloads/): Platform builds, package sizes, installation and release status.
+- [Browser playground](/playground/): Local WebGPU or WASM inference. The optional browser download is separate from desktop weights.
+- [Documentation](/docs/): Shortcuts, engines, commands, troubleshooting, CLI and MCP.
+- [Privacy and storage](/docs/#privacy): Data flow, permissions and deletion.
+
+## Evaluation
+
+- [Benchmarks](/benchmarks/): Accuracy, latency, memory, resource timelines and methods.
+- [Comparative study](/compare/): Cadence versus Wispr Flow, Superwhisper, Handy, BetterWispr and VoiceInk.
+- [Cadence Lab](/lab/): Measure this device, add noise or test offline.
+- [Native host results](/native.json): Isolated MLX Q3 host, synthetic audio, Apple M4.
+- [Browser results](/browser.json): WebGPU and WASM repeated runs of the same synthetic sentence in Chromium.
+- [English speech data](https://github.com/happypeepo/Cadence/blob/main/results/public_bench.json): Host measurements on 100 clips per split.
+- [Q3 study](https://github.com/happypeepo/Cadence/blob/main/docs/q3-700.csv): FLEURS WER or CER on 50 clips in each of 14 languages.
+
+Keep browser, desktop host, stand-in and vendor studies separate. Model-only tests do not measure application delivery latency. Synthetic clips do not establish general accuracy.
+
+## Project
+
+- [Source](https://github.com/happypeepo/Cadence): README and implementation.
+- [Release history](https://github.com/happypeepo/Cadence/releases): Official artifacts and checksums.
+- [License](https://github.com/happypeepo/Cadence/blob/main/LICENSE): Noncommercial terms.
+- [Model and runtime notices](/notices.txt): Third-party credits and terms.
+- [Contributing](https://github.com/happypeepo/Cadence/blob/main/CONTRIBUTING.md): Reproduction and build instructions.

@@ -1,0 +1,56 @@
+export const pages = {
+  '/': [
+    'Cadence — Offline voice dictation for Mac, Windows and Linux',
+    'Turn speech into text on your device with a shortcut or “hey cadence”. Download Cadence or try local dictation in your browser. Free for noncommercial use.',
+  ],
+  '/playground': [
+    'Local speech to text in your browser | Cadence',
+    'Dictate with your microphone or transcribe an audio file on this device. Run Cohere Transcribe Nano locally using WebGPU or WebAssembly.',
+  ],
+  '/benchmarks': [
+    'Speech recognition benchmarks for Cadence | WER, speed and RAM',
+    'Explore Cadence word and character error rates, latency, model sizes and memory across native and browser speech engines, with source data and methods.',
+  ],
+  '/compare': [
+    'Cadence vs Wispr Flow, Superwhisper, Handy and BetterWispr',
+    'Compare offline dictation, pricing, model size, privacy and platform support. See when Cadence fits and which speech tests used the same audio.',
+  ],
+  '/lab': [
+    'Benchmark local speech recognition on your device | Cadence Lab',
+    'Test dictation speed, timing and accuracy on a fixed recording. Add noise, compare typing and speaking, or try offline transcription.',
+  ],
+  '/docs': [
+    'Cadence documentation | Setup, voice commands, CLI and MCP',
+    'Set up Cadence on Mac, Windows or Linux. Configure speech engines, custom vocabulary, wake listening, keyboard shortcuts, privacy and local integrations.',
+  ],
+  '/downloads': [
+    'Download Cadence for macOS, Windows and Linux',
+    'Get Cadence for Apple Silicon or x64 Windows and Linux. Check release sizes, installation steps, preview limitations, checksums and previous versions.',
+  ],
+}
+export const faq = [
+  [
+    'What is Cadence?',
+    'Cadence is a voice dictation app for Apple Silicon Macs, Windows x64 and Linux x64. Hold Alt + Space (Option + Space on Mac), speak and release. On Mac, Cadence can insert text in a verified field. On Windows and Linux, use Copy.',
+  ],
+  [
+    'Does Cadence work offline?',
+    'Yes. After setup, speech recognition runs on your device. Model installation, repair and wake setup can require a connection. The browser playground works offline after the model and site files are cached.',
+  ],
+  [
+    'Is Cadence free?',
+    'Cadence is free for noncommercial use, with no subscription or weekly word limit. Its source is available under PolyForm Noncommercial 1.0.0. Commercial use requires separate permission.',
+  ],
+  [
+    'Which languages can I dictate in?',
+    'Cohere Transcribe Nano supports Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. The Apple Speech option supports nine languages.',
+  ],
+  [
+    'How big is the speech model?',
+    'On Mac, Nano Q3 uses a 219 MB model. The Windows and Linux Q3 portable builds include 228 MB of speech weights. Apple Speech on macOS 26 uses system assets. The browser downloads a separate 306 MB Q4 pack and about 29 MB of runtime files.',
+  ],
+  [
+    'Does Cadence upload my voice?',
+    'Cadence processes microphone and file audio locally. The playground requests assets and release information over the network. Connected desktop clients can send transcripts they receive to their own providers.',
+  ],
+]
