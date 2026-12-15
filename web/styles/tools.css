@@ -61,3 +61,35 @@ article{max-width:74ch}
 article section{padding-block:26px 42px;border-top:1px dashed var(--line);scroll-margin-top:12px}
 article h2{font-size:27px}
 @media(max-width:800px){.platform,.reading{grid-template-columns:1fr;gap:20px}aside{position:static;display:flex;flex-wrap:wrap;margin-bottom:24px}}
+.benchmark h2,.downloads h2{margin-top:52px;font-size:26px}
+.benchmark .row h3{margin:0}
+.benchmark .row{font-size:13px}
+.benchmark .charts{gap:0 20px}
+.benchmark .row+.charts{margin-top:24px}
+.benchmark .method{margin:0 0 35px;padding:15px 0;border-bottom:1px dashed var(--line)}
+.method a{font-size:12px}
+.graph>.small{margin-bottom:20px}
+.bargroup,.barrow{display:grid;grid-template-columns:minmax(88px,27%) 1fr;gap:12px;align-items:center;margin:13px 0;font-size:12px}
+.barrow{grid-template-columns:1fr 9ch;margin:4px 0;text-align:right}
+.barrow>div{background:var(--raised)}
+.barrow i{display:block;height:10px}
+.legend{margin:12px 0 18px}
+.key{font-size:12px;color:var(--muted)}
+.key:before{display:inline-block;content:'';width:10px;height:10px;margin-right:7px}
+i.color0,.key.color0:before{background:var(--green)}
+i.color1,.key.color1:before{background:var(--muted)}
+i.color2,.key.color2:before{background:repeating-linear-gradient(-45deg,var(--fg) 0 1px,transparent 1px 3px)}
+.graph svg{display:block;width:100%;max-width:690px;margin:auto;cursor:crosshair}
+.graph text{font-size:13px;fill:var(--muted)}
+.graph input{width:100%;padding:0;margin:12px 0}
+.axis{text-align:center;color:var(--muted);font-size:12px}
+.tablebox{overflow:auto;margin-bottom:20px}
+table{font-size:12px;width:100%;border-spacing:0;text-align:left}
+th,td{padding:13px 10px;border-bottom:1px solid var(--line);min-width:118px}
+.matrix td{min-width:157px;color:var(--muted);vertical-align:top}
+.matrix td:nth-child(2){color:var(--fg)}
+tbody th,thead th:first-child{position:sticky;left:0;background:var(--bg);z-index:1;min-width:105px}
+.heat th,.heat td{padding:4px;border:0;text-align:center;min-width:90px}
+.heat button{width:100%;padding:6px 3px;border:1px solid transparent}
+.heat tbody th,.heat thead th:first-child{background:var(--panel);text-align:left}
+@media(max-width:540px){.graph text{font-size:17px}.bargroup{font-size:11px}.barrow{gap:4px;font-size:11px}.heat td,.heat th{min-width:68px;font-size:11px}.heat button{font-size:11px}.graph{padding:15px}.benchmark .tabs button{font-size:12px}}

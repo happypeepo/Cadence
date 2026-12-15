@@ -1,0 +1,136 @@
+{
+  "source": "8a0c7506348202e63c8610a1d9a66c18246f61c4",
+  "date": "2026-12-15",
+  "study": "50 FLEURS per language. Explicit, verbatim. Whisper normalizer 1.0.1. M4 CPU GGUF / MLX GPU. Additional columns from results/q3-700/languages.csv.",
+  "columns": [
+    "lang",
+    "GGUF 219.80 MB",
+    "MLX 219.46 MB"
+  ],
+  "extra": [
+    [
+      "en",
+      "5.88235",
+      "5.50285"
+    ],
+    [
+      "fr",
+      "6.6315",
+      "6.85757"
+    ],
+    [
+      "de",
+      "4.36242",
+      "4.27852"
+    ],
+    [
+      "it",
+      "4.6729",
+      "4.59502"
+    ],
+    [
+      "es",
+      "4.28803",
+      "4.53074"
+    ],
+    [
+      "pt",
+      "8.23627",
+      "8.31947"
+    ],
+    [
+      "el",
+      "9.00974",
+      "9.41558"
+    ],
+    [
+      "nl",
+      "6.85663",
+      "7.30187"
+    ],
+    [
+      "pl",
+      "9.5843",
+      "9.46882"
+    ],
+    [
+      "zh",
+      "7.06587",
+      "7.00599"
+    ],
+    [
+      "ja",
+      "5.10328",
+      "4.90077"
+    ],
+    [
+      "ko",
+      "3.44828",
+      "4.80944"
+    ],
+    [
+      "vi",
+      "7.87004",
+      "7.58123"
+    ],
+    [
+      "ar",
+      "7.76153",
+      "7.42407"
+    ]
+  ],
+  "summary": {
+    "282": {
+      "error_pct": 6.480502903695963,
+      "delta_pp": 0.0,
+      "paired_ci95_pp": [
+        0.0,
+        0.0
+      ],
+      "raw_changed": 0,
+      "normalized_changed": 0,
+      "improved": 0,
+      "worse": 0,
+      "empty": 1
+    },
+    "228": {
+      "error_pct": 6.480502903695963,
+      "delta_pp": 0.0,
+      "paired_ci95_pp": [
+        0.0,
+        0.0
+      ],
+      "raw_changed": 0,
+      "normalized_changed": 0,
+      "improved": 0,
+      "worse": 0,
+      "empty": 1
+    },
+    "220": {
+      "error_pct": 6.4837946600106235,
+      "delta_pp": 0.00329175631466061,
+      "paired_ci95_pp": [
+        -0.06653326877778673,
+        0.06958535811418713
+      ],
+      "raw_changed": 41,
+      "normalized_changed": 23,
+      "improved": 6,
+      "worse": 8,
+      "empty": 1
+    },
+    "mlx": {
+      "error_pct": 6.5708529777832965,
+      "delta_pp": 0.09035007408733353,
+      "paired_ci95_pp": [
+        -0.26026821244076526,
+        0.5342413297307406
+      ],
+      "raw_changed": 294,
+      "normalized_changed": 206,
+      "improved": 84,
+      "worse": 80,
+      "empty": 2
+    }
+  }
+}

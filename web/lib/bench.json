@@ -1,0 +1,933 @@
+{
+  "extra": [
+    [
+      "en",
+      "5.88235",
+      "5.50285"
+    ],
+    [
+      "fr",
+      "6.6315",
+      "6.85757"
+    ],
+    [
+      "de",
+      "4.36242",
+      "4.27852"
+    ],
+    [
+      "it",
+      "4.6729",
+      "4.59502"
+    ],
+    [
+      "es",
+      "4.28803",
+      "4.53074"
+    ],
+    [
+      "pt",
+      "8.23627",
+      "8.31947"
+    ],
+    [
+      "el",
+      "9.00974",
+      "9.41558"
+    ],
+    [
+      "nl",
+      "6.85663",
+      "7.30187"
+    ],
+    [
+      "pl",
+      "9.5843",
+      "9.46882"
+    ],
+    [
+      "zh",
+      "7.06587",
+      "7.00599"
+    ],
+    [
+      "ja",
+      "5.10328",
+      "4.90077"
+    ],
+    [
+      "ko",
+      "3.44828",
+      "4.80944"
+    ],
+    [
+      "vi",
+      "7.87004",
+      "7.58123"
+    ],
+    [
+      "ar",
+      "7.76153",
+      "7.42407"
+    ]
+  ],
+  "public": {
+    "fleurs_en": {
+      "repo": "google/fleurs",
+      "config": "en_us",
+      "split": "test",
+      "stride": 1,
+      "n": 100,
+      "total_ref_words": 2072,
+      "total_errors": 131,
+      "wer_pct": 6.32,
+      "ci95": [
+        4.38,
+        8.66
+      ],
+      "median_latency_ms": 94.1,
+      "p95_latency_ms": 135.6,
+      "median_audio_s": 9.39,
+      "total_audio_s": 953.9,
+      "total_compute_s": 9.43,
+      "rtfx": 101.2,
+      "wall_s": 9.5
+    },
+    "librispeech_clean": {
+      "repo": "hf-audio/esb-datasets-test-only-sorted",
+      "config": "librispeech",
+      "split": "test.clean",
+      "stride": 3,
+      "n": 100,
+      "total_ref_words": 4403,
+      "total_errors": 49,
+      "wer_pct": 1.11,
+      "ci95": [
+        0.73,
+        1.59
+      ],
+      "median_latency_ms": 155.8,
+      "p95_latency_ms": 209.0,
+      "median_audio_s": 16.34,
+      "total_audio_s": 1714.3,
+      "total_compute_s": 16.12,
+      "rtfx": 106.4,
+      "wall_s": 16.3
+    },
+    "librispeech_other": {
+      "repo": "hf-audio/esb-datasets-test-only-sorted",
+      "config": "librispeech",
+      "split": "test.other",
+      "stride": 3,
+      "n": 100,
+      "total_ref_words": 4352,
+      "total_errors": 126,
+      "wer_pct": 2.9,
+      "ci95": [
+        2.22,
+        3.68
+      ],
+      "median_latency_ms": 148.9,
+      "p95_latency_ms": 207.8,
+      "median_audio_s": 15.34,
+      "total_audio_s": 1591.6,
+      "total_compute_s": 15.53,
+      "rtfx": 102.5,
+      "wall_s": 15.7
+    },
+    "common_voice_en": {
+      "repo": "hf-audio/esb-datasets-test-only-sorted",
+      "config": "common_voice",
+      "split": "test",
+      "stride": 3,
+      "n": 100,
+      "total_ref_words": 1265,
+      "total_errors": 109,
+      "wer_pct": 8.62,
+      "ci95": [
+        5.63,
+        11.72
+      ],
+      "median_latency_ms": 92.3,
+      "p95_latency_ms": 132.7,
+      "median_audio_s": 10.62,
+      "total_audio_s": 1215.8,
+      "total_compute_s": 9.6,
+      "rtfx": 126.6,
+      "wall_s": 9.7
+    },
+    "ami": {
+      "repo": "hf-audio/esb-datasets-test-only-sorted",
+      "config": "ami",
+      "split": "test",
+      "stride": 3,
+      "n": 100,
+      "total_ref_words": 2862,
+      "total_errors": 222,
+      "wer_pct": 7.76,
+      "ci95": [
+        6.16,
+        9.57
+      ],
+      "median_latency_ms": 107.3,
+      "p95_latency_ms": 168.4,
+      "median_audio_s": 10.82,
+      "total_audio_s": 1183.3,
+      "total_compute_s": 11.41,
+      "rtfx": 103.7,
+      "wall_s": 11.5
+    },
+    "earnings22": {
+      "repo": "hf-audio/esb-datasets-test-only-sorted",
+      "config": "earnings22",
+      "split": "test",
+      "stride": 3,
+      "n": 100,
+      "total_ref_words": 3909,
+      "total_errors": 332,
+      "wer_pct": 8.49,
+      "ci95": [
+        6.88,
+        10.22
+      ],
+      "median_latency_ms": 152.5,
+      "p95_latency_ms": 204.5,
+      "median_audio_s": 15.96,
+      "total_audio_s": 1679.6,
+      "total_compute_s": 15.62,
+      "rtfx": 107.5,
+      "wall_s": 15.8
+    }
+  },
+  "langs": [
+    {
+      "lang": "en",
+      "n": "50",
+      "nano-bf16": "5.69",
+      "nano-q4": "5.69",
+      "nano-q8": "5.69",
+      "phonon2-en": "6.36",
+      "phonon25": "5.60",
+      "phonon25-en": "6.17",
+      "qwen3asr-bf16": "5.50",
+      "qwen3asr-hub8": "5.50",
+      "qwen3asr-q4": "6.45",
+      "qwen3asr-q8": "5.50",
+      "reference": "5.60"
+    },
+    {
+      "lang": "fr",
+      "n": "50",
+      "nano-bf16": "6.41",
+      "nano-q4": "6.63",
+      "nano-q8": "6.48",
+      "phonon2-en": "-",
+      "phonon25": "8.29",
+      "phonon25-en": "-",
+      "qwen3asr-bf16": "9.95",
+      "qwen3asr-hub8": "9.34",
+      "qwen3asr-q4": "13.34",
+      "qwen3asr-q8": "9.34",
+      "reference": "6.41"
+    },
+    {
+      "lang": "de",
+      "n": "50",
+      "nano-bf16": "4.28",
+      "nano-q4": "4.19",
+      "nano-q8": "4.28",
+      "phonon2-en": "-",
+      "phonon25": "5.70",
+      "phonon25-en": "-",
+      "qwen3asr-bf16": "6.38",
+      "qwen3asr-hub8": "6.29",
+      "qwen3asr-q4": "9.06",
+      "qwen3asr-q8": "6.29",
+      "reference": "4.28"
+    },
+    {
+      "lang": "it",
+      "n": "50",
+      "nano-bf16": "4.91",
+      "nano-q4": "5.06",
+      "nano-q8": "4.91",
+      "phonon2-en": "-",
+      "phonon25": "7.01",
+      "phonon25-en": "-",
+      "qwen3asr-bf16": "8.49",
+      "qwen3asr-hub8": "8.18",
+      "qwen3asr-q4": "9.97",
+      "qwen3asr-q8": "8.18",
+      "reference": "4.91"
+    },
+    {
+      "lang": "es",
+      "n": "50",
+      "nano-bf16": "4.21",
+      "nano-q4": "4.37",
+      "nano-q8": "4.21",
+      "phonon2-en": "-",
+      "phonon25": "4.69",
+      "phonon25-en": "-",
+      "qwen3asr-bf16": "5.42",
+      "qwen3asr-hub8": "5.26",
+      "qwen3asr-q4": "7.28",
+      "qwen3asr-q8": "5.26",
+      "reference": "4.21"
+    },
+    {
+      "lang": "pt",
+      "n": "50",
+      "nano-bf16": "8.40",
+      "nano-q4": "8.57",
+      "nano-q8": "8.40",
+      "phonon2-en": "-",
+      "phonon25": "9.73",
+      "phonon25-en": "-",
+      "qwen3asr-bf16": "10.82",
+      "qwen3asr-hub8": "11.06",
+      "qwen3asr-q4": "13.48",
+      "qwen3asr-q8": "11.06",
+      "reference": "8.40"
+    },
+    {
+      "lang": "el",
+      "n": "50",
+      "nano-bf16": "8.12",
+      "nano-q4": "9.17",
+      "nano-q8": "8.04",
+      "phonon2-en": "-",
+      "phonon25": "35.88",
+      "phonon25-en": "-",
+      "qwen3asr-bf16": "54.14",
+      "qwen3asr-hub8": "54.38",
+      "qwen3asr-q4": "67.86",
+      "qwen3asr-q8": "54.38",
+      "reference": "8.12"
+    },
+    {
+      "lang": "nl",
+      "n": "50",
+      "nano-bf16": "6.59",
+      "nano-q4": "6.59",
+      "nano-q8": "6.77",
+      "phonon2-en": "-",
+      "phonon25": "11.75",
+      "phonon25-en": "-",
+      "qwen3asr-bf16": "15.23",
+      "qwen3asr-hub8": "15.49",
+      "qwen3asr-q4": "20.84",
+      "qwen3asr-q8": "15.49",
+      "reference": "6.59"
+    },
+    {
+      "lang": "pl",
+      "n": "50",
+      "nano-bf16": "9.12",
+      "nano-q4": "9.70",
+      "nano-q8": "9.24",
+      "phonon2-en": "-",
+      "phonon25": "12.24",
+      "phonon25-en": "-",
+      "qwen3asr-bf16": "29.68",
+      "qwen3asr-hub8": "29.56",
+      "qwen3asr-q4": "40.18",
+      "qwen3asr-q8": "29.56",
+      "reference": "9.35"
+    },
+    {
+      "lang": "zh",
+      "n": "50",
+      "nano-bf16": "5.99",
+      "nano-q4": "6.53",
+      "nano-q8": "5.87",
+      "phonon2-en": "-",
+      "phonon25": "-",
+      "phonon25-en": "-",
+      "qwen3asr-bf16": "5.27",
+      "qwen3asr-hub8": "5.27",
+      "qwen3asr-q4": "5.39",
+      "qwen3asr-q8": "5.27",
+      "reference": "6.05"
+    },
+    {
+      "lang": "ja",
+      "n": "50",
+      "nano-bf16": "5.14",
+      "nano-q4": "5.55",
+      "nano-q8": "5.63",
+      "phonon2-en": "-",
+      "phonon25": "-",
+      "phonon25-en": "-",
+      "qwen3asr-bf16": "9.72",
+      "qwen3asr-hub8": "9.80",
+      "qwen3asr-q4": "178.37",
+      "qwen3asr-q8": "9.80",
+      "reference": "5.55"
+    },
+    {
+      "lang": "ko",
+      "n": "50",
+      "nano-bf16": "2.50",
+      "nano-q4": "2.86",
+      "nano-q8": "2.72",
+      "phonon2-en": "-",
+      "phonon25": "-",
+      "phonon25-en": "-",
+      "qwen3asr-bf16": "3.99",
+      "qwen3asr-hub8": "4.13",
+      "qwen3asr-q4": "5.44",
+      "qwen3asr-q8": "4.13",
+      "reference": "2.81"
+    },
+    {
+      "lang": "vi",
+      "n": "50",
+      "nano-bf16": "7.94",
+      "nano-q4": "7.08",
+      "nano-q8": "7.51",
+      "phonon2-en": "-",
+      "phonon25": "-",
+      "phonon25-en": "-",
+      "qwen3asr-bf16": "10.83",
+      "qwen3asr-hub8": "11.26",
+      "qwen3asr-q4": "16.90",
+      "qwen3asr-q8": "11.26",
+      "reference": "7.44"
+    },
+    {
+      "lang": "ar",
+      "n": "50",
+      "nano-bf16": "6.97",
+      "nano-q4": "7.42",
+      "nano-q8": "6.97",
+      "phonon2-en": "-",
+      "phonon25": "-",
+      "phonon25-en": "-",
+      "qwen3asr-bf16": "19.91",
+      "qwen3asr-hub8": "19.91",
+      "qwen3asr-q4": "27.78",
+      "qwen3asr-q8": "19.91",
+      "reference": "6.86"
+    }
+  ],
+  "parity": [
+    {
+      "lang": "en",
+      "nano-bf16 exact": "96%",
+      "nano-bf16 diverg.": "0.19",
+      "nano-q4 exact": "92%",
+      "nano-q4 diverg.": "0.47",
+      "nano-q8 exact": "96%",
+      "nano-q8 diverg.": "0.19"
+    },
+    {
+      "lang": "fr",
+      "nano-bf16 exact": "98%",
+      "nano-bf16 diverg.": "0.07",
+      "nano-q4 exact": "88%",
+      "nano-q4 diverg.": "0.45",
+      "nano-q8 exact": "96%",
+      "nano-q8 diverg.": "0.15"
+    },
+    {
+      "lang": "de",
+      "nano-bf16 exact": "94%",
+      "nano-bf16 diverg.": "0.67",
+      "nano-q4 exact": "86%",
+      "nano-q4 diverg.": "1.52",
+      "nano-q8 exact": "94%",
+      "nano-q8 diverg.": "0.67"
+    },
+    {
+      "lang": "it",
+      "nano-bf16 exact": "96%",
+      "nano-bf16 diverg.": "0.15",
+      "nano-q4 exact": "86%",
+      "nano-q4 diverg.": "0.83",
+      "nano-q8 exact": "96%",
+      "nano-q8 diverg.": "0.15"
+    },
+    {
+      "lang": "es",
+      "nano-bf16 exact": "94%",
+      "nano-bf16 diverg.": "0.40",
+      "nano-q4 exact": "90%",
+      "nano-q4 diverg.": "0.64",
+      "nano-q8 exact": "94%",
+      "nano-q8 diverg.": "0.40"
+    },
+    {
+      "lang": "pt",
+      "nano-bf16 exact": "100%",
+      "nano-bf16 diverg.": "0.00",
+      "nano-q4 exact": "92%",
+      "nano-q4 diverg.": "0.41",
+      "nano-q8 exact": "100%",
+      "nano-q8 diverg.": "0.00"
+    },
+    {
+      "lang": "el",
+      "nano-bf16 exact": "94%",
+      "nano-bf16 diverg.": "0.89",
+      "nano-q4 exact": "66%",
+      "nano-q4 diverg.": "3.32",
+      "nano-q8 exact": "92%",
+      "nano-q8 diverg.": "0.97"
+    },
+    {
+      "lang": "nl",
+      "nano-bf16 exact": "98%",
+      "nano-bf16 diverg.": "0.27",
+      "nano-q4 exact": "82%",
+      "nano-q4 diverg.": "1.24",
+      "nano-q8 exact": "96%",
+      "nano-q8 diverg.": "0.62"
+    },
+    {
+      "lang": "pl",
+      "nano-bf16 exact": "96%",
+      "nano-bf16 diverg.": "0.34",
+      "nano-q4 exact": "76%",
+      "nano-q4 diverg.": "2.15",
+      "nano-q8 exact": "94%",
+      "nano-q8 diverg.": "0.45"
+    },
+    {
+      "lang": "zh",
+      "nano-bf16 exact": "96%",
+      "nano-bf16 diverg.": "0.12",
+      "nano-q4 exact": "80%",
+      "nano-q4 diverg.": "0.97",
+      "nano-q8 exact": "92%",
+      "nano-q8 diverg.": "0.30"
+    },
+    {
+      "lang": "ja",
+      "nano-bf16 exact": "94%",
+      "nano-bf16 diverg.": "0.77",
+      "nano-q4 exact": "88%",
+      "nano-q4 diverg.": "0.57",
+      "nano-q8 exact": "96%",
+      "nano-q8 diverg.": "0.29"
+    },
+    {
+      "lang": "ko",
+      "nano-bf16 exact": "94%",
+      "nano-bf16 diverg.": "0.36",
+      "nano-q4 exact": "80%",
+      "nano-q4 diverg.": "0.63",
+      "nano-q8 exact": "94%",
+      "nano-q8 diverg.": "0.14"
+    },
+    {
+      "lang": "vi",
+      "nano-bf16 exact": "90%",
+      "nano-bf16 diverg.": "1.20",
+      "nano-q4 exact": "68%",
+      "nano-q4 diverg.": "2.05",
+      "nano-q8 exact": "90%",
+      "nano-q8 diverg.": "0.92"
+    },
+    {
+      "lang": "ar",
+      "nano-bf16 exact": "98%",
+      "nano-bf16 diverg.": "0.11",
+      "nano-q4 exact": "82%",
+      "nano-q4 diverg.": "1.10",
+      "nano-q8 exact": "98%",
+      "nano-q8 diverg.": "0.11"
+    }
+  ],
+  "runtime": [
+    {
+      "variant": "nano-bf16",
+      "disk MB": "897",
+      "download MB": "-",
+      "load s": "4.55",
+      "model RSS MB": "936",
+      "peak Metal MB": "1047",
+      "p50 s": "0.187",
+      "p95 s": "0.332",
+      "p50 ~10s": "0.174",
+      "p95 ~10s": "0.262",
+      "n ~10s": "406",
+      "RTFx": "57.5"
+    },
+    {
+      "variant": "nano-q4",
+      "disk MB": "350",
+      "download MB": "-",
+      "load s": "1.69",
+      "model RSS MB": "397",
+      "peak Metal MB": "506",
+      "p50 s": "0.125",
+      "p95 s": "0.209",
+      "p50 ~10s": "0.118",
+      "p95 ~10s": "0.164",
+      "n ~10s": "406",
+      "RTFx": "86.4"
+    },
+    {
+      "variant": "nano-q8",
+      "disk MB": "540",
+      "download MB": "-",
+      "load s": "4.32",
+      "model RSS MB": "588",
+      "peak Metal MB": "699",
+      "p50 s": "0.144",
+      "p95 s": "0.253",
+      "p50 ~10s": "0.134",
+      "p95 ~10s": "0.191",
+      "n ~10s": "406",
+      "RTFx": "74.8"
+    },
+    {
+      "variant": "phonon2-en",
+      "disk MB": "334",
+      "download MB": "334",
+      "load s": "0.55",
+      "model RSS MB": "365",
+      "peak Metal MB": "916",
+      "p50 s": "0.242",
+      "p95 s": "0.411",
+      "p50 ~10s": "0.250",
+      "p95 ~10s": "0.296",
+      "n ~10s": "32",
+      "RTFx": "38.6"
+    },
+    {
+      "variant": "phonon25",
+      "disk MB": "334",
+      "download MB": "155",
+      "load s": "0.71",
+      "model RSS MB": "394",
+      "peak Metal MB": "1479",
+      "p50 s": "0.299",
+      "p95 s": "0.600",
+      "p50 ~10s": "0.282",
+      "p95 ~10s": "0.388",
+      "n ~10s": "258",
+      "RTFx": "34.5"
+    },
+    {
+      "variant": "phonon25-en",
+      "disk MB": "334",
+      "download MB": "156",
+      "load s": "0.53",
+      "model RSS MB": "391",
+      "peak Metal MB": "916",
+      "p50 s": "0.247",
+      "p95 s": "0.361",
+      "p50 ~10s": "0.253",
+      "p95 ~10s": "0.298",
+      "n ~10s": "32",
+      "RTFx": "38.4"
+    },
+    {
+      "variant": "qwen3asr-bf16",
+      "disk MB": "1497",
+      "download MB": "-",
+      "load s": "5.13",
+      "model RSS MB": "1753",
+      "peak Metal MB": "2609",
+      "p50 s": "0.791",
+      "p95 s": "1.997",
+      "p50 ~10s": "0.735",
+      "p95 ~10s": "1.842",
+      "n ~10s": "406",
+      "RTFx": "12.7"
+    },
+    {
+      "variant": "qwen3asr-hub8",
+      "disk MB": "964",
+      "download MB": "964",
+      "load s": "7.06",
+      "model RSS MB": "1224",
+      "peak Metal MB": "2076",
+      "p50 s": "0.527",
+      "p95 s": "1.249",
+      "p50 ~10s": "0.491",
+      "p95 ~10s": "1.122",
+      "n ~10s": "406",
+      "RTFx": "19.6"
+    },
+    {
+      "variant": "qwen3asr-q4",
+      "disk MB": "680",
+      "download MB": "-",
+      "load s": "7.12",
+      "model RSS MB": "937",
+      "peak Metal MB": "1970",
+      "p50 s": "0.602",
+      "p95 s": "1.420",
+      "p50 ~10s": "0.553",
+      "p95 ~10s": "1.243",
+      "n ~10s": "406",
+      "RTFx": "13.9"
+    },
+    {
+      "variant": "qwen3asr-q8",
+      "disk MB": "964",
+      "download MB": "-",
+      "load s": "4.47",
+      "model RSS MB": "1221",
+      "peak Metal MB": "2076",
+      "p50 s": "0.632",
+      "p95 s": "1.530",
+      "p50 ~10s": "0.570",
+      "p95 ~10s": "1.305",
+      "n ~10s": "406",
+      "RTFx": "16.2"
+    }
+  ],
+  "offline": [
+    {
+      "lang": "en",
+      "cadence": "5.69 [3.35, 8.81] (n=50)",
+      "parakeet-v3": "6.17 [3.84, 9.21] (n=50)",
+      "whisper-turbo": "6.26 [3.93, 9.35] (n=50)"
+    },
+    {
+      "lang": "fr",
+      "cadence": "6.63 [4.47, 9.16] (n=50)",
+      "parakeet-v3": "6.48 [4.45, 8.95] (n=50)",
+      "whisper-turbo": "7.91 [5.53, 10.58] (n=50)"
+    },
+    {
+      "lang": "de",
+      "cadence": "4.19 [2.67, 5.96] (n=50)",
+      "parakeet-v3": "5.12 [3.55, 6.84] (n=50)",
+      "whisper-turbo": "4.19 [2.69, 5.96] (n=50)"
+    },
+    {
+      "lang": "it",
+      "cadence": "5.06 [2.22, 8.93] (n=50)",
+      "parakeet-v3": "5.14 [2.19, 9.28] (n=50)",
+      "whisper-turbo": "6.07 [2.92, 10.32] (n=50)"
+    },
+    {
+      "lang": "es",
+      "cadence": "4.37 [2.18, 7.44] (n=50)",
+      "parakeet-v3": "4.53 [2.39, 7.66] (n=50)",
+      "whisper-turbo": "4.13 [1.91, 7.16] (n=50)"
+    },
+    {
+      "lang": "pt",
+      "cadence": "8.40 [4.60, 13.64] (n=50)",
+      "parakeet-v3": "8.32 [5.01, 12.37] (n=50)",
+      "whisper-turbo": "8.07 [4.58, 12.41] (n=50)"
+    },
+    {
+      "lang": "el",
+      "cadence": "9.17 [6.59, 12.33] (n=50)",
+      "parakeet-v3": "37.09 [33.39, 40.99] (n=50)",
+      "whisper-turbo": "14.04 [11.50, 16.94] (n=50)"
+    },
+    {
+      "lang": "nl",
+      "cadence": "6.68 [4.64, 9.08] (n=50)",
+      "parakeet-v3": "8.82 [6.95, 10.92] (n=50)",
+      "whisper-turbo": "7.84 [5.55, 10.52] (n=50)"
+    },
+    {
+      "lang": "pl",
+      "cadence": "9.82 [6.43, 14.03] (n=50)",
+      "parakeet-v3": "9.93 [7.02, 13.54] (n=50)",
+      "whisper-turbo": "8.89 [6.07, 12.14] (n=50)"
+    },
+    {
+      "lang": "zh (CER)",
+      "cadence": "6.65 [4.65, 9.27] (n=50)",
+      "parakeet-v3": "n/a",
+      "whisper-turbo": "6.29 [4.02, 8.89] (n=50)"
+    },
+    {
+      "lang": "ja (CER)",
+      "cadence": "5.63 [3.73, 7.95] (n=50)",
+      "parakeet-v3": "n/a",
+      "whisper-turbo": "4.74 [3.27, 6.35] (n=50)"
+    },
+    {
+      "lang": "ko (CER)",
+      "cadence": "2.81 [1.31, 4.77] (n=50)",
+      "parakeet-v3": "n/a",
+      "whisper-turbo": "3.72 [2.14, 5.81] (n=50)"
+    },
+    {
+      "lang": "vi",
+      "cadence": "7.08 [4.43, 10.29] (n=50)",
+      "parakeet-v3": "n/a",
+      "whisper-turbo": "12.06 [8.69, 15.83] (n=50)"
+    },
+    {
+      "lang": "ar",
+      "cadence": "7.54 [4.62, 10.79] (n=50)",
+      "parakeet-v3": "n/a",
+      "whisper-turbo": "13.16 [9.41, 17.05] (n=50)"
+    }
+  ],
+  "noise": [
+    {
+      "noise": "babble 15 dB",
+      "n": "24",
+      "cadence": "21.08",
+      "parakeet-v3": "26.47",
+      "whisper-turbo": "19.12"
+    },
+    {
+      "noise": "clean",
+      "n": "22",
+      "cadence": "17.93",
+      "parakeet-v3": "15.76",
+      "whisper-turbo": "16.30"
+    },
+    {
+      "noise": "pink 10 dB",
+      "n": "24",
+      "cadence": "29.12",
+      "parakeet-v3": "44.51",
+      "whisper-turbo": "57.69"
+    }
+  ],
+  "scores": [
+    {
+      "Packaged engine": "Nano Q3 MLX",
+      "Silence with text": "0 / 146",
+      "English WER": "5.50%",
+      "Quiet WER": "11.76%",
+      "Exact sentences": "7 / 35",
+      "Exact critical values": "10 / 26"
+    },
+    {
+      "Packaged engine": "Nano Q4 GGUF",
+      "Silence with text": "0 / 146",
+      "English WER": "5.60%",
+      "Quiet WER": "5.69%",
+      "Exact sentences": "8 / 35",
+      "Exact critical values": "13 / 26"
+    },
+    {
+      "Packaged engine": "Apple Speech",
+      "Silence with text": "0 / 146",
+      "English WER": "7.87%",
+      "Quiet WER": "50.57%",
+      "Exact sentences": "6 / 35",
+      "Exact critical values": "9 / 26"
+    }
+  ],
+  "q3": [
+    [
+      "en",
+      "WER",
+      "50",
+      "5.97723",
+      "5.97723",
+      "50"
+    ],
+    [
+      "fr",
+      "WER",
+      "50",
+      "6.6315",
+      "6.6315",
+      "50"
+    ],
+    [
+      "de",
+      "WER",
+      "50",
+      "4.36242",
+      "4.36242",
+      "50"
+    ],
+    [
+      "it",
+      "WER",
+      "50",
+      "4.6729",
+      "4.6729",
+      "50"
+    ],
+    [
+      "es",
+      "WER",
+      "50",
+      "4.28803",
+      "4.28803",
+      "50"
+    ],
+    [
+      "pt",
+      "WER",
+      "50",
+      "8.40266",
+      "8.40266",
+      "50"
+    ],
+    [
+      "el",
+      "WER",
+      "50",
+      "9.00974",
+      "9.00974",
+      "50"
+    ],
+    [
+      "nl",
+      "WER",
+      "50",
+      "6.85663",
+      "6.85663",
+      "50"
+    ],
+    [
+      "pl",
+      "WER",
+      "50",
+      "9.5843",
+      "9.5843",
+      "50"
+    ],
+    [
+      "zh",
+      "CER",
+      "50",
+      "7.06587",
+      "7.06587",
+      "50"
+    ],
+    [
+      "ja",
+      "CER",
+      "50",
+      "5.10328",
+      "5.10328",
+      "50"
+    ],
+    [
+      "ko",
+      "CER",
+      "50",
+      "3.35753",
+      "3.35753",
+      "50"
+    ],
+    [
+      "vi",
+      "WER",
+      "50",
+      "7.65343",
+      "7.65343",
+      "50"
+    ],
+    [
+      "ar",
+      "WER",
+      "50",
+      "7.76153",
+      "7.76153",
+      "50"
+    ]
+  ]
+}
