@@ -1,0 +1,4 @@
+# Build records hash these files byte-for-byte on every platform.
+/Cargo.lock text eol=lf
+/models.toml text eol=lf
+/LICENSE text eol=lf
