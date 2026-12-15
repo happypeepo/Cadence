@@ -25,20 +25,17 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
   <a href="https://github.com/happypeepo/Cadence/releases/download/v0.2.1/Cadence_0.2.1_aarch64.dmg"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-0969da?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS Apple Silicon .dmg" /></a>
   <a href="https://github.com/happypeepo/Cadence/releases/download/v0.2.1/Cadence-0.2.1-Q3-Windows-x64.zip"><img src="https://img.shields.io/badge/Windows_x64_Q3_Portable-.zip-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 Q3 portable .zip" /></a>
   <a href="https://github.com/happypeepo/Cadence/releases/download/v0.2.1/Cadence-0.2.1-Q3-Linux-x64.tar.gz"><img src="https://img.shields.io/badge/Linux_x64_Q3_Portable-.tar.gz-555555?style=for-the-badge&logo=linux&logoColor=white" alt="Download Linux x64 Q3 portable .tar.gz" /></a>
-  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.2.1/cadence-desktop_0.2.1_x64-setup.exe"><img src="https://img.shields.io/badge/Windows_x64_Q4--setup.exe-005A9E?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 installer" /></a>
-  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.2.1/cadence-desktop_0.2.1_amd64.deb"><img src="https://img.shields.io/badge/Linux_Debian%2FUbuntu-.deb-E95420?style=for-the-badge&logo=ubuntu&logoColor=white" alt="Download Linux .deb" /></a>
   &nbsp;<a href="https://github.com/happypeepo/Cadence/releases/tag/v0.2.1">All v0.2.1 release assets →</a>
 </p>
 
 - **macOS 26 (Apple Silicon, default):** Apple SpeechAnalyzer (`apple-speech`) — **0 MB** download, **~100 MB** RAM, 9 languages.
 - **macOS (Apple Silicon, optional / pre-26 default):** [Cohere Transcribe Nano 3-bit MLX GPU](https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit) (`nano-q3`) — **219 MB** once, **~280 MB** RAM (`297 MB` peak), all 14 languages.
 - **Windows & Linux (x64, portable Q3):** Cohere Transcribe Nano `Q3_K_M` text-only GGUF CPU — **228 MB** bundled, all 14 languages. Extract to a private writable folder and run `Start Cadence Q3.cmd` (Windows) or `./start-cadence-q3.sh` (Linux). Keep launch-at-login off so Cadence uses the portable profile ([checksums](https://github.com/happypeepo/Cadence/releases/download/v0.2.1/Cadence-0.2.1-Q3.sha256) · [portable manifest](tools/gguf-q3/q3.toml) · [build guide](tools/gguf-q3/README.md)).
-- **Windows & Linux (x64, installers):** Cohere Transcribe Nano `Q4_K_M` GGUF CPU via `transcribe.cpp` (`nano-q4-gguf`) — **335 MB** download (319 MB on disk), **~422 MB** peak RAM, all 14 languages. *(Installers use Q4 and cannot load Q3.)*
 
 **Get started:**
 - **Talk:** Hold **Alt+Space** (Option+Space on macOS, or switch to a bare modifier like **Right ⌥**, **Fn**, or **Caps Lock** in Settings), or enable **"hey cadence"** wake word. Press `Esc` anytime to cancel, or use **Try dictation** inside the app to practice without saving to history.
 - **Switch engine (Mac):** Pick Apple SpeechAnalyzer (zero download, lower RAM) or Nano MLX (14 languages, higher accuracy) under *Settings → Engine*.
-- **Upgrading from v0.1 / v0.2.0:** The installed app deletes its retired `models/nano-q4` cache at startup (move any custom files out first; GGUF is unaffected). Upgrading from `v0.2.0` pauses ambiguous default permissions until reviewed.
+- **Upgrading from v0.1 / v0.2.0:** The installed app cleans up retired legacy model caches at startup (move any custom files out first). Upgrading from `v0.2.0` pauses ambiguous default permissions until reviewed.
 - **Build locally (Apple Silicon):** `bash desktop/scripts/release.sh app`
 
 <details>
@@ -55,7 +52,7 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 
 ## Highlights (v0.2.1)
 
-- ⚡ **Zero-downtime engine hot-swap & idle sleep:** `EngineManager` supervises Apple SpeechAnalyzer, 3-bit MLX GPU (`219 MB`), and GGUF CPU (`228 MB` Q3 portable / `335 MB` Q4) hosts with SHA-256 verification, bounded MLX/GGUF idle caches, and configurable **idle auto-sleep** (default 5 min: drops host RAM/GPU to **0 MB** and wakes in **~690 ms** while you speak).
+- ⚡ **Zero-downtime engine hot-swap & idle sleep:** `EngineManager` supervises Apple SpeechAnalyzer, 3-bit MLX GPU (`219 MB`), and 3-bit GGUF CPU (`228 MB`) hosts with SHA-256 verification, bounded MLX/GGUF idle caches, and configurable **idle auto-sleep** (default 5 min: drops host RAM/GPU to **0 MB** and wakes in **~690 ms** while you speak).
 - 🎤 **Hands-free & voice commands:** `"hey cadence"` wake word, Silero VAD + Smart Turn v3 endpointing, pause-based segmentation, and local English voice commands (with destructive editing/sending commands disabled).
 - 📖 **Custom dictionary & snippets:** `< 1 ms` word-boundary replacements in `dictionary.toml`, template snippets (`{{date}}`, `{{iso_date}}`, `{{time}}`, `{{clipboard}}` when enabled), and an in-memory workspace vocabulary overlay.
 - 🕒 **Local history, retry & timed WAV pruning:** Searchable `history.jsonl` with audio replay, re-transcribe preview with original restoration, 5-minute clip cap, and configurable WAV retention (`off`, `1 week`, `1 month`, `3 months`, `6 months`).
@@ -92,7 +89,7 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 
 Removing the weights used for timestamps reduced the GGUF model from `282.05 MB` to **`228.25 MB`** (`19.1%` smaller). **Both versions produced identical text on all 700 clips** (50 FLEURS clips × 14 languages, M4 CPU, verbatim mode with explicit language, CER for CJK and WER for the other 11 languages), averaging **`6.4805%`** error. [See the per-language results](docs/q3-700.csv).
 
-*Measured on an M4 MacBook Air (24 GB). Public ESB/FLEURS/Common Voice splits evaluated via [`bench/public_bench.py`](bench/public_bench.py) (`n=100` clips/split, stride=3 on sorted ESB splits, 1.5–25 s, Whisper normalizer; [`results/public_bench.json`](results/public_bench.json)). `nano-q3` idle (`277 MB`) & peak (`297 MB`) RSS measured across 700 FLEURS holdout clips (14 langs × 50); `nano-q4-gguf` CPU latency (`400 ms` p50) & RSS (`422 MB`) measured on 10 FLEURS En clips (`Cadence.app` `51.1 MiB`, `cadence-desktop` `23.3 MB`). Wispr Flow & Superwhisper numbers are their published full-split results; see the [measurement guide](CONTRIBUTING.md#measurements) for what each run establishes.*
+*Measured on an M4 MacBook Air (24 GB). Public ESB/FLEURS/Common Voice splits evaluated via [`bench/public_bench.py`](bench/public_bench.py) (`n=100` clips/split, stride=3 on sorted ESB splits, 1.5–25 s, Whisper normalizer; [`results/public_bench.json`](results/public_bench.json)). `nano-q3` idle (`277 MB`) & peak (`297 MB`) RSS measured across 700 FLEURS holdout clips (14 langs × 50); `nano-q3-gguf` CPU latency (`721 ms` p50) measured on 50 FLEURS En clips on M4 CPU (`Cadence.app` `51.1 MiB`, `cadence-desktop` `23.3 MB`). Wispr Flow & Superwhisper numbers are their published full-split results; see the [measurement guide](CONTRIBUTING.md#measurements) for what each run establishes.*
 
 <details>
 <summary>14-language breakdown, wake word, endpointing & bundle sizes</summary>
@@ -148,8 +145,8 @@ flowchart LR
 ```
 
 - **Two-process isolation:** The Rust [cpui](https://github.com/DEEIX-AI/cpui) desktop app owns capture, VAD, wake word, pause segmentation, dictionary, history, and non-destructive paste; `EngineManager` supervises the speech host over a Unix socket / loopback TCP with health checks and zero-downtime hot-swap.
-- **Pluggable hosts ([`models.toml`](models.toml)):** `cadence-nano` (MLX GPU, Apple Silicon), `cadence-apple-host` (Swift, macOS 26 SpeechAnalyzer), and `cadence-gguf` (`Q3_K_M` portable / `Q4_K_M` CPU, Windows/Linux).
-- **Reference parity:** Rust MLX matches the Python `mlx-audio` reference on 96.4% of 140 test clips (6.37% vs 6.29% error, measured on Q4).
+- **Pluggable hosts ([`models.toml`](models.toml)):** `cadence-nano` (3-bit MLX GPU, Apple Silicon), `cadence-apple-host` (Swift, macOS 26 SpeechAnalyzer), and `cadence-gguf` (`Q3_K_M` CPU, Windows/Linux).
+- **Q3 parity:** 228 MB text-only GGUF Q3 matches the full 282 MB GGUF Q3 on 700/700 FLEURS clips (`6.48%` vs `6.57%` MLX Q3 across 14 languages).
 
 <details>
 <summary>Tech stack & repository layout</summary>

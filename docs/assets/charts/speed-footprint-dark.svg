@@ -8,28 +8,28 @@
 <line x1="186.0" y1="68" x2="186.0" y2="232" stroke="#21262d" stroke-width="1"/>
 <text x="186.0" y="249" font-size="12" fill="#8b949e" text-anchor="middle">0 ms</text>
 <line x1="245.3" y1="68" x2="245.3" y2="232" stroke="#21262d" stroke-width="1"/>
-<text x="245.3" y="249" font-size="12" fill="#8b949e" text-anchor="middle">150 ms</text>
+<text x="245.3" y="249" font-size="12" fill="#8b949e" text-anchor="middle">250 ms</text>
 <line x1="304.7" y1="68" x2="304.7" y2="232" stroke="#21262d" stroke-width="1"/>
-<text x="304.7" y="249" font-size="12" fill="#8b949e" text-anchor="middle">300 ms</text>
+<text x="304.7" y="249" font-size="12" fill="#8b949e" text-anchor="middle">500 ms</text>
 <line x1="364.0" y1="68" x2="364.0" y2="232" stroke="#21262d" stroke-width="1"/>
-<text x="364.0" y="249" font-size="12" fill="#8b949e" text-anchor="middle">450 ms</text>
+<text x="364.0" y="249" font-size="12" fill="#8b949e" text-anchor="middle">750 ms</text>
 <text x="176" y="89" font-size="12.5" fill="#e6edf3" font-weight="600" text-anchor="end">Wait after release</text>
 <text x="176" y="103" font-size="12" fill="#8b949e" text-anchor="end">6 s+ segmented</text>
-<rect x="186" y="82" width="19.8" height="16" rx="4" fill="#58a6ff" opacity="0.28"/>
-<rect x="195.9" y="82" width="9.9" height="16" rx="4" fill="#58a6ff"/>
-<text x="212.8" y="94" font-size="12" fill="#58a6ff" font-weight="700">25–50 ms</text>
+<rect x="186" y="82" width="11.9" height="16" rx="4" fill="#58a6ff" opacity="0.28"/>
+<rect x="191.9" y="82" width="5.9" height="16" rx="4" fill="#58a6ff"/>
+<text x="204.9" y="94" font-size="12" fill="#58a6ff" font-weight="700">25–50 ms</text>
 <text x="176" y="128" font-size="12.5" fill="#e6edf3" font-weight="600" text-anchor="end">Apple SpeechAnalyzer</text>
 <text x="176" y="142" font-size="12" fill="#8b949e" text-anchor="end">macOS 26 default</text>
-<rect x="186" y="121" width="43.5" height="16" rx="4" fill="#3fb950"/>
-<text x="236.5" y="133" font-size="12" fill="#e6edf3" font-weight="600">110 ms</text>
-<text x="176" y="167" font-size="12.5" fill="#e6edf3" font-weight="600" text-anchor="end">Nano MLX GPU</text>
+<rect x="186" y="121" width="26.1" height="16" rx="4" fill="#3fb950"/>
+<text x="219.1" y="133" font-size="12" fill="#e6edf3" font-weight="600">110 ms</text>
+<text x="176" y="167" font-size="12.5" fill="#e6edf3" font-weight="600" text-anchor="end">Nano MLX Q3 GPU</text>
 <text x="176" y="181" font-size="12" fill="#8b949e" text-anchor="end">Apple Silicon</text>
-<rect x="186" y="160" width="37.2" height="16" rx="4" fill="#58a6ff"/>
-<text x="230.2" y="172" font-size="12" fill="#e6edf3" font-weight="600">94 ms (101–127×)</text>
-<text x="176" y="206" font-size="12.5" fill="#e6edf3" font-weight="600" text-anchor="end">Nano GGUF CPU</text>
+<rect x="186" y="160" width="22.3" height="16" rx="4" fill="#58a6ff"/>
+<text x="215.3" y="172" font-size="12" fill="#e6edf3" font-weight="600">94 ms (101–127×)</text>
+<text x="176" y="206" font-size="12.5" fill="#e6edf3" font-weight="600" text-anchor="end">Nano GGUF Q3 CPU</text>
 <text x="176" y="220" font-size="12" fill="#8b949e" text-anchor="end">M4 CPU (Win/Linux)</text>
-<rect x="186" y="199" width="158.2" height="16" rx="4" fill="#8b949e"/>
-<text x="351.2" y="211" font-size="12" fill="#e6edf3" font-weight="600">400 ms</text>
+<rect x="186" y="199" width="171.1" height="16" rx="4" fill="#8b949e"/>
+<text x="364.1" y="211" font-size="12" fill="#e6edf3" font-weight="600">721 ms</text>
 <line x1="562.0" y1="68" x2="562.0" y2="232" stroke="#21262d" stroke-width="1"/>
 <text x="562.0" y="249" font-size="12" fill="#8b949e" text-anchor="middle">0 MB</text>
 <line x1="638.4" y1="68" x2="638.4" y2="232" stroke="#21262d" stroke-width="1"/>
@@ -42,18 +42,17 @@
 <text x="570.0" y="88.5" font-size="12" fill="#8b949e">0 MB dl</text>
 <rect x="562" y="93" width="38.2" height="11" rx="3" fill="#3fb950"/>
 <text x="606.2" y="102.5" font-size="12" fill="#e6edf3" font-weight="600">~100 MB RAM</text>
-<text x="552" y="128" font-size="12.5" fill="#e6edf3" font-weight="600" text-anchor="end">Nano MLX GPU</text>
+<text x="552" y="128" font-size="12.5" fill="#e6edf3" font-weight="600" text-anchor="end">Nano MLX Q3 GPU</text>
 <text x="552" y="142" font-size="12" fill="#8b949e" text-anchor="end">Apple Silicon</text>
 <rect x="562" y="118" width="83.6" height="11" rx="3" fill="#58a6ff" opacity="0.45"/>
 <text x="651.6" y="127.5" font-size="12" fill="#8b949e">219 MB dl</text>
 <rect x="562" y="132" width="113.4" height="11" rx="3" fill="#58a6ff"/>
 <text x="681.4" y="141.5" font-size="12" fill="#e6edf3" font-weight="600">~297 MB RAM</text>
-<text x="552" y="167" font-size="12.5" fill="#e6edf3" font-weight="600" text-anchor="end">Nano GGUF CPU</text>
+<text x="552" y="167" font-size="12.5" fill="#e6edf3" font-weight="600" text-anchor="end">Nano GGUF Q3 CPU</text>
 <text x="552" y="181" font-size="12" fill="#8b949e" text-anchor="end">Windows / Linux</text>
 <rect x="562" y="157" width="87.1" height="11" rx="3" fill="#8b949e" opacity="0.45"/>
-<text x="655.1" y="166.5" font-size="12" fill="#8b949e">228 MB Q3 (335 Q4)</text>
-<rect x="562" y="171" width="161.1" height="11" rx="3" fill="#8b949e"/>
-<text x="729.1" y="180.5" font-size="12" fill="#e6edf3" font-weight="600">~422 MB (Q4)</text>
+<text x="655.1" y="166.5" font-size="12" fill="#8b949e">228 MB dl</text>
+<text x="562" y="180.5" font-size="12" fill="#8b949e" font-style="italic">Text-only Q3_K_M · 14 langs</text>
 <text x="552" y="206" font-size="12.5" fill="#e6edf3" font-weight="600" text-anchor="end">SW Cohere / Para</text>
 <text x="552" y="220" font-size="12" fill="#8b949e" text-anchor="end">Superwhisper Pro</text>
 <rect x="562" y="196" width="188.6" height="11" rx="3" fill="#d29922" opacity="0.45"/>
