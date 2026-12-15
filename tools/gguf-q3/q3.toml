@@ -1,0 +1,7 @@
+[nano-q3-gguf]
+family = "cohere"
+model = "models/nano-q3-gguf"
+license = "Apache-2.0"
+runtime = "gguf"
+[nano-q3-gguf.files]
+"cohere-transcribe-2.0-nano-Q3_K_M.gguf" = "5b21379cdca1ab769538d21e3d8f5459f916a89538c1dc57c98d1dd6f951b2ea"

@@ -1,0 +1,10 @@
+#!/bin/bash
+set -eu
+args=()
+for arg in "$@"; do
+  case "$arg" in
+    -lgcc_s|-lgcc|-lstdc++|-nodefaultlibs) ;;
+    *) args+=("$arg");;
+  esac
+done
+exec "$(dirname "$0")/zc++" "${args[@]}"

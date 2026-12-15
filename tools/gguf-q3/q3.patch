@@ -1,0 +1,18 @@
+diff --git a/src/arch/cohere_v2/weights.cpp b/src/arch/cohere_v2/weights.cpp
+index 1535fae..089e314 100644
+--- a/src/arch/cohere_v2/weights.cpp
++++ b/src/arch/cohere_v2/weights.cpp
+@@ -376,3 +376,3 @@ using transcribe::weights::lname;
+     do {                                                                                                         \
+-        ggml_tensor * _t = transcribe::weights::find_tensor(ctx_meta, (name), { TRANSCRIBE_QUANT_LINEAR_TYPES }, \
++        ggml_tensor * _t = transcribe::weights::find_tensor(ctx_meta, (name), { TRANSCRIBE_QUANT_LINEAR_TYPES, GGML_TYPE_Q3_K }, \
+                                                             { __VA_ARGS__ }, kTag);                              \
+diff --git a/tools/transcribe-quantize/policy.cpp b/tools/transcribe-quantize/policy.cpp
+index 7c1406a..f85906e 100644
+--- a/tools/transcribe-quantize/policy.cpp
++++ b/tools/transcribe-quantize/policy.cpp
+@@ -330,2 +330,4 @@ const Preset kPresets[] = {
+      GGML_TYPE_F32, /*MOSTLY_Q5_K_M*/ 17, GGML_TYPE_Q6_K },
++    { "Q3_K_M", GGML_TYPE_Q3_K, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_Q6_K, GGML_TYPE_F32, GGML_TYPE_F16,
++     GGML_TYPE_F32, /*MOSTLY_Q3_K_M*/ 12, GGML_TYPE_Q4_K },
+     { "Q4_K_M", GGML_TYPE_Q4_K, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_Q6_K, GGML_TYPE_F32, GGML_TYPE_F16,
