@@ -50,10 +50,10 @@
 <text x="681.4" y="141.5" font-size="12" fill="#1f2328" font-weight="600">~297 MB RAM</text>
 <text x="552" y="167" font-size="12.5" fill="#1f2328" font-weight="600" text-anchor="end">Nano GGUF CPU</text>
 <text x="552" y="181" font-size="12" fill="#656d76" text-anchor="end">Windows / Linux</text>
-<rect x="562" y="157" width="127.9" height="11" rx="3" fill="#6e7781" opacity="0.45"/>
-<text x="695.9" y="166.5" font-size="12" fill="#656d76">335 MB dl</text>
+<rect x="562" y="157" width="87.1" height="11" rx="3" fill="#6e7781" opacity="0.45"/>
+<text x="655.1" y="166.5" font-size="12" fill="#656d76">228 MB Q3 (335 Q4)</text>
 <rect x="562" y="171" width="161.1" height="11" rx="3" fill="#6e7781"/>
-<text x="729.1" y="180.5" font-size="12" fill="#1f2328" font-weight="600">~422 MB RAM</text>
+<text x="729.1" y="180.5" font-size="12" fill="#1f2328" font-weight="600">~422 MB (Q4)</text>
 <text x="552" y="206" font-size="12.5" fill="#1f2328" font-weight="600" text-anchor="end">SW Cohere / Para</text>
 <text x="552" y="220" font-size="12" fill="#656d76" text-anchor="end">Superwhisper Pro</text>
 <rect x="562" y="196" width="188.6" height="11" rx="3" fill="#bf8700" opacity="0.45"/>
