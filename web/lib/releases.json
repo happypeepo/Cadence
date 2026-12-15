@@ -1,0 +1,88 @@
+[
+  {
+    "tag_name": "v0.2.1",
+    "prerelease": false,
+    "body": "Cadence turns speech into text on your computer. Hold **Alt+Space** (Option+Space on Mac), speak, then release. Once your speech files are installed, dictation works offline.",
+    "assets": [
+      {
+        "name": "Cadence-0.2.1-Q3-Linux-x64.tar.gz",
+        "size": 242507465
+      },
+      {
+        "name": "Cadence-0.2.1-Q3-Windows-x64.zip",
+        "size": 239054292
+      },
+      {
+        "name": "Cadence-0.2.1-Q3.sha256",
+        "size": 287
+      },
+      {
+        "name": "cadence-desktop-0.2.1-aarch64-apple-darwin.build.json",
+        "size": 2330
+      },
+      {
+        "name": "cadence-desktop-0.2.1-aarch64-apple-darwin.sha256",
+        "size": 212
+      },
+      {
+        "name": "cadence-desktop-0.2.1-x86_64-pc-windows-msvc.build.json",
+        "size": 1239
+      },
+      {
+        "name": "cadence-desktop-0.2.1-x86_64-pc-windows-msvc.sha256",
+        "size": 224
+      },
+      {
+        "name": "cadence-desktop-0.2.1-x86_64-unknown-linux-gnu.build.json",
+        "size": 1316
+      },
+      {
+        "name": "cadence-desktop-0.2.1-x86_64-unknown-linux-gnu.sha256",
+        "size": 322
+      },
+      {
+        "name": "cadence-desktop_0.2.1_amd64.deb",
+        "size": 16811226
+      },
+      {
+        "name": "cadence-desktop_0.2.1_x64-setup.exe",
+        "size": 10339575
+      },
+      {
+        "name": "Cadence_0.2.1_aarch64.dmg",
+        "size": 22197747
+      },
+      {
+        "name": "Cadence_0.2.1_x86_64-linux.tar.gz",
+        "size": 16796200
+      },
+      {
+        "name": "nano-Q3_K_M-text.gguf",
+        "size": 228251072
+      }
+    ]
+  },
+  {
+    "tag_name": "v0.1.0",
+    "prerelease": false,
+    "body": "First public preview (`v0.1.0`) of **Cadence** — 100% local, offline dictation built in Rust with a native `cpui` UI, macOS notch indicator, and process-isolated, hot-swappable speech engines. Free & source-available for noncommercial use (**PolyForm Noncommercial 1.0.0**).",
+    "assets": [
+      {
+        "name": "cadence-desktop_0.1.0_amd64.deb",
+        "size": 16600454
+      },
+      {
+        "name": "cadence-desktop_0.1.0_x64-setup.exe",
+        "size": 10135342
+      },
+      {
+        "name": "Cadence_0.1.0_aarch64.dmg",
+        "size": 21857242
+      },
+      {
+        "name": "Cadence_0.1.0_x86_64-linux.tar.gz",
+        "size": 16586864
+      }
+    ]
+  }
+]

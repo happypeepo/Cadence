@@ -1,0 +1,37 @@
+{
+  "decoder.onnx": {
+    "size": 36711,
+    "sha256": "f08f34ae80458cd74e5a5eae16947b8eeb0f3a569c5df50ce80955e72d35748e",
+    "url": "https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4/resolve/9cc0018099d977756fb517f2f03c118a7661b661/decoder.onnx"
+  },
+  "decoder.onnx.data": {
+    "size": 54906880,
+    "sha256": "2de24f541f534126dbda64d8d4eb2aa6dac2bcd8f210143736a7383e36d5405e",
+    "url": "https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4/resolve/9cc0018099d977756fb517f2f03c118a7661b661/decoder.onnx.data"
+  },
+  "encoder.onnx": {
+    "size": 863923,
+    "sha256": "54c4b2730e5ab9d4aa07fe8fe5f2c12d6119be672cfe2fab8a3dab5e4caff162",
+    "url": "https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4/resolve/9cc0018099d977756fb517f2f03c118a7661b661/encoder.onnx"
+  },
+  "encoder.onnx.data": {
+    "size": 237529088,
+    "sha256": "e16816f27c11cfb0eb1f18ea5b74cf679a46cbea73710607368637e0b7ef63ff",
+    "url": "https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4/resolve/9cc0018099d977756fb517f2f03c118a7661b661/encoder.onnx.data"
+  },
+  "tokenizer.json": {
+    "size": 1816684,
+    "sha256": "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+    "url": "https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit/resolve/bdc45fc5e4f804eee15b4202ae0f999e11333f8d/tokenizer.json"
+  },
+  "silero_vad.onnx": {
+    "url": "https://raw.githubusercontent.com/snakers4/silero-vad/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx",
+    "sha256": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+    "size": 2204103
+  },
+  "smart-turn-v3.2-cpu.onnx": {
+    "url": "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx",
+    "sha256": "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f",
+    "size": 8679182
+  }
+}
