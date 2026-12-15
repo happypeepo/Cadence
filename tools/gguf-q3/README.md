@@ -1,8 +1,8 @@
 # Local Cadence Nano Q3 GGUF builds
 
-These are private test bundles for Windows x64 and Linux x64. The v0.2.1 desktop executable is unchanged. Its original transcribe.cpp 0.6.0 loader rejects Q3_K tensors. The private helper enables them for Cohere v2 linear layers only. The Q3_K_M recipe uses Q3_K for 250 matrices, Q4_K for sensitive down projections, Q6_K for embeddings and higher precision where the original policy requires it. The Mac MLX files are a different format.
+These are portable previews for Windows x64 and Linux x64. The v0.2.1 desktop executable is unchanged. Its original transcribe.cpp 0.6.0 loader rejects Q3_K tensors. The bundled helper enables them for Cohere v2 linear layers only. The Q3_K_M recipe uses Q3_K for 250 matrices, Q4_K for sensitive down projections, Q6_K for embeddings and higher precision where the original policy requires it. The Mac MLX files are a different format.
 
-Extract the archive into a writable, private directory. Quit Cadence first. Use **Start Cadence Q3.cmd** on Windows or **./start-cadence-q3.sh** on Linux. These launchers redirect the settings and model directory to the extracted profile. Keep launch at login off. Automatic insertion is unavailable on these platforms. Use Copy. If the app reports a missing model, re-extract the bundle. The stock repair button still advertises the 335 MB Q4 download and has no Q3 download source. The regular v0.2.1 package is the fallback.
+Extract the archive into a writable, private directory. Quit Cadence first. Use **Start Cadence Q3.cmd** on Windows or **./start-cadence-q3.sh** on Linux. These launchers redirect the settings and model directory to the extracted profile. Keep launch at login off. Automatic insertion is unavailable on these platforms. Use Copy. If the app reports a missing model, re-extract the bundle. The stock repair button still advertises the 335 MB Q4 download and uses the Q3 release asset for repairs. The regular v0.2.1 package is the fallback.
 
 ## Rebuild locally from an Apple Silicon Mac
 
@@ -22,6 +22,7 @@ mkdir -p target/gguf-q3
 "$q/build/bin/transcribe-quantize" "$q/bf16.gguf" "$q/check.gguf" --quant Q4_K_M
 cmp "$Q4" "$q/check.gguf"
 "$q/build/bin/transcribe-quantize" "$q/bf16.gguf" target/gguf-q3/cohere-transcribe-2.0-nano-Q3_K_M.gguf --quant Q3_K_M
+uv run --no-project --python 3.12 --with gguf==0.19.0 python tools/gguf-q3/strip.py
 uv venv --python 3.12 "$q/tools"
 uv pip install --python "$q/tools/bin/python" ziglang==0.13.0
 bash tools/gguf-q3/cross.sh linux "$q"
@@ -36,9 +37,9 @@ Extract the official v0.2.1 Windows installer with 7-Zip and unpack the Linux po
 ```sh
 cp ~/.cargo/registry/src/*/anyhow-1.0.105/LICENSE-APACHE "$q/Apache-2.0.txt"
 python3 tools/gguf-q3/package.py "$q" "$WIN_DESKTOP" "$LINUX_DESKTOP"
-(cd target/gguf-q3 && shasum -a 256 -c SHA256SUMS)
+(cd target/gguf-q3/public && shasum -a 256 -c Cadence-0.2.1-Q3.sha256)
 ```
 
 ## Test scope
 
-On the Mac CPU, 50 matched FLEURS English clips gave 62 edits in 1,054 reference words with Q3 and 60 with Q4. Both returned empty text for 146 digital silence inputs each. Q3 returned text on one recording in each of 14 languages. The latter is a smoke test only. Cross-compilation ran during the benchmark, so timings are unsuitable for comparison. Neither desktop was exercised on its target operating system.
+The 228,251,072 byte model omits timestamp heads. On the Mac CPU, the text-only model matched all 700 transcripts from the full Q3 model across 14 languages with explicit language selection and verbatim mode. Desktop testing on Windows and Linux is still pending.

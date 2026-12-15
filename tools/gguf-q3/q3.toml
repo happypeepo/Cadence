@@ -3,5 +3,6 @@ family = "cohere"
 model = "models/nano-q3-gguf"
 license = "Apache-2.0"
 runtime = "gguf"
+source = "https://github.com/happypeepo/Cadence/releases/download/v0.2.1"
 [nano-q3-gguf.files]
-"cohere-transcribe-2.0-nano-Q3_K_M.gguf" = "5b21379cdca1ab769538d21e3d8f5459f916a89538c1dc57c98d1dd6f951b2ea"
+"nano-Q3_K_M-text.gguf" = "b06dff801de51751bdc252d6d13955e13214ecd6d30cf0c0f09c58a5e74427ae"

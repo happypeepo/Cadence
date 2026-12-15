@@ -1,4 +1,4 @@
-"""Assemble private portable builds with unmodified v0.2.1 desktop binaries."""
+"""Assemble portable builds with unmodified v0.2.1 desktop binaries."""
 from pathlib import Path
 import hashlib
 import shutil
@@ -9,7 +9,7 @@ import tomllib
 import zipfile
 
 HERE = Path(__file__).resolve().parent
-OUT = HERE.parents[1] / 'target/gguf-q3'
+OUT = HERE.parents[1] / 'target/gguf-q3/public'
 MODEL = tomllib.loads((HERE/'q3.toml').read_text())['nano-q3-gguf']
 NAME, SHA = next(iter(MODEL['files'].items()))
 
@@ -50,7 +50,7 @@ def package(work, desktop, windows):
         shutil.copyfile(OUT/NAME, model_dir/NAME)
         (folder/launch).write_text(script, newline='\r\n' if windows else '\n')
         (folder/launch).chmod(0o755)
-        (folder/'README.txt').write_text(f"""Cadence Q3 · {platform} x64 · private test build
+        (folder/'README.txt').write_text(f"""Cadence Q3 · {platform} x64 · portable preview
 
 Extract the entire archive to a writable local folder. Quit any running Cadence
 instance. Run {launch} from this folder. On Linux use ./start-cadence-q3.sh.
@@ -60,15 +60,16 @@ This build uses the v0.2.1 desktop and a custom CPU helper for Nano Q3_K_M.
 Use Copy to move text into other apps. The model is included. Ignore the
 standard desktop's 335 MB download/repair label, which describes Q4. If the
 model is damaged, extract a fresh copy of this archive. The Q3 file is
-282,047,520 bytes. No download source is configured for Q3.
+228,251,072 bytes. Repair uses the Q3 file on GitHub.
 
 Use a private local folder. Settings and any history you enable live inside
 profile. Never share a used profile. Leave launch at login off because it
 bypasses the portable launcher. The normal app and this build share the
-single-instance endpoint. This test build is unsigned.
+single-instance endpoint. This preview is unsigned.
 
 Model derived from CohereLabs/cohere-transcribe-2.0-nano, revision
-bb5db01cc62986c11ea68c7e141ca95a262cc35b, converted to mixed Q3_K GGUF.
+bb5db01cc62986c11ea68c7e141ca95a262cc35b, converted to mixed Q3_K GGUF
+with the timestamp heads removed for text-only dictation.
 The tokenizer and front end come from the pinned Handy GGUF. See licenses.
 """)
         licenses = folder/'licenses'
@@ -101,4 +102,4 @@ if __name__ == '__main__':
     work,win,linux = map(Path,sys.argv[1:])
     require(OUT/NAME,SHA)
     paths=[OUT/NAME,package(work,win,True),package(work,linux,False)]
-    (OUT/'SHA256SUMS').write_text(''.join(f'{digest(p)}  {p.name}\n' for p in paths))
+    (OUT/'Cadence-0.2.1-Q3.sha256').write_text(''.join(f'{digest(p)}  {p.name}\n' for p in paths))
