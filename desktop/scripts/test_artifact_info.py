@@ -11,6 +11,22 @@ from artifact_info import ROOT, check_bundle, provenance, write_metadata
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_debian_resource_directory_shares_the_binary_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binaries = root / "usr/bin"
+            resources = root / "usr/lib/cadence-desktop"
+            binaries.mkdir(parents=True)
+            resources.mkdir(parents=True)
+            for name in ("models.toml", "LICENSE"):
+                (resources / name).write_bytes((ROOT / name).read_bytes())
+            for name in ("cadence-desktop", "cadence-gguf-host"):
+                (binaries / name).write_bytes(b"fixture")
+            check_bundle(root, ROOT / "models.toml", "linux")
+            (resources / "cadence-desktop").write_bytes(b"duplicate")
+            with self.assertRaisesRegex(ValueError, "Expected one cadence-desktop"):
+                check_bundle(root, ROOT / "models.toml", "linux")
+
     def test_manifest_and_hosts_required(self):
         with tempfile.TemporaryDirectory() as temp:
             d = Path(temp)

@@ -34,7 +34,7 @@ def check_bundle(directory, manifest, platform):
         actual = resources / "models.toml"
     elif platform in ("windows", "linux"):
         def find(name):
-            files = list(directory.rglob(name))
+            files = [path for path in directory.rglob(name) if path.is_file()]
             if len(files) != 1:
                 raise ValueError(f"Expected one {name} in {directory}")
             return files[0]
