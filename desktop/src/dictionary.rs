@@ -216,6 +216,13 @@ pub struct Dictionary {
 }
 
 impl Dictionary {
+    #[cfg(target_arch = "wasm32")]
+    pub fn in_memory(config: DictionaryConfig) -> Self {
+        let matcher = ReplacementMatcher::build(&config.replacements, &[]);
+        Self { config, matcher, path: PathBuf::new(), workspace_overlay: Vec::new(), dirty: false, file_stamp: None }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn default_path() -> PathBuf {
         crate::config_dir().join("dictionary.toml")
     }
@@ -410,7 +417,7 @@ fn normalize_utterance(text: &str) -> String {
     normalized
 }
 
-fn expand_snippet_body(body: &str, clipboard_text: Option<&str>, date: &str, time: &str) -> String {
+pub(crate) fn expand_snippet_body(body: &str, clipboard_text: Option<&str>, date: &str, time: &str) -> String {
     body.replace("{{date}}", date)
         .replace("{{iso_date}}", date)
         .replace("{{time}}", time)
