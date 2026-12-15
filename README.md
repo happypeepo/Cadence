@@ -2,7 +2,9 @@
 
 Cadence is a menu-bar dictation app. Hold **Alt+Space** (Option+Space on a Mac), speak and release. Recognition runs on your computer once the speech assets are installed.
 
-**v0.2.1 is a developer preview.** This branch contains source and packaging scripts. There is no public v0.2.1 download announced here. The Apple Silicon build has been tested with recorded clips. Real application delivery, signed installation, Windows and Linux still need qualification. See the [test report](docs/v0.2.1.md) and [build instructions](CONTRIBUTING.md).
+**[Download Cadence v0.2.1](https://github.com/happypeepo/Cadence/releases/tag/v0.2.1)** · Public preview for Apple Silicon, Windows x64 and Linux x64. The Mac build is ad hoc signed and has no Apple notarization. Windows and Linux builds are unsigned. See the [earlier Mac test report](docs/v0.2.1.md) and [build instructions](CONTRIBUTING.md) for details and remaining checks.
+
+**Upgrading from v0.1?** The installed app removes its retired `models/nano-q4` cache at startup. Move any custom files out of that folder before upgrading. The separate GGUF model is unaffected. Check your microphone, storage and integration settings after upgrading.
 
 ## First dictation
 
