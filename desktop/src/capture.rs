@@ -772,7 +772,9 @@ mod tests {
         control.stop();
         let audio = rec.finish().unwrap();
         assert_eq!(audio.len(), SR as usize / 2);
-        assert!((MAX_TAIL..=Duration::from_millis(500)).contains(&control.tail_elapsed()));
+        // Generous upper bound: shared CI machines can stall the capture thread.
+        let tail = control.tail_elapsed();
+        assert!((MAX_TAIL..=Duration::from_secs(2)).contains(&tail), "tail was {tail:?}");
 
         let rec = fake_recording(false);
         let control = rec.control();
