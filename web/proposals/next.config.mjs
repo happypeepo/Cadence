@@ -1,0 +1,11 @@
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+// A separate site, so the production one never sees these pages. It shares web/ for node_modules, data and the engine.
+export default {
+  agentRules: false,
+  experimental: { agentUpgrade: false },
+  output: 'export',
+  trailingSlash: true,
+  devIndicators: false,
+  turbopack: { root: dirname(dirname(fileURLToPath(import.meta.url))) },
+}
