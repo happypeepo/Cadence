@@ -15,6 +15,7 @@ const EXIT_CANCELLED: u8 = 3;
 #[derive(Debug, PartialEq, Eq)]
 enum CliCmd {
     RunGui,
+    Transcribe { input:String, engine:String, language:Option<String>, json:bool },
     Help,
     Version,
     Control(IpcMethod),
@@ -61,6 +62,22 @@ fn parse_args(args: &[String]) -> Result<CliCmd, String> {
         "--start" => expect_no_extra(&filtered[1..], CliCmd::Control(IpcMethod::Start)),
         "--stop" => expect_no_extra(&filtered[1..], CliCmd::Control(IpcMethod::Stop)),
         "--cancel" => expect_no_extra(&filtered[1..], CliCmd::Control(IpcMethod::Cancel)),
+        "--transcribe" => {
+            let input = filtered.get(1).filter(|s| !s.starts_with("--")).ok_or("Missing WAV file or - for PCM")?;
+            let mut args = filtered[2..].iter().copied();
+            let mut language = None;
+            let mut engine = None;
+            let mut json = false;
+            while let Some(flag) = args.next() {
+                match flag {
+                    "--lang" if language.is_none() => language = Some(args.next().filter(|v|!v.starts_with('-')).ok_or("Missing language")?.into()),
+                    "--engine" if engine.is_none() => engine = Some(args.next().filter(|v|!v.starts_with('-')).ok_or("Missing engine")?.into()),
+                    "--json" if !json => json = true,
+                    _ => return Err(format!("Unexpected file option {flag}")),
+                }
+            }
+            Ok(CliCmd::Transcribe { input: input.to_string(), engine:engine.ok_or("Specify --engine MODEL")?, language, json })
+        }
         "--last" => expect_no_extra(&filtered[1..], CliCmd::Last),
         "--status" => {
             let mut json = false;
@@ -158,6 +175,8 @@ fn print_help() {
          \t--stop                            Stop dictation and transcribe\n\
          \t--cancel                          Cancel active dictation without transcribing\n\
          \t--status [--json]                 Show app/engine status\n\
+         \t--transcribe WAV --engine MODEL [--lang CODE] [--json]\n\
+         \t                                  Local 16 kHz mono PCM16 WAV or - for raw PCM stdin\n\
          \t--last                            Print the most recent saved text\n\
          \t--history [N] [--json]            Show recent N dictation entries (default 20)\n\
          \t--dictate [--no-paste] [--lang CODE] [--timeout SECS]\n\
@@ -202,6 +221,17 @@ fn run_cli(cmd: CliCmd) -> u8 {
                     eprintln!("cadence: {e}");
                     EXIT_ERR
                 }
+            }
+        }
+        CliCmd::Transcribe { input, engine, language, json } => {
+            match cadence_desktop_lib::files::transcribe(&input, &engine, language.as_deref()) {
+                Ok(text) => {
+                    if json {
+                        println!("{}", serde_json::json!({"text": text, "engine": engine, "language": language}));
+                    } else { println!("{text}"); }
+                    EXIT_OK
+                }
+                Err(e) => { eprintln!("cadence: {e:#}"); EXIT_ERR }
             }
         }
         CliCmd::Help => {
@@ -324,6 +354,13 @@ mod tests {
 
     fn s(items: &[&str]) -> Vec<String> {
         items.iter().map(|x| (*x).to_string()).collect()
+    }
+
+    #[test]
+    fn file_options_require_an_engine_and_never_route_to_dictation() {
+        assert!(parse_args(&s(&["--transcribe","audio.wav"])).is_err());
+        assert!(parse_args(&s(&["--transcribe","-","--engine","nano-q3","--start"])).is_err());
+        assert!(matches!(parse_args(&s(&["--transcribe","-","--engine","nano-q3","--lang","en","--json"])),Ok(CliCmd::Transcribe {json:true,..})));
     }
 
     #[test]
