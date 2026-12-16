@@ -37,6 +37,7 @@ fn engine_name(id: &str) -> &str {
     match id {
         "apple-speech" => "apple speech",
         "nano-q3" => "nano",
+        "nano-q3-gguf" => "nano Q3 (GGUF)",
         "nano-q4-gguf" => "nano (GGUF)",
         "nano-q4-python" => "nano (python, for testing)",
         other => other,
@@ -153,6 +154,10 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
                     app.copied_at = Some(std::time::Instant::now());
                     ui.request_repaint_after(Duration::from_millis(1600));
                 }
+                if last.text != last.raw_text && ui.button("copy original").ghost().small().clicked() {
+                    ui.copy_text(&last.raw_text);
+                    app.copied_at = None;
+                }
                 dismiss = ui.button("dismiss").ghost().small().clicked();
             });
         }
@@ -224,7 +229,12 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
                 if next.engine != app.settings.engine { next.language = None; }
             }
             if next.engine != "apple-speech" && !app.switching {
-                let size = if next.engine == "nano-q3" { "219 MB" } else { "335 MB" };
+                let size = match next.engine.as_str() {
+                    "nano-q3" => "219 MB",
+                    "nano-q3-gguf" => "228 MB",
+                    "nano-q4-gguf" => "335 MB",
+                    _ => "size varies",
+                };
                 if ui.button(format!("Download or repair model · {size}")).small().clicked() {
                     app.launch_checked(None, true);
                 }
@@ -248,6 +258,9 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
             ];
             cycle_row(ui, "idle sleep", &mut next.engine_idle_sleep_secs, &IDLE_SLEEP_OPTS);
 
+            cycle_row(ui, "remove fillers", &mut next.remove_fillers, &TOGGLES);
+            cycle_row(ui, "remove false starts", &mut next.remove_restarts, &TOGGLES);
+            ui.text("Choose English explicitly for cleanup. Skips snippets and dictionary replacements.").text_sm().muted();
             cycle_row(ui, "commands", &mut next.commands, &TOGGLES);
             ui.text("Local commands only switch language or disable wake listening.").text_sm().muted();
             cycle_row(ui, "clipboard", &mut next.allow_clipboard_snippets, &TOGGLES);

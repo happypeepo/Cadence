@@ -2,7 +2,7 @@
 use std::ffi::{c_char, c_void, CStr};
 use std::ptr;
 
-use anyhow::{ensure, Context, Result};
+use super::DeliveryError;
 use objc2::msg_send;
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool};
@@ -207,25 +207,22 @@ pub fn capture_target() -> Option<Target> {
     })
 }
 
-pub(super) fn deliver(target: &Target, text: &str) -> Result<()> {
-    let key = Owned::string("AXSelectedText").context("Cannot prepare insertion")?;
-    let value = Owned::string(text).context("Cannot prepare text")?;
+pub(super) fn deliver(target: &Target, text: &str) -> Result<(), DeliveryError> {
+    let key = Owned::string("AXSelectedText").ok_or(DeliveryError::Unavailable)?;
+    let value = Owned::string(text).ok_or(DeliveryError::Unavailable)?;
     dispatch_once(target, capture_target().as_ref(), |field| unsafe {
         AXUIElementSetAttributeValue(field.raw(), key.0, value.0)
     })
 }
 
-fn dispatch_once(target: &Target, current: Option<&Target>, write: impl FnOnce(&Element) -> i32) -> Result<()> {
-    ensure!(
-        current == Some(target),
-        "The original field or selection changed. Use Copy instead."
-    );
-    // Write to the recorded element, never to whichever field happens to be frontmost now.
-    // An AX timeout is ambiguous. Sending another edit could duplicate the first write.
-    ensure!(
-        write(&target.field) == 0,
-        "Couldn't verify insertion. Check the original field before copying."
-    );
+fn dispatch_once(target: &Target, current: Option<&Target>, write: impl FnOnce(&Element) -> i32) -> Result<(), DeliveryError> {
+    if current != Some(target) {
+        return Err(DeliveryError::Changed);
+    }
+    // A failed AX response may follow a successful write. Never retry.
+    if write(&target.field) != 0 {
+        return Err(DeliveryError::Uncertain);
+    }
     Ok(())
 }
 
@@ -331,7 +328,7 @@ mod tests {
         ];
         for i in 0..1000 {
             let changed = choices[i % choices.len()].as_ref();
-            assert!(dispatch_once(&base, changed, |_| panic!("wrong destination")).is_err());
+            assert_eq!(dispatch_once(&base, changed, |_| panic!("wrong destination")), Err(DeliveryError::Changed));
             let mut calls = 0;
             let status = if i % 2 == 0 { 0 } else { -25204 }; // ambiguous AX failure
             let result = dispatch_once(&base, Some(&base), |field| {
@@ -340,7 +337,7 @@ mod tests {
                 status
             });
             assert_eq!(calls, 1);
-            assert_eq!(result.is_ok(), status == 0);
+            assert_eq!(result, if status == 0 { Ok(()) } else { Err(DeliveryError::Uncertain) });
         }
     }
 }

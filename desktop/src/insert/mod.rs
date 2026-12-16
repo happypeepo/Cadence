@@ -1,7 +1,24 @@
 //! Automatic delivery is only supported when the *original field* can be addressed.
 //! Window-level or synthetic keyboard events can reach a different field after a focus change.
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DeliveryError {
+    Unavailable,
+    Changed,
+    Uncertain,
+}
+
+impl DeliveryError {
+    pub(crate) fn message(&self) -> &'static str {
+        match self {
+            Self::Unavailable => "No verified editable field. Use Copy.",
+            Self::Changed => "The original field or selection changed. Use Copy.",
+            Self::Uncertain => "Insertion may have succeeded. Check the original field before copying.",
+        }
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -47,7 +64,13 @@ pub fn insert(text: &str) -> Result<()> {
 }
 
 pub fn paste_to_target(target: &Target, text: &str) -> Result<()> {
-    ensure!(!text.is_empty(), "No text to insert");
+    dispatch(target, text).map_err(|error| anyhow::anyhow!(error.message()))
+}
+
+pub(crate) fn dispatch(target: &Target, text: &str) -> Result<(), DeliveryError> {
+    if text.is_empty() {
+        return Err(DeliveryError::Unavailable);
+    }
     #[cfg(target_os = "macos")]
     return macos::deliver(target, text);
     #[cfg(not(target_os = "macos"))]

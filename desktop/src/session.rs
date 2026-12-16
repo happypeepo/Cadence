@@ -355,6 +355,11 @@ impl Cadence {
                 _ => {}
             }
         }
+        let mut clean = local && !empty && !command
+            && (self.settings.remove_fillers || self.settings.remove_restarts)
+            && s.language.as_deref().is_some_and(|lang| {
+                lang.split(['-', '_']).next().is_some_and(|code| code.eq_ignore_ascii_case("en"))
+            });
         if !empty && !command && self.settings.dictionary {
             self.dictionary.reload_if_changed();
             let needs_clip = local
@@ -369,13 +374,18 @@ impl Cadence {
                 self.note = Some("Clipboard snippet unavailable. Review the spoken text.".into());
                 allow_delivery = false;
             } else if local {
-                last.text = self.dictionary.apply(&last.text, clip.as_deref()).text;
+                let applied = self.dictionary.apply(&last.text, clip.as_deref());
+                clean &= applied.matched_snippet.is_none() && applied.replacements_applied == 0;
+                last.text = applied.text;
                 if needs_clip {
                     s.retain = false;
                 }
             } else {
                 last.text = self.dictionary.replace_words(&last.text).text;
             }
+        }
+        if clean && allow_delivery {
+            last.text = cleanup::clean(&last.text, self.settings.remove_fillers, self.settings.remove_restarts);
         }
         let previous_outcome = self.outcome;
         self.outcome = if empty || last.text.is_empty() {
@@ -386,18 +396,25 @@ impl Cadence {
             match &s.output {
                 Output::ReturnOnly => "returned",
                 Output::Practice => "practice",
-                Output::Insert(Some(target))
-                    if allow_delivery && insert::paste_to_target(target, &last.text).is_ok() =>
-                {
-                    "dispatched"
-                }
-                Output::Insert(_) => {
-                    if allow_delivery {
-                        self.note = Some("Check the destination before copying. Insertion could not be verified.".into());
+                Output::Insert(target) if allow_delivery => {
+                    use insert::DeliveryError;
+                    match target.as_ref().ok_or(DeliveryError::Unavailable)
+                        .and_then(|t| insert::dispatch(t, &last.text))
+                    {
+                        Ok(()) => "dispatched",
+                        Err(error) => {
+                            self.note = Some(error.message().into());
+                            if error == DeliveryError::Uncertain {
+                                self.notch_message("Check original field");
+                                "check destination"
+                            } else {
+                                self.notch_message("Text ready in Cadence");
+                                "ready to copy"
+                            }
+                        }
                     }
-                    self.notch_message("Text ready in Cadence");
-                    "ready to copy"
                 }
+                Output::Insert(_) => "ready to copy",
             }
         };
         if let Some(reply) = s.reply.take() {

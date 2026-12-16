@@ -9,6 +9,7 @@
 pub mod audio_out;
 pub mod autostart;
 pub mod capture;
+mod cleanup;
 pub mod commands;
 pub mod dictionary;
 pub mod engine;
@@ -2590,6 +2591,61 @@ mod tests {
     fn transcript(text: &str) -> Result<(Last, Option<Vec<f32>>), String> {
         Ok((Last { text: text.into(), raw_text: text.into(), audio_s: 1.0, engine_ms: 1.0,
             stop_to_text_ms: 1.0, tail_ms: 0.0, segments: 1 }, None))
+    }
+
+    #[test]
+    fn english_cleanup_only_changes_local_ordinary_dictation() {
+        let mut app = Cadence::new();
+        app.settings = Settings::default();
+        app.settings.dictionary = false;
+        app.settings.sound_cues = false;
+        let raw = "Um, I I agree.";
+        for (language, source, output, enabled, expected) in [
+            (Some("en"), UtteranceSource::Hotkey, Output::Insert(None), false, raw),
+            (Some("en-US"), UtteranceSource::Hotkey, Output::Insert(None), true, "I agree."),
+            (Some("en"), UtteranceSource::WakeWord, Output::Insert(None), true, "I agree."),
+            (None, UtteranceSource::Hotkey, Output::Insert(None), true, raw),
+            (Some("fr"), UtteranceSource::Hotkey, Output::Insert(None), true, raw),
+            (Some("en"), UtteranceSource::Mcp, Output::ReturnOnly, true, raw),
+            (Some("en"), UtteranceSource::Cli, Output::Insert(None), true, raw),
+            (Some("en"), UtteranceSource::Hotkey, Output::Practice, true, raw),
+        ] {
+            app.settings.remove_fillers = enabled;
+            app.settings.remove_restarts = enabled;
+            let mut s = session(1, Stage::Decoding);
+            s.language = language.map(str::to_owned);
+            s.source = source;
+            s.output = output;
+            app.session = Some(s);
+            app.complete(1, transcript(raw));
+            let last = app.last.as_ref().unwrap();
+            assert_eq!(last.raw_text, raw);
+            assert_eq!(last.text, expected);
+        }
+    }
+
+    #[test]
+    fn cleanup_preserves_snippets_and_dictionary_replacements() {
+        let mut app = Cadence::new();
+        app.settings = Settings::default();
+        app.settings.dictionary = true;
+        app.settings.remove_fillers = true;
+        app.settings.remove_restarts = true;
+        app.settings.commands = false;
+        app.dictionary = Dictionary::load(std::env::temp_dir()
+            .join(format!("cad-cleanup-{}", std::process::id())).join("dictionary.toml"));
+        app.dictionary.add_snippet("example".into(), "Um, I I agree.".into(), false);
+        app.dictionary.add_replacement(vec!["sample".into()], "Um, I I agree.".into(), false);
+        for raw in ["example", "sample"] {
+            let mut s = session(1, Stage::Decoding);
+            s.language = Some("en".into());
+            s.source = UtteranceSource::Hotkey;
+            s.output = Output::Insert(None);
+            app.session = Some(s);
+            app.complete(1, transcript(raw));
+            assert_eq!(app.last.as_ref().unwrap().text, "Um, I I agree.");
+            assert_eq!(app.outcome, "ready to copy");
+        }
     }
 
     #[test]
