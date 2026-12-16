@@ -1,7 +1,7 @@
 //! Recording indicator around the MacBook camera notch, modelled on Megaphone's overlay (MIT).
 //!
 //! A borderless, non-activating panel at screen-saver level, as tall as the menu bar so nothing hangs below it.
-//! On a notched screen it spans the notch plus a wing on each side: mic-level bars on the left, a red dot
+//! On a notched screen it spans the notch plus a wing on each side: glowing gold mic-level bars on the left, a red dot
 //! (recording) or a spinner (transcribing) on the right, black in the middle so the cutout hides the seam.
 //! Without a notch the same content is a small pill centred at the top. Errors drop down as a wider pill.
 //!
@@ -70,7 +70,7 @@ mod mac {
     use objc2_app_kit::{
         NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSBackingStoreType,
         NSButton, NSColor, NSControlSize, NSFont, NSPanel, NSProgressIndicator, NSProgressIndicatorStyle, NSScreen,
-        NSScreenSaverWindowLevel, NSTextAlignment, NSTextField, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
+        NSScreenSaverWindowLevel, NSShadow, NSTextAlignment, NSTextField, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
     };
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
     use objc2_quartz_core::CACornerMask;
@@ -177,7 +177,15 @@ mod mac {
             panel.setContentView(Some(&content));
 
             let white = NSColor::whiteColor();
-            let bars: Vec<_> = (0..5).map(|_| layer_view(mtm, &white, 1.5)).collect();
+            let gold = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.75, 0.36, 1.0);
+            // A still halo that follows each bar. Set on the view: AppKit clears a shadow set on its layer.
+            let glow = NSShadow::new();
+            glow.setShadowColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.55, 0.16, 1.0)));
+            glow.setShadowBlurRadius(4.0);
+            let bars: Vec<_> = (0..5).map(|_| layer_view(mtm, &gold, 1.5)).collect();
+            for bar in &bars {
+                bar.setShadow(Some(&glow));
+            }
             let dot = layer_view(mtm, &NSColor::systemRedColor(), 4.0);
             let stop_square = layer_view(mtm, &white, 1.0);
             stop_square.setHidden(true);
