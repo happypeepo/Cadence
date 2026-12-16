@@ -15,7 +15,9 @@ impl DeliveryError {
         match self {
             Self::Unavailable => "No verified editable field. Use Copy.",
             Self::Changed => "The original field or selection changed. Use Copy.",
-            Self::Uncertain => "Insertion may have succeeded. Check the original field before copying.",
+            Self::Uncertain => {
+                "Insertion may have succeeded. Check the original field before copying."
+            }
         }
     }
 }
@@ -25,17 +27,29 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::bundle_id;
 #[cfg(target_os = "macos")]
-pub use macos::{accessibility_trusted, capture_target, clipboard_text, request_accessibility, Target};
+pub use macos::{
+    accessibility_trusted, capture_target, clipboard_text, request_accessibility, Target,
+};
 
 // Keep the Wayland discovery tests. The legacy key-injection backends are intentionally
 // disconnected until they can validate a specific destination.
+#[cfg(target_os = "linux")]
+mod atspi;
 #[cfg(test)]
 mod linux;
+#[cfg(windows)]
+mod win_edit;
 
 #[cfg(not(target_os = "macos"))]
 mod manual {
+    #[cfg(target_os = "linux")]
+    pub use super::atspi::{capture_target, Target};
+    #[cfg(windows)]
+    pub use super::win_edit::{capture_target, Target};
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub enum Target {}
 
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub fn capture_target() -> Option<Target> {
         None
     }
@@ -75,7 +89,11 @@ pub(crate) fn dispatch(target: &Target, text: &str) -> Result<(), DeliveryError>
     }
     #[cfg(target_os = "macos")]
     return macos::deliver(target, text);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    return win_edit::deliver(target, text);
+    #[cfg(target_os = "linux")]
+    return atspi::deliver(target, text);
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     match *target {}
 }
 

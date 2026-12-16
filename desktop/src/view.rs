@@ -176,7 +176,9 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
                 if ui.button("Request Accessibility access").small().clicked() { crate::insert::request_accessibility(); }
             }
             #[cfg(not(target_os = "macos"))]
-            ui.text("Use Copy for manual insertion on this platform.").muted();
+            ui.text(if std::env::var_os("CADENCE_EXPERIMENTAL_INSERT").as_deref() == Some(std::ffi::OsStr::new("1")) {
+                "Experimental insertion for supported plain fields. Check the destination before copying."
+            } else { "Use Copy for manual insertion on this platform." }).muted();
             if app.modkey.is_none() {
                 ui.text("Global Escape and modifier keys unavailable. Use Stop or Cancel here.").muted();
             }
