@@ -160,3 +160,4 @@
   .rivals .charts, .numbers .charts { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding-left: var(--x); margin: 0 calc(-1 * var(--x)); padding: 0 var(--x); scrollbar-width: none; & section { flex: 0 0 84%; scroll-snap-align: start; } } }
 @media (max-width: 640px) { .root .charts section:last-child { flex-basis: 62%; } }
 @media (min-width: 1001px) { .root .charts section:not(:last-child) { & ul { gap: 9px; } & li { grid-template-columns: 12.6em minmax(0, 1fr) 3.9em; align-items: center; gap: 12px; } & li > i { grid-area: 1 / 2; } & li > span { grid-area: 1 / 1; } & strong { grid-area: 1 / 3; text-align: right; } & h3 { margin-bottom: 16px; } & ul + h4 { margin-top: 18px; } & h4 { margin-bottom: 8px; } } }
+@media (max-width: 360px) { .root .title h1 { font-size: 2.75rem; } .root .head .grab { display: none; } }

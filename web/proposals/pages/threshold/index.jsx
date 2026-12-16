@@ -46,11 +46,11 @@ export default function Threshold() {
   }, [])
   const speaking = s.heard
   return (
-    <Shell title="Cadence: let there be words" about="Cadence turns what you say into text on your own computer. Private, free for personal use, and it works without the internet.">
+    <Shell title="Cadence: keyboards are optional" about="Cadence turns what you say into text on your own computer. Private, free for personal use, and it works without the internet.">
       <section className={css.hero}>
         <Wall level={s.level} ground={0.5} groundPhone={0.73} dolly={() => clamp(scrollY / innerHeight) * 0.5} />
         <div className={css.title}>
-          <h1 data-away={speaking || undefined}>{['Let', 'there', 'be', 'words.'].map((w, i) => <span key={w}><i style={{ '--i': i }}>{w}</i> </span>)}</h1>
+          <h1 data-away={speaking || undefined}>{['Keyboards', 'are', 'optional.'].map((w, i) => <span key={w}><i style={{ '--i': i }}>{w}</i> </span>)}</h1>
           <p aria-hidden={!speaking} data-on={speaking || undefined}>{s.words.map((w, i) => <span key={i} data-on={i < s.shown || undefined}>{w.word} </span>)}</p>
         </div>
         <div className={css.lead}>
