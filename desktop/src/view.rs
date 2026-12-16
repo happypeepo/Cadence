@@ -75,7 +75,7 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
 
         ui.tabs(
             &mut app.tab,
-            &[(Tab::Home, "home"), (Tab::History, "history"), (Tab::Dictionary, "dictionary")],
+            &[(Tab::Home, "home"), (Tab::History, "history"), (Tab::Dictionary, "dictionary"), (Tab::Tools, "tools")],
         )
         .line();
 
@@ -85,14 +85,60 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
                 Tab::Dictionary => {
                     app.dictionary.reload_if_changed();
                 }
-                Tab::Home => {}
+                Tab::Home | Tab::Tools => {}
             }
         }
 
         match app.tab {
+            Tab::Tools => draw_tools(app, ui),
             Tab::Home => draw_home(app, ui, &keys_text, &t, ok, bad),
             Tab::History => draw_history(app, ui, ok, bad),
             Tab::Dictionary => draw_dictionary(app, ui, bad),
+        }
+    });
+}
+
+fn draw_tools(app: &mut Cadence, ui: &mut Ui<'_>) {
+    ui.scroll().w_fill().h_fill().gap(8).children(|ui| {
+        let busy = app.tools.active.is_some();
+        ui.text("File transcription").font_semibold();
+        ui.text("Local mono 16 kHz PCM16 WAV · uses the Nano engine and language selected on Home.").muted();
+        ui.text_input(&mut app.tools.path).placeholder("Full path to a WAV file").w_fill();
+        if ui.button("Transcribe file").disabled(busy || app.tools.path.is_empty()).clicked() {
+            app.start_tool(false);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            ui.text("Writing preview · Apple Intelligence on this Mac").font_semibold();
+            ui.text("Requires macOS 26 and an available on-device model. Check names and meaning before copying.").muted();
+            if ui.button("Use last dictation").disabled(busy || app.last.is_none()).small().clicked() {
+                app.tools.source = app.last.as_ref().unwrap().text.clone();
+            }
+            ui.textarea(&mut app.tools.source).placeholder("Paste text to edit").multiline(4).w_fill();
+            ui.row().gap(4).children(|ui| {
+                for (label,task) in [("Clean","Correct grammar and remove fillers."),("Shorten","Make concise."),("Bullets","Organize into bullet points."),("Email","Format as a professional email.")] {
+                    if ui.button(label).small().disabled(busy).clicked() { app.tools.task=task.into(); }
+                }
+            });
+            ui.text_input(&mut app.tools.task).placeholder("Custom instruction").w_fill();
+            if ui.button("Preview rewrite").disabled(busy || app.tools.source.is_empty() || app.tools.task.is_empty()).clicked() {
+                app.start_tool(true);
+            }
+        }
+        if busy && ui.button("Cancel job").clicked() { app.tools.cancel(); }
+        ui.text(&app.tools.status).muted();
+        if !app.tools.result.is_empty() {
+            ui.text(&app.tools.result).selectable();
+            if ui.button("Copy result").clicked() { ui.copy_text(&app.tools.result); }
+            ui.text_input(&mut app.tools.save_path).placeholder("New file path · .txt, .md or .json").w_fill();
+            if ui.button("Save as new file").clicked() {
+                app.tools.status=match app.tools.export(){ Ok(())=>"Saved".into(),Err(e)=>format!("{e:#}") };
+            }
+        }
+        ui.text("Tools skip history. Clear to discard inputs and preview.").muted();
+        if ui.button("Clear tools").clicked() {
+            app.tools.cancel();
+            app.tools=Default::default();
         }
     });
 }

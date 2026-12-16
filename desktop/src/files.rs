@@ -79,6 +79,20 @@ fn stream(mut input: impl Read, mut consume: impl FnMut(&[f32]) -> Result<()>) -
 }
 
 pub fn transcribe(input: &str, engine: &str, language: Option<&str>) -> Result<String> {
+    run(input, engine, language, |seconds| {
+        if seconds > 0. {
+            eprintln!("Processed {seconds:.1} s");
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn run(
+    input: &str,
+    engine: &str,
+    language: Option<&str>,
+    mut progress: impl FnMut(f64) -> Result<()>,
+) -> Result<String> {
     let reader: Box<dyn Read> = if input == "-" {
         Box::new(std::io::stdin().lock())
     } else {
@@ -99,6 +113,7 @@ pub fn transcribe(input: &str, engine: &str, language: Option<&str>) -> Result<S
     entry
         .verify_cached(&root)
         .context("Install or repair this model in Cadence first")?;
+    progress(0.)?;
     let mut host = EngineHost::start(entry, &root, &p.hosts, Duration::from_secs(60))?;
     Speech::from_info(&host.info()?)
         .check(language)
@@ -106,6 +121,7 @@ pub fn transcribe(input: &str, engine: &str, language: Option<&str>) -> Result<S
     let mut parts = Vec::new();
     let mut samples = 0;
     stream(reader, |pcm| {
+        progress(samples as f64 / segment::SR as f64)?;
         samples += pcm.len();
         if pcm.iter().any(|v| *v != 0.) {
             let reply = host.transcribe(pcm, language)?;
@@ -114,8 +130,7 @@ pub fn transcribe(input: &str, engine: &str, language: Option<&str>) -> Result<S
             };
             parts.push(text.to_owned());
         }
-        eprintln!("Processed {:.1} s", samples as f64 / segment::SR as f64);
-        Ok(())
+        progress(samples as f64 / segment::SR as f64)
     })?;
     Ok(segment::join_segments(
         parts.iter().map(String::as_str),

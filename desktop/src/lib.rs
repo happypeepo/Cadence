@@ -11,6 +11,7 @@ pub mod autostart;
 pub mod capture;
 mod cleanup;
 mod writing;
+mod tools;
 pub mod commands;
 pub mod dictionary;
 pub mod engine;
@@ -75,6 +76,7 @@ pub enum Tab {
     Home,
     History,
     Dictionary,
+    Tools,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -187,6 +189,8 @@ pub enum EngineState {
 }
 
 enum Msg {
+    FileProgress(Arc<AtomicBool>, f64),
+    ToolDone(Arc<AtomicBool>, Result<String,String>),
     Hotkey(bool),
     StopRecording,
     CancelRecording,
@@ -504,6 +508,7 @@ pub struct Cadence {
     pub engines: Vec<String>,
     pub microphones: Vec<String>,
     pub engine: EngineState,
+    tools: tools::Tools,
     session: Option<Session>,
     outcome: &'static str,
     retry_gen: u64,
@@ -619,6 +624,7 @@ impl Cadence {
             engines,
             microphones: capture::devices(),
             engine: EngineState::Starting,
+            tools: Default::default(),
             session: None,
             outcome: "",
             retry_gen: 0,
@@ -1571,6 +1577,7 @@ impl Cadence {
     fn handle(&mut self, msg: Msg, app: &mut AppControl<'_>) {
         match msg {
             Msg::Menu(id) if id == "quit" => {
+                self.tools.cancel();
                 self.esc_enabled.store(false, Ordering::Relaxed);
                 self.media_guard = None;
                 self.audio_out.stop_playback();
@@ -1824,6 +1831,12 @@ impl Cadence {
 
     fn handle_state(&mut self, msg: Msg) {
         match msg {
+            Msg::FileProgress(job, seconds) => {
+                if self.tools.active.as_ref().is_some_and(|j| Arc::ptr_eq(j, &job)) {
+                    self.tools.status = format!("Processed {seconds:.1} seconds");
+                }
+            }
+            Msg::ToolDone(job, result) => self.tools.update(job, result),
             Msg::Menu(_) | Msg::Ipc(_, _) => {}
             Msg::Hotkey(pressed) => self.on_hotkey(pressed),
             Msg::StopRecording => self.stop_dictation(),
