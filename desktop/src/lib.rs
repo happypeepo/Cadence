@@ -12,6 +12,8 @@ pub mod capture;
 mod cleanup;
 mod writing;
 mod tools;
+#[cfg(target_os = "macos")]
+mod rewrite;
 pub mod commands;
 pub mod dictionary;
 pub mod engine;
@@ -191,6 +193,9 @@ pub enum EngineState {
 enum Msg {
     FileProgress(Arc<AtomicBool>, f64),
     ToolDone(Arc<AtomicBool>, Result<String,String>),
+    #[cfg(target_os = "macos")]
+    RewriteExpired(Instant),
+    GlobalKey(u32, bool),
     Hotkey(bool),
     StopRecording,
     CancelRecording,
@@ -580,6 +585,8 @@ pub struct Cadence {
     tray: Option<TrayIcon>,
     last_tray: Option<(&'static str, &'static str)>,
     hotkeys: Option<GlobalHotKeyManager>,
+    #[cfg(target_os = "macos")]
+    rewrite_key: Option<(HotKey, Instant, bool)>,
     hotkey: Option<HotKey>,
     notch: Rc<RefCell<Option<Notch>>>,
     #[cfg(target_os = "macos")]
@@ -693,6 +700,8 @@ impl Cadence {
             tray: None,
             last_tray: None,
             hotkeys: None,
+            #[cfg(target_os = "macos")]
+            rewrite_key: None,
             hotkey: None,
             notch: Rc::new(RefCell::new(None)),
             #[cfg(target_os = "macos")]
@@ -730,7 +739,7 @@ impl Cadence {
         let send = self.send();
         MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| send(Msg::Menu(e.id.0)))));
         let send = self.send();
-        GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| send(Msg::Hotkey(e.state == HotKeyState::Pressed))));
+        GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| send(Msg::GlobalKey(e.id, e.state == HotKeyState::Pressed))));
 
         let menu = Menu::new();
         let _ = menu.append(&MenuItem::with_id("open", "Open Cadence", true, None));
@@ -841,6 +850,10 @@ impl Cadence {
                 }
                 let manager = self.hotkeys.as_ref().ok_or("global hotkeys unavailable")?;
                 let key = HotKey::from_str(&acc).map_err(|e| format!("{acc}: {e}"))?;
+                #[cfg(target_os = "macos")]
+                if self.rewrite_key.is_some_and(|(k, _, _)| k.id() == key.id()) {
+                    return Err("Finish selection capture before assigning this shortcut.".into());
+                }
                 if let Some(old) = self.hotkey.take() {
                     let _ = manager.unregister(old);
                 }
@@ -1606,6 +1619,10 @@ impl Cadence {
                 let _ = reply.send(Ok(json!({ "ok": true })));
             }
             Msg::Ipc(method, reply) => self.handle_ipc(method, reply),
+            #[cfg(target_os = "macos")]
+            Msg::GlobalKey(id, pressed) if self.rewrite_key.is_some_and(|(key,_,_)| key.id() == id) => {
+                if pressed { self.rewrite_shortcut(app); }
+            }
             other => self.handle_state(other),
         }
     }
@@ -1840,6 +1857,16 @@ impl Cadence {
             }
             Msg::ToolDone(job, result) => self.tools.update(job, result),
             Msg::Menu(_) | Msg::Ipc(_, _) => {}
+            #[cfg(target_os = "macos")]
+            Msg::RewriteExpired(start) => {
+                if self.rewrite_key.is_some_and(|(_, active, _)| active == start) {
+                    self.disarm_rewrite();
+                    self.tools.status = "Shortcut expired. No changes made.".into();
+                }
+            }
+            Msg::GlobalKey(id, pressed) => {
+                if self.hotkey.is_some_and(|key| key.id() == id) { self.on_hotkey(pressed); }
+            }
             Msg::Hotkey(pressed) => self.on_hotkey(pressed),
             Msg::StopRecording => self.stop_dictation(),
             Msg::CancelRecording => self.cancel_dictation(),
@@ -2530,6 +2557,10 @@ impl App for Cadence {
         while let Ok(msg) = self.rx.try_recv() {
             self.handle(msg, app);
         }
+        #[cfg(target_os = "macos")]
+        if self.rewrite_key.is_some() && (self.tab != Tab::Tools || self.session.is_some()) {
+            self.disarm_rewrite();
+        }
         self.sync_tray_and_pill(app);
         // Overridden, so closing the window leaves the app running in the menu bar.
     }
@@ -2620,6 +2651,35 @@ mod tests {
     fn transcript(text: &str) -> Result<(Last, Option<Vec<f32>>), String> {
         Ok((Last { text: text.into(), raw_text: text.into(), audio_s: 1.0, engine_ms: 1.0,
             stop_to_text_ms: 1.0, tail_ms: 0.0, segments: 1 }, None))
+    }
+
+    #[test]
+    fn rewrite_instruction_never_dispatches_or_enters_history() {
+        let mut app = Cadence::new();
+        app.settings.commands = true;
+        app.settings.history_enabled = true;
+        app.settings.wake_word = true;
+        let mut s = session(1, Stage::Decoding);
+        s.source = UtteranceSource::Hotkey;
+        s.output = Output::Instruction;
+        app.session = Some(s);
+        app.complete(1, transcript("stop listening"));
+        assert_eq!(app.tools.task, "stop listening");
+        assert!(app.settings.wake_word && app.last.is_none());
+        assert!(app.history.as_ref().is_none_or(|h|h.lock().unwrap().entries().is_empty()));
+    }
+
+    #[test]
+    fn cancelled_instruction_never_replaces_a_draft() {
+        let mut app = Cadence::new();
+        app.tools.task = "keep".into();
+        let mut s = session(1, Stage::Cancelling);
+        s.source = UtteranceSource::Hotkey;
+        s.output = Output::Instruction;
+        app.session = Some(s);
+        app.complete(1, transcript("late response"));
+        assert_eq!(app.tools.task, "keep");
+        assert!(app.session.is_none() && app.last.is_none());
     }
 
     #[test]

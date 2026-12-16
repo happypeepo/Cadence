@@ -14,6 +14,7 @@ pub(super) enum Stage {
 pub(super) enum Output {
     ReturnOnly,
     Practice,
+    Instruction,
     Insert(Option<insert::Target>),
 }
 
@@ -76,7 +77,7 @@ impl Cadence {
     fn admit(&mut self, source: UtteranceSource, language: Option<String>, output: Output) -> u64 {
         self.dictate_gen += 1;
         let id = self.dictate_gen;
-        let retain = self.settings.history_enabled && !matches!(output, Output::Practice);
+        let retain = self.settings.history_enabled && !matches!(output, Output::Practice | Output::Instruction);
         let style = self.settings.style;
         #[cfg(target_os = "macos")]
         let style = if !self.settings.profiles.is_empty()
@@ -309,7 +310,7 @@ impl Cadence {
             self.pressed_at = Some(Instant::now());
         }
         if self.session.as_ref().is_some_and(|s| {
-            s.source != UtteranceSource::Hotkey || matches!(s.output, Output::Practice)
+            s.source != UtteranceSource::Hotkey || matches!(s.output, Output::Practice | Output::Instruction)
         }) {
             return;
         }
@@ -345,6 +346,16 @@ impl Cadence {
                 return;
             }
         };
+        if matches!(s.output, Output::Instruction) {
+            self.tools.task.clear();
+            if last.raw_text.trim().is_empty() || last.raw_text.len() > 500 {
+                self.tools.status = "Try a shorter spoken instruction.".into();
+            } else {
+                self.tools.task = last.raw_text;
+                self.tools.status = "Review the instruction, then choose Preview rewrite.".into();
+            }
+            return;
+        }
         let process_start = Instant::now();
         let mut command = false;
         let mut allow_delivery = true;
@@ -419,6 +430,7 @@ impl Cadence {
             match &s.output {
                 Output::ReturnOnly => "returned",
                 Output::Practice => "practice",
+                Output::Instruction => unreachable!("instruction was handled separately"),
                 Output::Insert(target) if allow_delivery => {
                     use insert::DeliveryError;
                     match target.as_ref().ok_or(DeliveryError::Unavailable)

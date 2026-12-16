@@ -25,6 +25,9 @@ unsafe extern "C" {
     fn CFRelease(value: Ref);
     fn CFEqual(a: Ref, b: Ref) -> u8;
     fn CFGetTypeID(value: Ref) -> usize;
+    fn CFStringGetTypeID() -> usize;
+    fn CFStringGetLength(value: Ref) -> isize;
+    fn CFStringGetCString(value: Ref, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
     fn CFStringCreateWithBytes(alloc: Ref, bytes: *const u8, len: isize, encoding: u32, external: u8) -> Ref;
     static kCFBooleanTrue: Ref;
 }
@@ -219,6 +222,57 @@ pub fn capture_target() -> Option<Target> {
     })
 }
 
+// Only invoked by an explicit rewrite shortcut. Never ask AX for the full document.
+fn selected_string(value: &Owned, units: isize) -> Option<String> {
+    if !(1..=6000).contains(&units) { return None; }
+    let mut buf = [0_u8; 6001];
+    unsafe {
+        if CFGetTypeID(value.0) != CFStringGetTypeID() || CFStringGetLength(value.0) != units
+            || CFStringGetCString(value.0, buf.as_mut_ptr().cast(), buf.len() as isize, CF_UTF8) == 0 {
+            return None;
+        }
+    }
+    let s = CStr::from_bytes_until_nul(&buf).ok()?.to_str().ok()?;
+    (!s.trim().is_empty() && s.encode_utf16().count() == units as usize).then(|| s.to_owned())
+}
+
+fn read_selection(target: &Target) -> Option<String> {
+    let n = target.selection.length;
+    if !(1..=6000).contains(&n) { return None; }
+    selected_string(&target.field.attr("AXSelectedText").ok()?, n)
+}
+
+pub(crate) fn capture_selection() -> Option<(Target, String)> {
+    let target = capture_target()?;
+    let original = read_selection(&target)?;
+    if capture_target().as_ref()? != &target { return None; }
+    Some((target, original))
+}
+
+pub(crate) fn replace_selection(target: &Target, original: &str, text: &str) -> Result<(), DeliveryError> {
+    if text.trim().is_empty() || text.contains(char::from(0)) || text.len() > 6000 {
+        return Err(DeliveryError::Unavailable);
+    }
+    let key = Owned::string("AXSelectedText").ok_or(DeliveryError::Unavailable)?;
+    let value = Owned::string(text).ok_or(DeliveryError::Unavailable)?;
+    replace_once(target, capture_target().as_ref(), original, read_selection, |field| unsafe {
+        AXUIElementSetAttributeValue(field.raw(), key.0, value.0)
+    })
+}
+
+fn replace_once(
+    target: &Target,
+    current: Option<&Target>,
+    original: &str,
+    read: impl FnOnce(&Target) -> Option<String>,
+    write: impl FnOnce(&Element) -> i32,
+) -> Result<(), DeliveryError> {
+    if current != Some(target) || original.is_empty() || read(target).as_deref() != Some(original) {
+        return Err(DeliveryError::Changed);
+    }
+    dispatch_once(target, current, write)
+}
+
 pub(super) fn deliver(target: &Target, text: &str) -> Result<(), DeliveryError> {
     let key = Owned::string("AXSelectedText").ok_or(DeliveryError::Unavailable)?;
     let value = Owned::string(text).ok_or(DeliveryError::Unavailable)?;
@@ -300,6 +354,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn selection_is_exact_bounded_and_unicode_safe() {
+        for s in ["hello", "😄 Å漢字", "a\nb", "é"] {
+            let value = Owned::string(s).unwrap();
+            let n = s.encode_utf16().count() as isize;
+            assert_eq!(selected_string(&value, n).as_deref(), Some(s));
+            assert!(selected_string(&value, n+1).is_none());
+        }
+        for s in ["", "  ", "a\0b", &"a".repeat(6001), &"é".repeat(3001)] {
+            assert!(selected_string(&Owned::string(s).unwrap(), s.encode_utf16().count() as isize).is_none());
+        }
+    }
+
+    #[test]
     fn excludes_password_manager_and_temporary_clipboard_items() {
         for ty in [
             "org.nspasteboard.TransientType",
@@ -330,6 +397,22 @@ mod tests {
         assert!(base != target(10, 11, 12, 8, 0));
         assert!(base != target(10, 11, 12, 7, 2));
 
+        let selection = target(10, 11, 12, 7, 3);
+        for text in [None, Some("new".to_string())] {
+            assert_eq!(replace_once(&selection, Some(&selection), "old", |_| text,
+                |_| panic!("changed text must not be written")), Err(DeliveryError::Changed));
+        }
+        assert_eq!(replace_once(&selection, Some(&base), "old",
+            |_| panic!("must not read a changed field"), |_| panic!("unexpected write")), Err(DeliveryError::Changed));
+        for status in [0, -25204] {
+            let mut calls = 0;
+            let outcome = replace_once(&selection, Some(&selection), "old", |_| Some("old".into()), |_| {
+                calls += 1;
+                status
+            });
+            assert_eq!(calls, 1);
+            assert_eq!(outcome, if status == 0 { Ok(()) } else { Err(DeliveryError::Uncertain) });
+        }
         let choices = [
             None, // revoked trust, unsupported or secure field
             Some(target(20, 11, 12, 7, 0)),

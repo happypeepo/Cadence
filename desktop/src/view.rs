@@ -100,7 +100,9 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
 
 fn draw_tools(app: &mut Cadence, ui: &mut Ui<'_>) {
     ui.scroll().w_fill().h_fill().gap(8).children(|ui| {
-        let busy = app.tools.active.is_some();
+        #[cfg(target_os = "macos")]
+        if crate::rewrite::controls(app, ui) { return; }
+        let busy = app.tools.active.is_some() || app.session.is_some();
         ui.text("File transcription").font_semibold();
         ui.text("Local mono 16 kHz PCM16 WAV · uses the Nano engine and language selected on Home.").muted();
         ui.text_input(&mut app.tools.path).placeholder("Full path to a WAV file").w_fill();
@@ -111,24 +113,45 @@ fn draw_tools(app: &mut Cadence, ui: &mut Ui<'_>) {
         {
             ui.text("Writing preview · Apple Intelligence on this Mac").font_semibold();
             ui.text("Requires macOS 26 and an available on-device model. Check names and meaning before copying.").muted();
-            if ui.button("Use last dictation").disabled(busy || app.last.is_none()).small().clicked() {
-                app.tools.source = app.last.as_ref().unwrap().text.clone();
+            if app.tools.selection.is_none() {
+                if ui.button("Use last dictation").disabled(busy || app.last.is_none()).small().clicked() {
+                    app.tools.source = app.last.as_ref().unwrap().text.clone();
+                }
+                ui.textarea(&mut app.tools.source).placeholder("Paste text to edit").multiline(4).w_fill();
             }
-            ui.textarea(&mut app.tools.source).placeholder("Paste text to edit").multiline(4).w_fill();
             ui.row().gap(4).children(|ui| {
                 for (label,task) in [("Clean","Correct grammar and remove fillers."),("Shorten","Make concise."),("Bullets","Organize into bullet points."),("Email","Format as a professional email.")] {
                     if ui.button(label).small().disabled(busy).clicked() { app.tools.task=task.into(); }
                 }
             });
             ui.text_input(&mut app.tools.task).placeholder("Custom instruction").w_fill();
+            if app.session.as_ref().is_some_and(|s| matches!(s.output, Output::Instruction)) {
+                if ui.button("Finish instruction").clicked() { app.stop_dictation(); }
+                if ui.button("Discard instruction").clicked() { app.cancel_dictation(); }
+            } else if ui.button("Speak instruction").disabled(busy || app.can_start(app.settings.language.as_deref()).is_err()).clicked() {
+                app.begin(crate::UtteranceSource::Hotkey, app.settings.language.clone(), Output::Instruction);
+            }
             if ui.button("Preview rewrite").disabled(busy || app.tools.source.is_empty() || app.tools.task.is_empty()).clicked() {
                 app.start_tool(true);
             }
         }
-        if busy && ui.button("Cancel job").clicked() { app.tools.cancel(); }
+        if app.tools.active.is_some() && ui.button("Cancel job").clicked() { app.tools.cancel(); }
         ui.text(&app.tools.status).muted();
+        #[cfg(target_os = "macos")]
+        let selected = app.tools.selection.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let selected = false;
+        #[cfg(target_os = "macos")]
+        if selected && !busy {
+            ui.textarea(&mut app.tools.result).placeholder("Replacement preview").multiline(5).w_fill();
+            let invalid = app.tools.result.trim().is_empty() || app.tools.result.len() > 6000
+                || app.tools.result == app.tools.source;
+            if ui.button("Confirm replacement…").disabled(invalid).clicked() {
+                app.arm_rewrite(true);
+            }
+        }
         if !app.tools.result.is_empty() {
-            ui.text(&app.tools.result).selectable();
+            if !selected { ui.text(&app.tools.result).selectable(); }
             if ui.button("Copy result").clicked() { ui.copy_text(&app.tools.result); }
             ui.text_input(&mut app.tools.save_path).placeholder("New file path · .txt, .md or .json").w_fill();
             if ui.button("Save as new file").clicked() {
@@ -137,6 +160,7 @@ fn draw_tools(app: &mut Cadence, ui: &mut Ui<'_>) {
         }
         ui.text("Tools skip history. Clear to discard inputs and preview.").muted();
         if ui.button("Clear tools").clicked() {
+            if app.session.as_ref().is_some_and(|s| matches!(s.output,Output::Instruction)) {app.cancel_dictation();}
             app.tools.cancel();
             app.tools=Default::default();
         }
@@ -491,7 +515,7 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
             match s.stage {
                 Stage::Opening => prompt = "opening microphone…".into(),
                 Stage::Stopping | Stage::Cancelling => prompt = "closing microphone…".into(),
-                Stage::Recording if matches!(s.output, Output::Practice) || s.source != crate::UtteranceSource::Hotkey =>
+                Stage::Recording if matches!(s.output, Output::Practice | Output::Instruction) || s.source != crate::UtteranceSource::Hotkey =>
                     prompt = "listening… choose Stop to finish".into(),
                 _ => {}
             }
