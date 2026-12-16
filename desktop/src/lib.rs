@@ -616,6 +616,7 @@ impl Cadence {
         let ipc_socket_path = ipc::default_socket_path(&dir);
         let deadline = DeadlineWorker::new(tx.clone());
         let manager = Arc::new(EngineManager::new(None, Duration::from_secs(120)));
+        manager.set_quiet_gain(settings.quiet_gain);
         manager.set_idle_timeout(idle_sleep_duration(settings.engine_idle_sleep_secs));
         Self {
             settings,
@@ -1193,6 +1194,7 @@ impl Cadence {
                 (!matches!(s.output, Output::ReturnOnly) && !self.settings.allow_external_insert))) {
             self.cancel_dictation();
         }
+        self.manager.set_quiet_gain(self.settings.quiet_gain);
         if idle_sleep_changed {
             self.manager.set_idle_timeout(idle_sleep_duration(self.settings.engine_idle_sleep_secs));
         }

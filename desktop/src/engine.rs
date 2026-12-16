@@ -753,6 +753,7 @@ pub struct ManagerState {
     current: Mutex<Option<Arc<HostSlot>>>,
     last_spec: Mutex<Option<HostSpec>>,
     retiring: Mutex<Vec<JoinHandle<()>>>,
+    quiet_gain: AtomicBool,
     sleeping: AtomicBool,
     last_used: Mutex<Instant>,
     idle_timeout: Mutex<Option<Duration>>,
@@ -773,7 +774,45 @@ impl Deref for EngineManager {
     }
 }
 
+// Mirrors bench/quiet_gain.py. Leave silence, steady noise and ordinary levels untouched.
+fn quiet_boost(audio: &[f32]) -> Option<Vec<f32>> {
+    if audio.len() < 3200 { return None; }
+    let mut peak = 0_f32;
+    for &x in audio {
+        if !x.is_finite() || x.abs() >= 0.001 { return None; }
+        peak = peak.max(x.abs());
+    }
+    if peak < 0.00002 { return None; }
+    let mut sum = 0_f32;
+    let mut highest = 0_f32;
+    for frame in audio.chunks_exact(320) {
+        let energy = frame.iter().map(|x| x*x).sum::<f32>();
+        sum += energy;
+        highest = highest.max(energy);
+    }
+    if highest == 0. || highest < 4. * sum / (audio.len()/320) as f32 { return None; }
+    let gain = (0.005 / peak).min(16.);
+    Some(audio.iter().map(|x| x*gain).collect())
+}
+
+#[test]
+fn boost_is_bounded_and_skips_silence_noise_and_normal_levels() {
+    for value in [0., 0.0003, 0.001, 0.9, f32::NAN] {
+        assert!(quiet_boost(&[value; 6400]).is_none());
+    }
+    let mut audio = [0.; 6400];
+    audio[320..640].fill(-0.0002);
+    assert!(quiet_boost(&audio[..1000]).is_none());
+    assert_eq!(quiet_boost(&audio).unwrap()[321], -0.0002*16.);
+    audio[0]=0.001;
+    assert!(quiet_boost(&audio).is_none());
+}
+
 impl EngineManager {
+    pub fn set_quiet_gain(&self, enabled: bool) {
+        self.quiet_gain.store(enabled, Ordering::Relaxed);
+    }
+
     pub fn new(health: Option<HealthCheck>, ready_timeout: Duration) -> Self {
         let state = Arc::new(ManagerState {
             health,
@@ -782,6 +821,7 @@ impl EngineManager {
             current: Mutex::new(None),
             last_spec: Mutex::new(None),
             retiring: Mutex::new(Vec::new()),
+            quiet_gain: AtomicBool::new(false),
             sleeping: AtomicBool::new(false),
             last_used: Mutex::new(Instant::now()),
             idle_timeout: Mutex::new(None),
@@ -1024,7 +1064,10 @@ impl ManagerState {
         *self.last_used.lock().unwrap() = Instant::now();
         let _guard = InflightGuard(slot.clone());
         let mut host = slot.host.lock().unwrap();
-        let res = host.transcribe(audio, language);
+        let boosted = if slot.id == "nano-q3" && self.quiet_gain.load(Ordering::Relaxed) {
+            quiet_boost(audio)
+        } else { None };
+        let res = host.transcribe(boosted.as_deref().unwrap_or(audio), language);
         *self.last_used.lock().unwrap() = Instant::now();
         res
     }

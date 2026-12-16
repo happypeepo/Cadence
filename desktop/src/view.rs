@@ -338,6 +338,10 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
             ];
             cycle_row(ui, "idle sleep", &mut next.engine_idle_sleep_secs, &IDLE_SLEEP_OPTS);
 
+            if next.engine == "nano-q3" {
+                cycle_row(ui, "quiet boost", &mut next.quiet_gain, &TOGGLES);
+                ui.text("Experimental · boosts very quiet, varying audio for Nano MLX. May amplify noise.").muted().text_sm();
+            }
             cycle_row(ui, "writing style", &mut next.style, &crate::writing::STYLES);
             #[cfg(target_os = "macos")]
             {
