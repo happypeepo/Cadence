@@ -2639,7 +2639,7 @@ pub fn run() -> Result<(), cpui::Error> {
 mod tests {
     use super::*;
 
-    fn session(id: u64, stage: Stage) -> Session {
+    pub(super) fn session(id: u64, stage: Stage) -> Session {
         Session {
             style: Default::default(), started: Instant::now(), stopped: None, closed_ms: None,
             id, stage, source: UtteranceSource::Mcp, language: None,

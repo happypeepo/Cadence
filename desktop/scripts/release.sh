@@ -111,7 +111,7 @@ case $triple in
     [[ $("$stage/deb/usr/bin/cadence-desktop" --version) == "cadence-desktop $version" ]]
     name="Cadence_${version}_x86_64-linux"
     mkdir "$stage/$name"
-    cp "$target/release/cadence-desktop" "$target/release/cadence-gguf-host" models.toml LICENSE "$stage/$name/"
+    cp "$target/release/cadence-desktop" "$target/release/cadence-gguf-host" models.toml LICENSE desktop/fonts/OFL.txt "$stage/$name/"
     artifact_info check-bundle "$stage/$name" linux
     tar -czf "$pkgs/$name.tar.gz" -C "$stage" "$name"
     artifact_info desktop "$pkgs" "$deb" "$name.tar.gz"
