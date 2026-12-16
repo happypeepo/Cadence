@@ -243,7 +243,8 @@ function Models({ release }) {
             ['MLX Q3', 219.46],
             ['GGUF Q3', 228.25],
             ['GGUF Q4', 335],
-            ['Web Q4 pack', 306.04],
+            ['Web Q3 pack · WebGPU', 230.31],
+            ['Web Q4 pack · WASM', 306.04],
           ]}
         />
         <Bars
@@ -261,12 +262,13 @@ function Models({ release }) {
           'results/apple_host_report.md',
           'tools/gguf-q3/q3.toml',
           'web/public/runtime/assets.json',
+          'web/public/runtime/q3/model.json',
         ]}
       >
         <p>
           ¹Apple uses system assets. An installed English asset measured 379 MB. The macOS app measured 51.1 MiB
           installed, about 273 MB combined with MLX Q3 before optional assets. Windows and Linux portable
-          archives include Q3. Web pack includes tokenizer and gates, with another ~29 MB runtime. See{' '}
+          archives include Q3. Web packs include tokenizer and gates, with another ~16 MB runtime. See{' '}
           <a href="/downloads/">release assets</a>.
         </p>
       </Method>
@@ -427,7 +429,7 @@ function Browser() {
   return (
     <>
       <div className="row spread">
-        <h3>Nano Q4 · browser only</h3>
+        <h3>Nano Q3 WebGPU and Q4 WASM · browser only</h3>
         <Filter label="Backend" items={['Both', 'wasm', 'webgpu']} value={device} change={set} />
       </div>
       <p>
@@ -501,8 +503,18 @@ function Browser() {
         <p>
           16 Dec 2026 · macOS 26.6.2 · 24 GB. Fixed 16 kHz PCM, English, verbatim, no corrections. Model
           initialization excludes transfers. Wall time starts at the worker request with decoded audio. Ten warm
-          trials after the first. WASM is single-threaded. GPU execution can include CPU operators. This test
-          cannot estimate general accuracy.
+          trials after the first. WASM is single-threaded. Voice detection
+          runs on the CPU for both. The two backends use different weights. This test cannot estimate general
+          accuracy.
+        </p>
+        <p>
+          Separately, WebGPU Q3 scored 6.58% mean error on 700 FLEURS clips in 14 languages, against 6.57% for the
+          native MLX Q3 host. 658 transcripts were identical.
+        </p>
+        <p>
+          WebGPU memory above the idle page, five runs with a cached model: 406–427 MB three seconds after use and
+          up to 562 MB while transcribing a 30 s clip. Loading peaked at 449–456 MB in four runs and 1,005 MB in
+          one. A first download peaked at 629–698 MB.
         </p>
       </Method>
     </>

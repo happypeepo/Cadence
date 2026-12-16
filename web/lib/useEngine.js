@@ -1,9 +1,21 @@
 import { useState, useEffect, useRef } from 'react'
-import assets from '../public/runtime/assets.json'
+import { assetsFor, sizeFor, cachedSize } from './assets.mjs'
 import { read, score } from './measure.mjs'
 
 const now = () => performance.timeOrigin + performance.now()
-export const weights = Object.values(assets).reduce((s, a) => s + a.size, 0)
+const IDLE = 5 * 60000
+// After a release, the old service worker answers with the old runtime until the new one takes over.
+async function siteUpdate() {
+  const registration = await navigator.serviceWorker?.getRegistration()
+  await registration?.update()
+  const next = registration?.installing || registration?.waiting
+  if (!next) return
+  await new Promise((resolve) => {
+    const check = () => ['activated', 'redundant'].includes(next.state) && resolve()
+    next.addEventListener('statechange', check)
+    check()
+  })
+}
 const stopTracks = (s) => s?.getTracks().forEach((track) => track.stop())
 function rules(value, snippet) {
   return value
@@ -22,7 +34,8 @@ export default function useEngine() {
     run = useRef(),
     capture = useRef(),
     canvas = useRef(),
-    loaded = useRef()
+    loaded = useRef(),
+    pending = useRef()
   const [phase, setPhase] = useState('Not loaded'),
     [backend, choose] = useState('wasm'),
     [gpu, setGPU] = useState(null)
@@ -31,7 +44,7 @@ export default function useEngine() {
     [mode, style] = useState('verbatim')
   const [info, setInfo] = useState({}),
     [error, fail] = useState(''),
-    [cached, cache] = useState(0)
+    [cached, cache] = useState([])
   const [text, edit] = useState(''),
     [reports, report] = useState([]),
     [metrics, measure] = useState(null)
@@ -51,18 +64,16 @@ export default function useEngine() {
     [speed, rate] = useState(null)
   const busy = status !== 'idle',
     ready = phase === 'Ready',
-    loading = !ready && !['Not loaded', 'Failed'].includes(phase)
+    sleeping = phase === 'Sleeping',
+    loading = !ready && !sleeping && !['Not loaded', 'Failed'].includes(phase),
+    usable = ready || sleeping || busy, // a sleeping engine wakes on use
+    weights = sizeFor(backend)
   async function updateCache() {
     try {
       const keys = await (await caches.open('cadence-models')).keys()
-      cache(
-        Object.values(assets).reduce(
-          (sum, a) => sum + (keys.some((k) => k.url.endsWith(a.sha256)) ? a.size : 0),
-          0,
-        ),
-      )
+      cache(keys.map((k) => k.url))
     } catch {
-      cache(0)
+      cache([])
     }
   }
   async function list() {
@@ -81,6 +92,7 @@ export default function useEngine() {
     c.ctx?.close().catch(() => {})
   }
   function release(message = '') {
+    pending.current = null
     worker.current?.terminate()
     worker.current = null
     close()
@@ -131,6 +143,7 @@ export default function useEngine() {
     save(read('saving', false))
     return () => {
       active = false
+      pending.current = null
       worker.current?.terminate()
       worker.current = null
       close()
@@ -231,10 +244,18 @@ export default function useEngine() {
     setStatus('idle')
     run.current = null
   }
-  function load() {
+  async function load() {
     if (!isSecureContext || !window.Worker || !window.WebAssembly || !crypto.subtle)
       return fail('Use a modern browser over HTTPS or localhost with WebAssembly enabled.')
     release()
+    setPhase('Loading runtime')
+    const id = (pending.current = {})
+    // Offline or on a stalled connection, continue with the runtime at hand.
+    await Promise.race([siteUpdate().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 10000))])
+    if (id === pending.current) spawn()
+  }
+  // The worker handles messages in order, so a run may start while it is still loading.
+  function spawn() {
     try {
       setPhase('Loading runtime')
       fetch('/runtime/mic.js').catch(() => {})
@@ -246,13 +267,13 @@ export default function useEngine() {
       w.onmessage = (ev) => {
         if (w === worker.current) receive(ev)
       }
-      w.postMessage({ type: 'load', backend, assets })
+      w.postMessage({ type: 'load', backend, assets: assetsFor(backend) })
     } catch (e) {
       release(e.message)
     }
   }
   function begin(source, options = {}) {
-    if (!ready || run.current) return
+    if (!usable || run.current) return
     const standard = options.sample || options.challenge
     const r = {
       source,
@@ -267,6 +288,7 @@ export default function useEngine() {
       start: now(),
     }
     run.current = r
+    if (sleeping) spawn()
     fail('')
     signal({})
     log([])
@@ -417,7 +439,7 @@ export default function useEngine() {
         e.target.closest?.('input,textarea,button,select,summary,a,[contenteditable]')
       )
         return
-      if (!ready) return
+      if (!usable) return
       e.preventDefault()
       if (e.repeat) return
       if (e.type === 'keydown') {
@@ -437,6 +459,16 @@ export default function useEngine() {
       removeEventListener('blur', blur)
     }
   })
+  // Ending the worker frees all GPU and WASM memory. Waking reads the cache, so skip this without one.
+  useEffect(() => {
+    if (!ready || busy || !info.persisted) return
+    const timer = setTimeout(() => {
+      worker.current?.terminate()
+      worker.current = null
+      setPhase('Sleeping')
+    }, IDLE)
+    return () => clearTimeout(timer)
+  }, [ready, busy, info.persisted])
   async function remove() {
     release()
     try {
@@ -459,7 +491,8 @@ export default function useEngine() {
     style,
     info,
     error,
-    cached,
+    cached: cachedSize(backend, cached),
+    weights,
     text,
     edit,
     reports,
@@ -487,6 +520,8 @@ export default function useEngine() {
     speed,
     busy,
     ready,
+    sleeping,
+    usable,
     loading,
     store,
     load,

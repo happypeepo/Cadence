@@ -29,7 +29,7 @@ const load = async () => {
   await expect(page.locator('.status')).toHaveText('Ready', { timeout: 180000 })
 }
 try {
-  await page.goto('http://localhost:4821/lab/')
+  await page.goto((process.env.PROBE_URL || 'http://localhost:4821') + '/lab/')
   await page.evaluate(async () => {
     const registration = await navigator.serviceWorker.ready
     await registration.update()
@@ -69,12 +69,14 @@ try {
   await page.getByLabel(/Save the last/).uncheck()
   await page.getByPlaceholder('get hub => GitHub').fill('')
   await context.setOffline(true)
-  await page.reload()
-  await page.getByLabel('Inference backend').selectOption('wasm')
-  await load()
-  await page.locator('input[type=file]').setInputFiles('public/note.wav')
-  await expect(page.getByLabel('Transcript', { exact: true })).toHaveValue(/design review/, { timeout: 10000 })
-  console.log('Offline WASM passed')
+  for (const backend of ['wasm', 'webgpu']) {
+    await page.reload()
+    await page.getByLabel('Inference backend').selectOption(backend)
+    await load()
+    await page.locator('input[type=file]').setInputFiles('public/note.wav')
+    await expect(page.getByLabel('Transcript', { exact: true })).toHaveValue(/design review/, { timeout: 10000 })
+    console.log('Offline ' + backend + ' passed')
+  }
   expect(errors).toEqual([])
 } catch (e) {
   console.log((await page.locator('body').innerText()).slice(0, 1200))

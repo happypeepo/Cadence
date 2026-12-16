@@ -9,3 +9,4 @@ logs/
 data/
 fixtures/
 target/
+.superpowers/

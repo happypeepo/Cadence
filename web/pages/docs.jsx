@@ -8,7 +8,7 @@ const pipeline = {
   Segments:
     'The Rust segmenter looks for a 500 ms pause after six seconds. At 30 seconds it selects the quietest frame in the previous five seconds.',
   Inference:
-    'The desktop supervisor checks host identity and handles switching and recovery. Nano runs in an isolated helper over a local socket or loopback. Browser inference runs in a dedicated worker with ONNX Runtime Web.',
+    'The desktop supervisor checks host identity and handles switching and recovery. Nano runs in an isolated helper over a local socket or loopback. Browser inference runs in a dedicated worker. WebGPU uses Cadence’s own Q3 engine, and WASM CPU uses ONNX Runtime Web.',
   Text: 'Cadence joins segments using language-aware spacing, parses permitted commands and applies dictionary rules. Check names, code and numbers before sharing.',
   Delivery:
     'Mac insertion requires a verified editable target. A changed selection or window falls back to Copy. Use Copy on Windows, Linux and in the browser. Browser shortcuts only work in the page.',
@@ -123,9 +123,14 @@ const chapters = [
     'web/README.md',
     <>
       <p>
-        Open the <a href="/playground/">playground</a> over HTTPS. Download the 306 MB Q4 ONNX model pack and
-        allow about 29 MB more for the runtime. Select WebGPU when available, or WASM CPU. Switch with Unload
-        model. Both use the same weights. Choose clean or verbatim speech.
+        Open the <a href="/playground/">playground</a> over HTTPS. Select WebGPU when available, or WASM CPU.
+        WebGPU downloads a 230 MB Q3 model pack and WASM a 306 MB Q4 pack. Allow about 16 MB more for the runtime.
+        Switch with Unload model. Choose clean or verbatim speech. WebGPU is tested in Chromium and WebKit on an
+        Apple silicon Mac. Windows and Firefox are untested.
+      </p>
+      <p>
+        After five idle minutes the model sleeps to free memory. It wakes from the browser’s cache when you next
+        record or choose a file. It stays loaded if the browser could not store the download.
       </p>
       <p>
         Use the page’s Space shortcut outside controls, the record button or a supported file up to 64 MB and

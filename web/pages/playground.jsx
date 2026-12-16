@@ -1,6 +1,6 @@
 import { useRouter } from 'next/router'
 import { useState } from 'react'
-import useEngine, { weights } from '../lib/useEngine'
+import useEngine from '../lib/useEngine'
 import { saveFile } from '../lib/measure.mjs'
 import { Intro, Copy, Icon, mb } from '../components/common'
 import Player from '../components/Player'
@@ -30,13 +30,13 @@ function Model({ e }) {
   return (
     <div className="panel block model">
       <div className="row spread">
-        <h3>Cohere Transcribe Nano · Q4</h3>
+        <h3>Cohere Transcribe Nano · {e.backend === 'webgpu' ? 'Q3' : 'Q4'}</h3>
         <span className="status" role="status">
           {e.phase}
         </span>
       </div>
       <p>
-        {mb(weights)} of model files + 29 MB runtime · {mb(e.cached)} cached weights.{' '}
+        {mb(e.weights)} of model files + 16 MB runtime · {mb(e.cached)} cached weights.{' '}
         {e.gpu === null ? 'Checking hardware…' : e.gpu ? 'WebGPU recommended.' : 'WASM CPU recommended.'} Allow
         extra memory for inference.
       </p>
@@ -44,7 +44,7 @@ function Model({ e }) {
         <select
           aria-label="Inference backend"
           value={e.backend}
-          disabled={e.ready || e.loading}
+          disabled={e.ready || e.sleeping || e.loading}
           onChange={(ev) => e.choose(ev.target.value)}
         >
           <option value="wasm">WASM CPU</option>
@@ -61,14 +61,14 @@ function Model({ e }) {
           <option value="verbatim">Verbatim</option>
           <option value="clean">Clean speech</option>
         </select>
-        {e.ready || e.loading ? (
+        {e.ready || e.sleeping || e.loading ? (
           <button onClick={() => e.release()} disabled={e.busy}>
             {e.loading ? 'Cancel download' : 'Unload model'}
           </button>
         ) : (
           <button className="primary" onClick={e.load}>
             <Icon name="down" size={16} />
-            {e.phase === 'Failed' ? 'Retry' : e.cached === weights ? 'Load cached model' : 'Download & load'}
+            {e.phase === 'Failed' ? 'Retry' : e.cached === e.weights ? 'Load cached model' : 'Download & load'}
           </button>
         )}
         <button onClick={e.remove} disabled={e.busy || e.loading}>
@@ -86,6 +86,7 @@ function Model({ e }) {
           </small>
         </>
       )}
+      {e.sleeping && <p>Memory freed after five idle minutes. Record or open audio to wake it.</p>}
       {e.ready && !d.persisted && <p>Storage unavailable. Model loaded in memory only.</p>}
       {e.error && <p role="alert">{e.error}</p>}
     </div>
@@ -155,7 +156,7 @@ function Talk({ e }) {
       <div className="row">
         <button
           className="primary talk"
-          disabled={!e.ready || (e.busy && !recording)}
+          disabled={!e.usable || (e.busy && !recording)}
           onPointerDown={touch}
           onPointerUp={() => hold && e.stop()}
           onPointerCancel={() => hold && e.stop()}
@@ -173,7 +174,7 @@ function Talk({ e }) {
           <input
             type="file"
             accept="audio/*"
-            disabled={!e.ready || e.busy}
+            disabled={!e.usable || e.busy}
             onChange={(ev) => {
               const f = ev.target.files[0]
               if (f) e.file(f)
@@ -194,7 +195,7 @@ function Talk({ e }) {
         aria-label="Transcript"
         value={e.text}
         onChange={(ev) => e.edit(ev.target.value)}
-        placeholder={e.ready ? 'Speak or open an audio file…' : 'Load the model to dictate, or type here…'}
+        placeholder={e.usable ? 'Speak or open an audio file…' : 'Load the model to dictate, or type here…'}
       />
       <div className="row">
         <Copy text={e.text} />

@@ -45,7 +45,7 @@ function Race({ e }) {
         </button>
         <button
           className="primary"
-          disabled={!e.ready || (e.busy && e.status !== 'recording')}
+          disabled={!e.usable || (e.busy && e.status !== 'recording')}
           onClick={() => (e.busy ? e.stop() : e.record(passage))}
         >
           {e.busy ? 'Stop' : 'Dictate passage'}
@@ -125,7 +125,7 @@ export default function Lab({ e }) {
           <div className="row">
             <button
               className="primary"
-              disabled={!e.ready || e.busy}
+              disabled={!e.usable || e.busy}
               onClick={() => e.file(null, sample, noise)}
             >
               Run benchmark

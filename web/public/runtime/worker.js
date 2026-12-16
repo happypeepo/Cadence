@@ -165,6 +165,7 @@ onmessage = ({ data }) => {
       if (data.type === 'stop') {
         await recording.chunk(null, true)
         recording = null
+        engine.release()
       }
     })
     .catch((error) => {

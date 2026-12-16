@@ -1,6 +1,7 @@
-// Run against the static export. Downloads and verifies the Q4 browser model.
+// Run against the static export. Downloads and verifies both browser models.
 import { chromium } from 'playwright'
 import { writeFileSync } from 'node:fs'
+import { assetsFor } from '../lib/assets.mjs'
 import { score } from '../lib/measure.mjs'
 import samples from '../lib/samples.json' with { type: 'json' }
 import { cpus, totalmem, release } from 'node:os'
@@ -19,8 +20,7 @@ try {
     runs: [],
   }
   for (const backend of ['wasm', 'webgpu']) {
-    const run = await page.evaluate(async (backend) => {
-      const assets = await (await fetch('/runtime/assets.json')).json()
+    const run = await page.evaluate(async ({ backend, assets }) => {
       const audio = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(
         await (await fetch('/note.wav')).arrayBuffer(),
       )
@@ -58,7 +58,7 @@ try {
         }
         worker.postMessage({ type: 'load', assets, backend })
       })
-    }, backend)
+    }, { backend, assets: assetsFor(backend) })
     for (const clip of run.clips) clip.wer = score(samples[0].text, clip.text, clip.wall).wer
     data.runs.push(run)
     console.log(backend, run.initMs, run.clips[0])

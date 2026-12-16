@@ -5,9 +5,11 @@ Original application code and Cadence contributions are source-available under P
 Browser inference downloads, after explicit selection
 CohereLabs Cohere Transcribe 2.0 Nano · Apache 2.0
 https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
-Q4 ONNX conversion by rjwittams · Apache 2.0
+WebGPU: Q3 MLX conversion in the pinned Cadence Nano repository
+https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit#license
+WASM CPU: Q4 ONNX conversion by rjwittams · Apache 2.0
 https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4
-The decoder in runtime/engine.js adapts Earshot's fused ONNX input, cache and token handling for Cadence. It uses Cadence's Rust frontend, separate local loading, and text-only decoding.
+The WASM decoder in runtime/engine.js adapts Earshot's fused ONNX input, cache and token handling for Cadence. It uses Cadence's Rust frontend, separate local loading, and text-only decoding.
 https://github.com/rjwittams/earshot
 Tokenizer from the pinned Cadence Nano repository
 https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit#license

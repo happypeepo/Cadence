@@ -47,7 +47,7 @@ export const faq = [
   ],
   [
     'How big is the speech model?',
-    'On Mac, Nano Q3 uses a 219 MB model. The Windows and Linux Q3 portable builds include 228 MB of speech weights. Apple Speech on macOS 26 uses system assets. The browser downloads a separate 306 MB Q4 pack and about 29 MB of runtime files.',
+    'On Mac, Nano Q3 uses a 219 MB model. The Windows and Linux Q3 portable builds include 228 MB of speech weights. Apple Speech on macOS 26 uses system assets. The browser downloads a separate 230 MB Q3 pack for WebGPU or a 306 MB Q4 pack for WASM CPU, plus about 16 MB of runtime files.',
   ],
   [
     'Does Cadence upload my voice?',

@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { mb } from './common'
-import { weights } from '../lib/useEngine'
 
 const ms = (x) => (x == null ? '—' : x.toFixed(1) + ' ms')
 export function Metrics({ e }) {
@@ -15,7 +14,7 @@ export function Metrics({ e }) {
   const sum = timing?.reduce((n, [, v]) => n + v, 0)
   const labels = [
     ['Backend', e.ready ? (e.backend === 'wasm' ? 'WASM · CPU' : 'WebGPU') : t?.backend || '—'],
-    ['Model files', mb(weights)],
+    ['Model files', mb(e.weights)],
     ['Network read', e.info.transferred != null ? mb(e.info.transferred) : '—'],
     ['Initialization', ms(e.info.initMs ?? t?.initMs)],
     ['Audio', t ? t.audio.toFixed(2) + ' s' : '—'],
