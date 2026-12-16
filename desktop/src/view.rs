@@ -116,7 +116,12 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
                 }
             }
             if !app.settings.setup_complete {
-                ui.text("Try a short sentence here. Practice is never saved or sent to another app.");
+                ui.text("1. Choose your engine, language and microphone below.");
+                if let Err(reason) = app.can_start(app.settings.language.as_deref()) {
+                    ui.text(reason).text_color(bad);
+                }
+                ui.text("2. Try a sentence. Practice stays here and skips history.");
+                ui.text(format_args!("3. In a blank note, use {keys_text} and check the result."));
                 ui.text("Then try a blank note. If the destination changes, use Copy.").muted();
             }
             #[cfg(target_os = "macos")]
@@ -146,6 +151,9 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
         let mut dismiss = false;
         if let Some(last) = &app.last {
             ui.text(&last.text).selectable();
+            if app.advanced {
+                if let Some(timing) = &app.last_timing { ui.text(timing).text_sm().muted(); }
+            }
             ui.row().gap(8).items_center().children(|ui| {
                 ui.text(format_args!("{} · {:.1}s · text ready in {:.0} ms", app.outcome, last.audio_s, last.stop_to_text_ms)).muted();
                 let copied = app.copied_at.is_some_and(|at| at.elapsed() < Duration::from_millis(1500));
@@ -158,10 +166,36 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
                     ui.copy_text(&last.raw_text);
                     app.copied_at = None;
                 }
+                if app.settings.dictionary && app.correction_edit.is_none() && ui.button("teach spelling").small().clicked() {
+                    app.correction_edit = Some(last.text.clone());
+                }
                 dismiss = ui.button("dismiss").ghost().small().clicked();
             });
         }
-        if dismiss { app.last = None; }
+        if dismiss { app.last = None; app.correction_edit = None; }
+        let mut learn = None;
+        let mut cancel_edit = false;
+        if let (Some(last), Some(edit)) = (&app.last, &mut app.correction_edit) {
+            ui.text("Correct one word to teach future dictations. This leaves the original unchanged.").muted();
+            ui.text_input(edit).w_fill();
+            if let Some((from, to)) = crate::writing::correction(&last.text, edit) {
+                if ui.button(format!("Remember {from} → {to}")).small().clicked() {
+                    learn = Some((from.to_owned(), to.to_owned()));
+                }
+            }
+            cancel_edit = ui.button("Cancel edit").small().clicked();
+        }
+        if cancel_edit { app.correction_edit = None; }
+        if let Some((from, to)) = learn {
+            app.dictionary.reload_if_changed();
+            if app.dictionary.replacements().iter().chain(app.dictionary.workspace_overlay())
+                .any(|r| r.from.iter().any(|w| w.eq_ignore_ascii_case(&from) || w.eq_ignore_ascii_case(&to))) {
+                app.save_error = Some("A replacement already uses this word. Review Dictionary.".into());
+            } else {
+                app.add_dictionary_replacement(&from, &to);
+                if app.save_error.is_none() { app.correction_edit = None; }
+            }
+        }
 
         // settings, like a /config list: click a value to change it
         ui.column().w_fill().gap(2).children(|ui| {
@@ -258,6 +292,24 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str, t: &Theme, ok:
             ];
             cycle_row(ui, "idle sleep", &mut next.engine_idle_sleep_secs, &IDLE_SLEEP_OPTS);
 
+            cycle_row(ui, "writing style", &mut next.style, &crate::writing::STYLES);
+            #[cfg(target_os = "macos")]
+            {
+                ui.row().gap(4).children(|ui| {
+                    ui.text_input(&mut app.profile_id).placeholder("Mac app ID, e.g. com.apple.Notes").small().w_fill();
+                    let id = app.profile_id.trim();
+                    if ui.button("add style").small().disabled(!id.contains('.') || id.len() > 255 || id.contains(char::is_whitespace)).clicked() {
+                        next.profiles.entry(id.into()).or_insert(next.style);
+                        app.profile_id.clear();
+                    }
+                });
+                next.profiles.retain(|id, style| {
+                    cycle_row(ui, id, style, &crate::writing::STYLES);
+                    !ui.button(format!("Remove {id}")).ghost().small().clicked()
+                });
+            }
+            cycle_row(ui, "fix day / hour", &mut next.correct_times, &TOGGLES);
+            ui.text("Experimental · “meet at two, actually three” becomes “meet at three”.").text_sm().muted();
             cycle_row(ui, "remove fillers", &mut next.remove_fillers, &TOGGLES);
             cycle_row(ui, "remove false starts", &mut next.remove_restarts, &TOGGLES);
             ui.text("Choose English explicitly for cleanup. Skips snippets and dictionary replacements.").text_sm().muted();
@@ -435,6 +487,17 @@ fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>, ok: Color, bad: Color) {
         None => (Vec::new(), 0),
     };
 
+    let mut count = 0;
+    let mut words = 0;
+    let mut seconds = 0.;
+    for entry in entries.iter().filter(|e| !e.is_command && e.audio_s > 0.) {
+        count += 1;
+        words += entry.effective_text().split_whitespace().count();
+        seconds += entry.audio_s;
+    }
+    if count > 0 {
+        ui.text(format_args!("Shown · {count} dictations · {words} words · {:.1} min · ~{:.0} WPM", seconds/60., words as f64*60./seconds)).muted();
+    }
     ui.row().w_fill().gap(6).items_center().children(|ui| {
         ui.text_input(&mut app.history_query)
             .placeholder("search history…")
@@ -866,7 +929,11 @@ pub fn draw_pill(app: &mut Cadence, ui: &mut Ui<'_>) {
                         p.rect(cpui::Rect::new(i as f32 * 5.0, y, 3.0, *h as f32), t.foreground);
                     }
                 });
-                ui.text("listening").muted().text_sm();
+                let secs = app.session.as_ref().map_or(0, |s| s.started.elapsed().as_secs());
+                ui.text(format_args!("{:02}:{:02}", secs / 60, secs % 60)).muted().text_sm();
+                if ui.button("cancel").ghost().small().aria_label("Discard dictation").clicked() {
+                    app.cancel_dictation();
+                }
                 ui.spacer();
                 if ui.button("stop").ghost().small().aria_label("Stop dictation").clicked() {
                     app.stop_dictation();

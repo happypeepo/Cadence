@@ -10,6 +10,7 @@ pub mod audio_out;
 pub mod autostart;
 pub mod capture;
 mod cleanup;
+mod writing;
 pub mod commands;
 pub mod dictionary;
 pub mod engine;
@@ -512,6 +513,10 @@ pub struct Cadence {
     actual_mic: Option<String>,
     pub note: Option<String>,
     pub last: Option<Last>,
+    #[cfg(target_os = "macos")]
+    profile_id: String,
+    correction_edit: Option<String>,
+    last_timing: Option<String>,
     pub save_error: Option<String>,
     /// The settings view is capturing a new hotkey.
     pub capturing_hotkey: bool,
@@ -623,6 +628,10 @@ impl Cadence {
             actual_mic: None,
             note: None,
             last: None,
+            #[cfg(target_os = "macos")]
+            profile_id: String::new(),
+            correction_edit: None,
+            last_timing: None,
             save_error: None,
             capturing_hotkey: false,
             copied_at: None,
@@ -1387,6 +1396,7 @@ impl Cadence {
             self.invalidate_retry();
         }
         self.last = None;
+        self.correction_edit = None;
         if self.playing_clip_id.as_deref() == Some(id) {
             self.audio_out.stop_playback();
             self.playing_clip_id = None;
@@ -1416,6 +1426,7 @@ impl Cadence {
         self.invalidate_retry();
         self.cancel_dictation();
         self.last = None;
+        self.correction_edit = None;
         self.copied_at = None;
         self.history_copied_id = None;
         self.history_query.clear();
@@ -1445,6 +1456,7 @@ impl Cadence {
         self.dictionary.reload_if_changed();
         self.dictionary.add_replacement(from, to, false);
         if let Err(e) = self.dictionary.save() {
+            self.dictionary.remove_replacement(self.dictionary.replacements().len() - 1);
             self.save_error = Some(format!("couldn't save dictionary: {e}"));
         }
     }
@@ -2521,7 +2533,7 @@ fn window_options() -> Options {
 fn pill_options() -> Options {
     view::options(
         Options::new("Cadence")
-            .size(220, 36)
+            .size(270, 36)
             .decorations(false)
             .transparent(true)
             .always_on_top(true)
@@ -2582,6 +2594,7 @@ mod tests {
 
     fn session(id: u64, stage: Stage) -> Session {
         Session {
+            style: Default::default(), started: Instant::now(), stopped: None, closed_ms: None,
             id, stage, source: UtteranceSource::Mcp, language: None,
             engine: "nano-q3".into(), output: Output::ReturnOnly,
             retain: false, audio: false, reply: None, expires: None, control: None, stop: None,

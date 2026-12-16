@@ -167,6 +167,18 @@ pub fn request_accessibility() -> bool {
     })
 }
 
+pub(crate) fn bundle_id() -> Option<String> {
+    autoreleasepool(|_| unsafe {
+        let workspace: Retained<AnyObject> = msg_send![AnyClass::get(c"NSWorkspace")?, sharedWorkspace];
+        let app: Option<Retained<AnyObject>> = msg_send![&*workspace, frontmostApplication];
+        let id: Option<Retained<AnyObject>> = msg_send![&*app?, bundleIdentifier];
+        let id = id?;
+        let ptr: *const c_char = msg_send![&*id, UTF8String];
+        if ptr.is_null() { return None; }
+        Some(CStr::from_ptr(ptr).to_str().ok()?.to_owned())
+    })
+}
+
 fn frontmost_pid() -> Option<i32> {
     autoreleasepool(|_| unsafe {
         let class = AnyClass::get(c"NSWorkspace")?;

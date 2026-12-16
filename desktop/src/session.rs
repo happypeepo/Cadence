@@ -21,6 +21,10 @@ pub(super) struct Session {
     pub id: u64,
     pub source: UtteranceSource,
     pub stage: Stage,
+    pub style: writing::Style,
+    pub started: Instant,
+    pub stopped: Option<Instant>,
+    pub closed_ms: Option<f64>,
     pub language: Option<String>,
     pub engine: String,
     pub output: Output,
@@ -73,7 +77,15 @@ impl Cadence {
         self.dictate_gen += 1;
         let id = self.dictate_gen;
         let retain = self.settings.history_enabled && !matches!(output, Output::Practice);
+        let style = self.settings.style;
+        #[cfg(target_os = "macos")]
+        let style = if !self.settings.profiles.is_empty()
+            && matches!(source, UtteranceSource::Hotkey | UtteranceSource::WakeWord)
+            && matches!(output, Output::Insert(_)) {
+            insert::bundle_id().and_then(|id| self.settings.profiles.get(&id).copied()).unwrap_or(style)
+        } else { style };
         self.session = Some(Session {
+            style, started: Instant::now(), stopped: None, closed_ms: None,
             id,
             source,
             stage: Stage::Opening,
@@ -140,6 +152,7 @@ impl Cadence {
             return;
         };
         s.stage = Stage::Recording;
+        s.started = Instant::now();
         let wake = s.source == UtteranceSource::WakeWord;
         self.play_cue(if wake {
             SoundCue::Wake
@@ -192,6 +205,7 @@ impl Cadence {
         }
         self.deadline.clear_dictate_timeout();
         let now = Instant::now();
+        s.stopped = Some(now);
         if s.reply.is_some() {
             let timeout = ipc::finalization_timeout();
             s.expires = Some(s.expires.unwrap_or(now + timeout).min(now + timeout));
@@ -240,6 +254,7 @@ impl Cadence {
             self.finish_session();
             self.play_cue(SoundCue::Cancel);
         } else if s.stage != Stage::Decoding {
+            s.closed_ms = s.stopped.map(|t| t.elapsed().as_secs_f64()*1000.);
             s.stage = Stage::Decoding;
             self.stop_meter();
             self.reader = None;
@@ -330,6 +345,7 @@ impl Cadence {
                 return;
             }
         };
+        let process_start = Instant::now();
         let mut command = false;
         let mut allow_delivery = true;
         let external = s.external();
@@ -356,7 +372,7 @@ impl Cadence {
             }
         }
         let mut clean = local && !empty && !command
-            && (self.settings.remove_fillers || self.settings.remove_restarts)
+            && s.style != writing::Style::Verbatim
             && s.language.as_deref().is_some_and(|lang| {
                 lang.split(['-', '_']).next().is_some_and(|code| code.eq_ignore_ascii_case("en"))
             });
@@ -385,8 +401,15 @@ impl Cadence {
             }
         }
         if clean && allow_delivery {
-            last.text = cleanup::clean(&last.text, self.settings.remove_fillers, self.settings.remove_restarts);
+            if self.settings.remove_fillers || self.settings.remove_restarts {
+                last.text = cleanup::clean(&last.text, self.settings.remove_fillers, self.settings.remove_restarts);
+            }
+            if self.settings.correct_times {
+                if let Some(fixed) = writing::correct(&last.text) { last.text = fixed; }
+            }
+            writing::format(&mut last.text, s.style);
         }
+        let delivery_start = Instant::now();
         let previous_outcome = self.outcome;
         self.outcome = if empty || last.text.is_empty() {
             "no speech"
@@ -417,6 +440,15 @@ impl Cadence {
                 Output::Insert(_) => "ready to copy",
             }
         };
+        if !empty {
+            self.last_timing = s.stopped.map(|stop| {
+                let now = Instant::now();
+                let ms = |t: Duration| t.as_secs_f64() * 1000.0;
+                let close = s.closed_ms.map(|t| format!("{t:.0}")).unwrap_or_else(|| "—".into());
+                format!("Stop → result {:.0} ms · mic close {close} · processing {:.1} · dispatch {:.1} ms",
+                    ms(now-stop), ms(delivery_start-process_start), ms(now-delivery_start))
+            });
+        }
         if let Some(reply) = s.reply.take() {
             let _ = reply.send(Ok(json!({
                 "text": last.text, "raw_text": last.raw_text, "audio_s": last.audio_s,
@@ -438,6 +470,7 @@ impl Cadence {
             self.note = Some("No speech detected.".into());
         } else {
             self.copied_at = None;
+            self.correction_edit = None;
             self.last = Some(last);
         }
     }
