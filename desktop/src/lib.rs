@@ -211,6 +211,8 @@ enum Msg {
     WakeTriggered(u64, Sender<Option<u64>>),
     Opened(u64, capture::AudioReader, String),
     CaptureClosed(u64),
+    /// What has been said so far, for the window only.
+    Words(u64, String),
     AssetsInstalled(u64, Result<(), String>),
     Capabilities(u64, Speech),
     DevicesChanged,
@@ -524,6 +526,10 @@ pub struct Cadence {
     actual_mic: Option<String>,
     pub note: Option<String>,
     pub last: Option<Last>,
+    /// The words so far while someone speaks, and where the newest of them start.
+    words: String,
+    new_words: usize,
+    show_words: Arc<AtomicBool>,
     #[cfg(target_os = "macos")]
     profile_id: String,
     correction_edit: Option<String>,
@@ -643,6 +649,9 @@ impl Cadence {
             actual_mic: None,
             note: None,
             last: None,
+            words: String::new(),
+            new_words: 0,
+            show_words: Arc::default(),
             #[cfg(target_os = "macos")]
             profile_id: String::new(),
             correction_edit: None,
@@ -964,6 +973,7 @@ impl Cadence {
         let manager = self.manager.clone();
         let send = self.send();
 
+        let draft = Draft::new(self.show_words.clone());
         std::thread::spawn(move || {
             let p = paths();
             let mut last = None;
@@ -1034,6 +1044,7 @@ impl Cadence {
                         ka_w,
                         er_w,
                         lang_w,
+                        draft,
                         send_worker,
                     );
                 });
@@ -2013,6 +2024,12 @@ impl Cadence {
                 }
             }
             Msg::CaptureClosed(id) => self.capture_closed(id),
+            Msg::Words(id, words) => {
+                if self.owns(id) && !words.is_empty() {
+                    self.new_words = unchanged(&self.words, &words);
+                    self.words = words;
+                }
+            }
             Msg::Capabilities(gen, speech) => {
                 if gen == self.starts.load(Ordering::SeqCst) { self.speech = speech; }
             }
@@ -2150,7 +2167,52 @@ fn transcribe_with_restart(manager: &EngineManager, audio: &[f32], language: Opt
     }
 }
 
+/// How much of `new` starts with the same whole words as `old`.
+fn unchanged(old: &str, new: &str) -> usize {
+    old.split_inclusive(' ').zip(new.split_inclusive(' '))
+        .take_while(|(a, b)| a.trim_end() == b.trim_end())
+        .map(|(_, b)| b.len())
+        .sum()
+}
+
+/// Writes down the unfinished sentence now and then, so the window can show words while they are spoken.
+/// Only for show: the finished text is always decoded again from the whole segment.
+struct Draft {
+    wanted: Arc<AtomicBool>,
+    heard: bool,
+    next: Instant,
+}
+
+impl Draft {
+    const EVERY: Duration = Duration::from_millis(400);
+
+    fn new(wanted: Arc<AtomicBool>) -> Self {
+        Self { wanted, heard: false, next: Instant::now() }
+    }
+
+    /// Takes at most a fifth of the worker's time, and none while the window is out of sight or nobody speaks.
+    fn words(&mut self, speaking: bool, audio: &[f32], decode: impl FnOnce(&[f32]) -> Option<String>) -> Option<String> {
+        self.heard |= speaking;
+        if !self.heard || audio.len() < segment::SR / 2 || Instant::now() < self.next || !self.wanted.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.heard = false;
+        let start = Instant::now();
+        let text = decode(audio);
+        self.next = Instant::now() + Self::EVERY.max(start.elapsed() * 4);
+        text
+    }
+}
+
+/// A draft never wakes or restarts the engine, and its errors are left for the real decode to report.
+fn draft_text(manager: &EngineManager, done: &[String], audio: &[f32], language: Option<&str>) -> Option<String> {
+    if manager.is_sleeping() { return None; }
+    let t = manager.transcribe(audio, language).ok()?;
+    Some(segment::join_segments(done.iter().map(String::as_str).chain(t["text"].as_str()), language))
+}
+
 /// Runs off the main thread: polls 16 kHz audio, segments at pauses while speaking, then finishes tail.
+#[allow(clippy::too_many_arguments)]
 fn run_utterance(
     id: u64,
     rec: capture::Recording,
@@ -2158,6 +2220,7 @@ fn run_utterance(
     language: Option<String>,
     keep_audio: bool,
     manager: Arc<EngineManager>,
+    mut draft: Draft,
     send: impl Fn(Msg),
 ) {
     const MAX_RETAINED_SAMPLES: usize = 300 * capture::SR as usize;
@@ -2208,6 +2271,8 @@ fn run_utterance(
                         }
                     }
                 }
+                let words = draft.words(segmenter.speaking(), &streamed, |a| draft_text(&manager, &texts, a, language.as_deref()));
+                if let Some(words) = words { send(Msg::Words(id, words)); }
             }
         }
     };
@@ -2262,6 +2327,7 @@ fn run_standby(
     keep_audio: Arc<AtomicBool>,
     engine_ready: Arc<AtomicBool>,
     language: Arc<Mutex<Option<String>>>,
+    mut draft: Draft,
     send: impl Fn(Msg),
 ) {
     const MAX_HF_SAMPLES: usize = 60 * capture::SR as usize;
@@ -2412,7 +2478,13 @@ fn run_standby(
                 continue;
             }
         };
-        if manual_stop || max_cap || ended {
+        if !(manual_stop || max_cap || ended) {
+            let words = draft.words(segmenter.speaking(), &audio[prev_cut..], |a| {
+                let lang = language.lock().unwrap().clone();
+                draft_text(&manager, &texts, a, lang.as_deref())
+            });
+            if let Some(words) = words { send(Msg::Words(id, words)); }
+        } else {
             if !manual_stop {
                 send(Msg::CaptureClosed(id));
             }
@@ -2561,6 +2633,10 @@ impl App for Cadence {
         if self.rewrite_key.is_some() && (self.tab != Tab::Tools || self.session.is_some()) {
             self.disarm_rewrite();
         }
+        let seen = self.tab == Tab::Home && app.is_window_visible(Window::MAIN) && !app.is_window_minimized(Window::MAIN);
+        #[cfg(target_os = "macos")]
+        let seen = seen && uncovered();
+        self.show_words.store(seen, Ordering::Relaxed);
         self.sync_tray_and_pill(app);
         // Overridden, so closing the window leaves the app running in the menu bar.
     }
@@ -2572,6 +2648,7 @@ fn window_options() -> Options {
             .size(540, 700)
             .min_size(520, 660)
             .resizable(true)
+            .integrated_title_bar(true)
             .centered(),
     )
 }
@@ -2631,6 +2708,16 @@ fn bring_to_front() {
     }
 }
 
+/// False when other windows hide the main one completely.
+#[cfg(target_os = "macos")]
+fn uncovered() -> bool {
+    use objc2_app_kit::{NSApplication, NSWindowOcclusionState};
+    objc2::MainThreadMarker::new().is_some_and(|mtm| {
+        NSApplication::sharedApplication(mtm).windows().iter()
+            .any(|w| w.title().to_string() == "Cadence" && w.occlusionState().contains(NSWindowOcclusionState::Visible))
+    })
+}
+
 pub fn run() -> Result<(), cpui::Error> {
     cpui::run_in_background(window_options(), Cadence::new())
 }
@@ -2651,6 +2738,33 @@ mod tests {
     fn transcript(text: &str) -> Result<(Last, Option<Vec<f32>>), String> {
         Ok((Last { text: text.into(), raw_text: text.into(), audio_s: 1.0, engine_ms: 1.0,
             stop_to_text_ms: 1.0, tail_ms: 0.0, segments: 1 }, None))
+    }
+
+    #[test]
+    fn live_words_need_speech_and_a_window_and_never_become_the_result() {
+        let seen = Arc::new(AtomicBool::new(false));
+        let mut draft = Draft::new(seen.clone());
+        let audio = vec![0.1; segment::SR];
+        let hi = |_: &[f32]| Some("hi".to_string());
+        assert_eq!(draft.words(true, &audio, hi), None, "nobody can see them");
+        seen.store(true, Ordering::Relaxed);
+        assert_eq!(draft.words(false, &audio[..100], hi), None, "too short");
+        assert_eq!(draft.words(false, &audio, hi), Some("hi".into()), "speech heard earlier still counts");
+        assert_eq!(draft.words(true, &audio, hi), None, "too soon");
+        draft.next = Instant::now();
+        assert_eq!(draft.words(true, &audio, hi), Some("hi".into()));
+        draft.next = Instant::now();
+        assert_eq!(draft.words(false, &audio, hi), None, "a pause costs nothing");
+
+        let mut app = Cadence::new();
+        app.session = Some(session(7, Stage::Recording));
+        app.handle_state(Msg::Words(6, "someone else".into()));
+        assert_eq!(app.words, "");
+        app.handle_state(Msg::Words(7, "meet at too".into()));
+        app.handle_state(Msg::Words(7, "meet at two on Friday".into()));
+        assert_eq!(&app.words[app.new_words..], "two on Friday");
+        app.complete(7, transcript("Meet at two."));
+        assert_eq!((app.words.as_str(), app.last.as_ref().unwrap().text.as_str()), ("", "Meet at two."));
     }
 
     #[test]

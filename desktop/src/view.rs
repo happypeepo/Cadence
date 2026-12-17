@@ -110,7 +110,9 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
     let keys_text = hotkey::display(&app.settings.hotkey).split(' ').map(capital).collect::<Vec<_>>().join(" ");
     let prev_tab = app.tab;
 
-    ui.column().w_fill().h_fill().p(PAD).gap(14).children(|ui| {
+    // On a Mac the window buttons share the first row, centred in the title bar's height.
+    let top = if ui.title_bar_insets().height > 0.0 { 0.0 } else { PAD };
+    ui.column().w_fill().h_fill().p(PAD).pt(top).gap(14).children(|ui| {
         header(app, ui);
         let tabs = Theme { surface: Color::hex(0x43362a), ..ui.theme() };
         ui.with_theme(tabs, |ui| { ui.tabs(
@@ -151,7 +153,8 @@ fn header(app: &Cadence, ui: &mut Ui<'_>) {
         (EngineState::Ready(_), ..) if app.settings.wake_word => (t.accent, "Ready, microphone open for “hey Cadence”"),
         (EngineState::Ready(_), ..) => (t.accent, "Ready"),
     };
-    ui.row().w_fill().px(4).gap(8).items_center().children(|ui| {
+    let bar = ui.title_bar_insets();
+    ui.row().w_fill().min_h(bar.height).pl((bar.left - PAD).max(4.0)).pr(4).gap(8).items_center().drag_window().children(|ui| {
         ui.canvas(18.0, 18.0).paint(move |p| {
             let mut c = cpui::Path::new();
             c.arc((9.0, 9.0), 6.5, 0.8, std::f32::consts::TAU - 0.8);
@@ -311,7 +314,7 @@ fn prompt(app: &Cadence, keys: &str) -> String {
     } else if app.switching {
         return "Getting the speech engine ready…".into();
     } else if matches!(app.engine, EngineState::Ready(_)) && app.speech.check(app.settings.language.as_deref()).is_err() {
-        return "Check your speech language below.".into();
+        return "Choose a speech language below.".into();
     }
     let hold = app.settings.mode == Mode::Hold;
     match (&app.engine, &app.calibration) {
@@ -354,32 +357,57 @@ fn slots(ui: &mut Ui<'_>, lit: bool) {
     });
 }
 
+/// The words so far, in place of the slots. The end stays in view, and the newest words are amber until they settle.
+fn spoken(app: &Cadence, ui: &mut Ui<'_>) {
+    let amber = Color::hex(AMBER);
+    let hall = Gradient::linear(180.0, Color::hex(0x3a2617), Color::hex(INK));
+    // Far more than fits, so a long dictation costs no more to draw than a short one.
+    let from = app.words.rmatch_indices(' ').nth(250).map_or(0, |(i, _)| i + 1);
+    let new = app.new_words.max(from);
+    ui.column().w_fill().h_fill().min_h(48).px(20).pt(21).bg_gradient(hall).children(|ui| {
+        ui.scroll().w_fill().h_fill().justify_end().stick_to_end().children(|ui| {
+            ui.rich_text::<()>(|t| {
+                t.text(&app.words[from..new]);
+                t.text(&app.words[new..]).text_color(amber);
+            }).text_size(22).line_height(29).w_fill();
+        });
+    });
+}
+
+/// One fixed height, so nothing below it moves when the words arrive.
 fn hero(app: &mut Cadence, ui: &mut Ui<'_>, keys: &str) {
     let lit = app.listening();
-    ui.column().w_fill().min_h(212).rounded(24).overflow_hidden().bg(Color::hex(INK)).children(|ui| {
-        slots(ui, lit);
-        ui.column().w_fill().px(20).pt(8).pb(20).gap(12).children(|ui| {
-        ui.text(prompt(app, keys)).text_size(24).line_height(29);
-        if matches!(app.engine, EngineState::Starting) {
-            if let Some(f) = app.startup_progress {
-                ui.progress(f as f64).w_fill();
-            }
-        }
-        ui.row().gap(8).items_center().children(|ui| {
-            if let Some(s) = &app.session {
-                let can_stop = matches!(s.stage, Stage::Recording | Stage::Opening);
-                if can_stop && main_button(ui, "Stop", true) { app.stop_dictation(); }
-                if ui.button("Cancel").clicked() { app.cancel_dictation(); }
-            } else {
-                let ready = app.can_start(app.settings.language.as_deref()).is_ok();
-                if main_button(ui, "Try dictation", ready) {
-                    app.begin(crate::UtteranceSource::Hotkey, app.settings.language.clone(), Output::Practice);
+    let speaking = !app.words.is_empty();
+    ui.column().w_fill().h(224).rounded(24).overflow_hidden().bg(Color::hex(INK)).children(|ui| {
+        if speaking { spoken(app, ui) } else { slots(ui, lit) }
+        ui.column().w_fill().px(20).pt(10).pb(16).gap(10).children(|ui| {
+            ui.row().w_fill().gap(12).items_center().children(|ui| {
+                ui.column().w(Sizing::FILL).gap(2).children(|ui| {
+                    if speaking {
+                        ui.text(prompt(app, keys)).muted();
+                    } else {
+                        ui.text(prompt(app, keys)).text_size(20).line_height(25);
+                        if let Some(device) = &app.actual_mic {
+                            ui.text(format_args!("Last used {device}")).muted().text_sm().truncate();
+                        }
+                    }
+                });
+                if let Some(s) = &app.session {
+                    let can_stop = matches!(s.stage, Stage::Recording | Stage::Opening);
+                    if ui.button("Cancel").clicked() { app.cancel_dictation(); }
+                    if can_stop && main_button(ui, "Stop", true) { app.stop_dictation(); }
+                } else {
+                    let ready = app.can_start(app.settings.language.as_deref()).is_ok();
+                    if main_button(ui, "Try dictation", ready) {
+                        app.begin(crate::UtteranceSource::Hotkey, app.settings.language.clone(), Output::Practice);
+                    }
+                }
+            });
+            if matches!(app.engine, EngineState::Starting) {
+                if let Some(f) = app.startup_progress {
+                    ui.progress(f as f64).w_fill();
                 }
             }
-            if let Some(device) = &app.actual_mic {
-                ui.text(format_args!("Last used {device}")).muted().truncate();
-            }
-        });
         });
     });
 }
@@ -498,15 +526,16 @@ fn last_dictation(app: &mut Cadence, ui: &mut Ui<'_>) {
     }
 }
 
+/// The banner stays put; what needs attention, the last result and the settings scroll under it.
 fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str) {
     hero(app, ui, keys_text);
     ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
         notices(app, ui, keys_text);
-        last_dictation(app, ui);
         if let Some(e) = &app.save_error {
             card(ui, "", |ui| error(ui, e));
         }
-
+        // The last result would only compete with the words being spoken.
+        if app.session.is_none() { last_dictation(app, ui); }
         let mut next = app.settings.clone();
         dictation_settings(app, ui, &mut next, keys_text);
         card(ui, "Privacy", |ui| {
@@ -1024,14 +1053,18 @@ mod tests {
             app.history.as_ref().unwrap().lock().unwrap().append(serde_json::from_value(entry).unwrap(), clip.then_some(&[0.0f32; 48_000][..]), crate::AudioRetention::OneWeek, 200).unwrap();
         }
         let mut screen = Screen { app, pill: false };
-        for (name, tab, height) in [("home", Tab::Home, 700.0), ("advanced", Tab::Home, 1400.0), ("history", Tab::History, 700.0),
+        for (name, tab, height) in [("home", Tab::Home, 700.0), ("settings", Tab::Home, 1000.0), ("advanced", Tab::Home, 1900.0), ("speaking", Tab::Home, 700.0), ("long", Tab::Home, 660.0), ("history", Tab::History, 700.0),
             ("dictionary", Tab::Dictionary, 700.0), ("tools", Tab::Tools, 700.0), ("listening", Tab::Home, 700.0),
             ("failed", Tab::Home, 700.0), ("first-run", Tab::Home, 700.0), ("pill", Tab::Home, 36.0)] {
             screen.pill = name == "pill";
             let app = &mut screen.app;
             app.tab = tab;
             app.advanced = name == "advanced";
-            app.session = (name == "listening").then(|| crate::tests::session(1, Stage::Recording));
+            app.actual_mic = (name != "first-run").then(|| "MacBook Air Microphone".into());
+            let said = "Hi Nora, Thursday works well. I’ll bring the drawings, and we can walk the site at ten. ";
+            app.words = match name { "speaking" => said.trim_end().into(), "long" => said.repeat(40), _ => String::new() };
+            app.new_words = app.words.trim_end().rfind("at ten").unwrap_or(0);
+            app.session = matches!(name, "listening" | "speaking" | "long").then(|| crate::tests::session(1, Stage::Recording));
             match name {
                 "failed" => app.engine = EngineState::Failed("the speech model file is missing".into()),
                 "first-run" => {
@@ -1049,6 +1082,7 @@ mod tests {
             }
             let mut target = cpui::Offscreen::with_fonts(if name == "pill" { 270.0 } else { 540.0 }, height, 2.0, &options.fonts).unwrap();
             let mut ctx = cpui::Context::new(options.themes.1);
+            if cfg!(target_os = "macos") && name != "pill" { ctx.set_title_bar_insets(cpui::TitleBarInsets::new(78.0, 0.0, 28.0)); }
             for _ in 0..3 { ctx.frame(&mut target, &mut screen); }
             let time = |full: bool, target: &mut cpui::Offscreen, ctx: &mut cpui::Context, screen: &mut Screen| {
                 let at = std::time::Instant::now();
