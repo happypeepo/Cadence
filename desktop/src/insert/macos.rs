@@ -1,6 +1,8 @@
-//! Main-thread AX delivery without reading the document, synthesizing keys or writing the clipboard.
+//! Main-thread AX delivery without reading the document or writing the clipboard. Keys are typed only into the
+//! verified field's process, and only when that app ignored the AX write.
 use std::ffi::{c_char, c_void, CStr};
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use super::DeliveryError;
 use objc2::msg_send;
@@ -45,6 +47,10 @@ unsafe extern "C" {
     fn AXUIElementSetAttributeValue(element: Ref, attr: Ref, value: Ref) -> i32;
     fn AXValueGetTypeID() -> usize;
     fn AXValueGetValue(value: Ref, ty: u32, out: *mut Range) -> bool;
+    fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
+    fn CGEventSetFlags(event: Ref, flags: u64);
+    fn CGEventKeyboardSetUnicodeString(event: Ref, len: usize, text: *const u16);
+    fn CGEventPostToPid(pid: i32, event: Ref);
 }
 
 // Owned, non-null Create/Copy results. Raw pointers keep these handles off worker threads.
@@ -136,11 +142,16 @@ impl Element {
             Ok(role) if role.is("AXSearchField") || role.is("AXUnknown") => {}
             _ => return None,
         }
+        // Standard Mac text views do not report AXEnabled at all.
+        match self.attr("AXEnabled") {
+            Err(AX_ATTRIBUTE_UNSUPPORTED | AX_NO_VALUE) => {}
+            Ok(on) if unsafe { CFEqual(on.0, kCFBooleanTrue) } != 0 => {}
+            _ => return None,
+        }
         let attr = Owned::string("AXSelectedText")?;
         let mut writable = 0;
         unsafe {
-            if CFEqual(self.attr("AXEnabled").ok()?.0, kCFBooleanTrue) == 0
-                || AXUIElementIsAttributeSettable(self.raw(), attr.0, &mut writable) != 0
+            if AXUIElementIsAttributeSettable(self.raw(), attr.0, &mut writable) != 0
                 || writable == 0
             {
                 return None;
@@ -257,7 +268,8 @@ pub(crate) fn replace_selection(target: &Target, original: &str, text: &str) -> 
     let value = Owned::string(text).ok_or(DeliveryError::Unavailable)?;
     replace_once(target, capture_target().as_ref(), original, read_selection, |field| unsafe {
         AXUIElementSetAttributeValue(field.raw(), key.0, value.0)
-    })
+    })?;
+    land(|wait| moved(target, wait), || read_selection(target).as_deref() == Some(original) && type_text(target, text))
 }
 
 fn replace_once(
@@ -278,7 +290,53 @@ pub(super) fn deliver(target: &Target, text: &str) -> Result<(), DeliveryError> 
     let value = Owned::string(text).ok_or(DeliveryError::Unavailable)?;
     dispatch_once(target, capture_target().as_ref(), |field| unsafe {
         AXUIElementSetAttributeValue(field.raw(), key.0, value.0)
-    })
+    })?;
+    land(|wait| moved(target, wait), || type_text(target, text))
+}
+
+/// Chromium and Electron fields report success for the AX write and insert nothing, so success means the
+/// cursor moved. If it did not, type the text once.
+fn land(moved: impl Fn(Duration) -> bool, type_it: impl FnOnce() -> bool) -> Result<(), DeliveryError> {
+    if moved(Duration::from_millis(100)) || type_it() && moved(Duration::from_millis(500)) {
+        return Ok(());
+    }
+    Err(DeliveryError::Uncertain)
+}
+
+fn moved(target: &Target, wait: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        if target.field.selection().is_some_and(|now| now != target.selection) { return true; }
+        if start.elapsed() >= wait { return false; }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Key events carry at most 20 UTF-16 units each.
+fn key_chunks(text: &str) -> Vec<Vec<u16>> {
+    let mut chunks = vec![Vec::new()];
+    for c in text.chars() {
+        if chunks.last().unwrap().len() + c.len_utf16() > 20 { chunks.push(Vec::new()); }
+        chunks.last_mut().unwrap().extend_from_slice(c.encode_utf16(&mut [0; 2]));
+    }
+    chunks
+}
+
+/// Types into the target's process. False if the field, cursor or focus is no longer the one captured.
+fn type_text(target: &Target, text: &str) -> bool {
+    if capture_target().as_ref() != Some(target) { return false; }
+    for chunk in key_chunks(text) {
+        for down in [true, false] {
+            let Some(event) = Owned::new(unsafe { CGEventCreateKeyboardEvent(ptr::null(), 0, down) }) else { return false };
+            unsafe {
+                // The dictation shortcut may still be held; its modifiers must not apply here.
+                CGEventSetFlags(event.0, 0);
+                CGEventKeyboardSetUnicodeString(event.0, chunk.len(), chunk.as_ptr());
+                CGEventPostToPid(target.pid, event.0);
+            }
+        }
+    }
+    true
 }
 
 fn dispatch_once(target: &Target, current: Option<&Target>, write: impl FnOnce(&Element) -> i32) -> Result<(), DeliveryError> {
@@ -364,6 +422,20 @@ mod tests {
         for s in ["", "  ", "a\0b", &"a".repeat(6001), &"é".repeat(3001)] {
             assert!(selected_string(&Owned::string(s).unwrap(), s.encode_utf16().count() as isize).is_none());
         }
+    }
+
+    #[test]
+    fn types_once_and_only_when_the_write_did_nothing() {
+        assert_eq!(land(|_| true, || panic!("text already landed")), Ok(()));
+        let typed = std::cell::Cell::new(0);
+        assert_eq!(land(|_| typed.get() == 1, || { typed.set(typed.get() + 1); true }), Ok(()));
+        assert_eq!(land(|_| false, || true), Err(DeliveryError::Uncertain));
+        assert_eq!(land(|_| false, || false), Err(DeliveryError::Uncertain));
+
+        let text = "Let’s meet at café 😄😄😄😄😄😄😄😄😄😄😄 漢字\nthen go.";
+        let chunks = key_chunks(text);
+        assert!(chunks.iter().all(|c| c.len() <= 20 && String::from_utf16(c).is_ok()));
+        assert_eq!(String::from_utf16(&chunks.concat()).unwrap(), text);
     }
 
     #[test]

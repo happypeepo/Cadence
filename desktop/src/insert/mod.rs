@@ -1,5 +1,6 @@
 //! Automatic delivery is only supported when the *original field* can be addressed.
-//! Window-level or synthetic keyboard events can reach a different field after a focus change.
+//! Window-level or synthetic keyboard events can reach a different field after a focus change, so macOS
+//! re-checks the field right before typing and sends keys to its process only.
 
 use anyhow::{Context, Result};
 
