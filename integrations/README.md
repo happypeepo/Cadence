@@ -1,6 +1,6 @@
 # Cadence Integrations & Quick-Start Guide
 
-Cadence (`v0.2.1`) exposes local **CLI control flags** and **Unix signals** (`SIGUSR1` / `SIGUSR2`) on `cadence-desktop`, plus an **optional separate MCP add-on binary** (`cadence-mcp`, not bundled in the main desktop installers) so coding agents, editors, launchers, and Linux Wayland compositors can drive offline dictation through a local connection. A connected app or agent may forward what it receives to its own provider.
+Cadence (`v0.2.2`) exposes local **CLI control flags** and **Unix signals** (`SIGUSR1` / `SIGUSR2`) on `cadence-desktop`, plus an **optional separate MCP add-on binary** (`cadence-mcp`, not bundled in the main desktop installers) so coding agents, editors, launchers, and Linux Wayland compositors can drive offline dictation through a local connection. A connected app or agent may forward what it receives to its own provider.
 
 ## Choose access in Cadence
 
