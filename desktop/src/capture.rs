@@ -2,16 +2,17 @@
 //! Supports both on-demand push-to-talk `Recording` and continuous `AudioBus` standby with hot-plug
 //! device recovery and pause/resume stream release.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, ensure, Context};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, SizedSample};
+use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample};
 use crate::segment::P90Tracker;
 
 include!("resample.rs");
@@ -173,12 +174,15 @@ pub fn devices() -> Vec<String> {
     cpal::default_host().input_devices().map(|ds| ds.map(|d| name(&d)).collect()).unwrap_or_default()
 }
 
+/// Why a stream can't go on. The first reason stays.
+type Fault = OnceLock<Cow<'static, str>>;
+
 struct OpenedStream {
     stream: Option<cpal::Stream>,
     device: String,
     rate: u32,
     raw: Arc<Mutex<Vec<f32>>>,
-    errored: Arc<AtomicBool>,
+    fault: Arc<Fault>,
 }
 
 fn open_input(want: Option<&str>) -> Result<OpenedStream> {
@@ -193,22 +197,28 @@ fn open_input(want: Option<&str>) -> Result<OpenedStream> {
     let (rate, channels) = (config.sample_rate(), config.channels() as usize);
     ensure!(channels > 0, "microphone reported 0 channels");
     let raw = Arc::new(Mutex::new(Vec::with_capacity(rate as usize)));
-    let errored = Arc::new(AtomicBool::new(false));
+    let fault = Arc::new(Fault::new());
     let stream = match (config.sample_format(), channels) {
-        (SampleFormat::F32, 1) => build_mono_f32(&device, config.into(), raw.clone(), errored.clone()),
-        (SampleFormat::F32, _) => build::<f32>(&device, config.into(), channels, raw.clone(), errored.clone()),
-        (SampleFormat::I16, _) => build::<i16>(&device, config.into(), channels, raw.clone(), errored.clone()),
-        (SampleFormat::I32, _) => build::<i32>(&device, config.into(), channels, raw.clone(), errored.clone()),
+        (SampleFormat::F32, 1) => build_mono_f32(&device, config.into(), raw.clone(), fault.clone()),
+        (SampleFormat::F32, _) => build::<f32>(&device, config.into(), channels, raw.clone(), fault.clone()),
+        (SampleFormat::I16, _) => build::<i16>(&device, config.into(), channels, raw.clone(), fault.clone()),
+        (SampleFormat::I32, _) => build::<i32>(&device, config.into(), channels, raw.clone(), fault.clone()),
         (f, _) => bail!("unsupported microphone sample format {f}"),
     }?;
     stream.play().context("starting the microphone")?;
-    Ok(OpenedStream { stream: Some(stream), device: dev_name, rate, raw, errored })
+    Ok(OpenedStream { stream: Some(stream), device: dev_name, rate, raw, fault })
+}
+
+/// cpal also reports warnings here, while the stream carries on. Bluetooth headsets often glitch as their
+/// microphone turns on.
+fn keeps_running(kind: ErrorKind) -> bool {
+    matches!(kind, ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged)
 }
 
 fn build_stream<T: SizedSample>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
-    errored: Arc<AtomicBool>,
+    fault: Arc<Fault>,
     mut on_data: impl FnMut(&[T]) + Send + 'static,
 ) -> Result<cpal::Stream> {
     let stream = device.build_input_stream(
@@ -216,7 +226,9 @@ fn build_stream<T: SizedSample>(
         move |data: &[T], _: &_| on_data(data),
         move |e| {
             eprintln!("microphone: {e}");
-            errored.store(true, Ordering::Relaxed);
+            if !keeps_running(e.kind()) {
+                let _ = fault.set(e.to_string().into());
+            }
         },
         None,
     )?;
@@ -227,10 +239,10 @@ fn build_mono_f32(
     device: &cpal::Device,
     config: cpal::StreamConfig,
     out: Arc<Mutex<Vec<f32>>>,
-    errored: Arc<AtomicBool>,
+    fault: Arc<Fault>,
 ) -> Result<cpal::Stream> {
-    build_stream::<f32>(device, config, errored.clone(), move |data| {
-        if let Some(mut raw) = raw_buffer(&out, data.len(), &errored) {
+    build_stream::<f32>(device, config, fault.clone(), move |data| {
+        if let Some(mut raw) = raw_buffer(&out, data.len(), &fault) {
             raw.extend_from_slice(data);
         }
     })
@@ -241,7 +253,7 @@ fn build_mono_f32(
 fn raw_buffer<'a>(
     raw: &'a Mutex<Vec<f32>>,
     count: usize,
-    errored: &AtomicBool,
+    fault: &Fault,
 ) -> Option<std::sync::MutexGuard<'a, Vec<f32>>> {
     for _ in 0..16 {
         if let Ok(buf) = raw.try_lock() {
@@ -252,7 +264,7 @@ fn raw_buffer<'a>(
         }
         std::hint::spin_loop();
     }
-    errored.store(true, Ordering::Release);
+    let _ = fault.set("Cadence couldn’t keep up with the microphone".into());
     None
 }
 
@@ -261,13 +273,13 @@ fn build<T: SizedSample>(
     config: cpal::StreamConfig,
     channels: usize,
     out: Arc<Mutex<Vec<f32>>>,
-    errored: Arc<AtomicBool>,
+    fault: Arc<Fault>,
 ) -> Result<cpal::Stream>
 where
     f32: FromSample<T>,
 {
-    build_stream::<T>(device, config, errored.clone(), move |data| {
-        let Some(mut out) = raw_buffer(&out, data.len() / channels, &errored) else { return };
+    build_stream::<T>(device, config, fault.clone(), move |data| {
+        let Some(mut out) = raw_buffer(&out, data.len() / channels, &fault) else { return };
         if channels == 1 {
             out.extend(data.iter().map(|&s| <f32 as FromSample<T>>::from_sample_(s)));
         } else {
@@ -381,15 +393,19 @@ fn record_opened(
             last_audio = Instant::now();
             flush_chunk(&raw_scratch, &mut resampler)?;
         }
-        ensure!(!opened.errored.load(Ordering::Acquire) && last_audio.elapsed() <= Duration::from_secs(2),
-            "recording interrupted: microphone disconnected, stalled or overflowed");
+        if let Some(why) = opened.fault.get() {
+            bail!("recording interrupted: {why}");
+        }
+        ensure!(last_audio.elapsed() <= Duration::from_secs(2), "recording interrupted: the microphone stopped sending sound");
         if control.should_stop(state.lock().unwrap().quiet.is_quiet()) {
             break;
         }
     }
 
     opened.stream.take();
-    ensure!(!opened.errored.load(Ordering::Acquire), "recording interrupted while stopping microphone");
+    if let Some(why) = opened.fault.get() {
+        bail!("recording interrupted while stopping: {why}");
+    }
     raw_scratch.clear();
     std::mem::swap(&mut raw_scratch, &mut *opened.raw.lock().unwrap());
     flush_chunk(&raw_scratch, &mut resampler)?;
@@ -613,7 +629,7 @@ impl AudioBus {
                     let cur = opened.as_ref().expect("opened checked above");
                     raw_scratch.clear();
                     std::mem::swap(&mut raw_scratch, &mut *cur.raw.lock().unwrap());
-                    cur.errored.load(Ordering::Acquire)
+                    cur.fault.get().is_some()
                 };
 
                 if !errored && !raw_scratch.is_empty() {
@@ -745,7 +761,7 @@ mod tests {
     }
 
     /// Drive the actual capture loop from prefilled input without an OS device.
-    fn fake_recording(errored: bool) -> Recording {
+    fn fake_recording(fault: Option<&'static str>) -> Recording {
         let control = CaptureControl::default();
         let state = Arc::new(Mutex::new(LiveState { audio_16k: vec![], quiet: QuietTracker::new(SR) }));
         let rms_bits = Arc::new(AtomicU32::new(0));
@@ -756,7 +772,7 @@ mod tests {
                 device: "test".into(),
                 rate: SR,
                 raw: Arc::new(Mutex::new(vec![0.2; SR as usize / 2])),
-                errored: Arc::new(AtomicBool::new(errored)),
+                fault: Arc::new(fault.map_or_else(Fault::new, |why| Fault::from(Cow::Borrowed(why)))),
             };
             let result = record_opened(opened, &stop, st, rms);
             stop.0.lock().unwrap().closed = Some(Instant::now());
@@ -767,7 +783,7 @@ mod tests {
 
     #[test]
     fn controlled_finish_honors_the_tail_and_cancel_overrides_release() {
-        let rec = fake_recording(false);
+        let rec = fake_recording(None);
         let control = rec.control();
         control.stop();
         let audio = rec.finish().unwrap();
@@ -776,7 +792,7 @@ mod tests {
         let tail = control.tail_elapsed();
         assert!((MAX_TAIL..=Duration::from_secs(2)).contains(&tail), "tail was {tail:?}");
 
-        let rec = fake_recording(false);
+        let rec = fake_recording(None);
         let control = rec.control();
         control.stop();
         control.cancel();
@@ -792,12 +808,22 @@ mod tests {
 
     #[test]
     fn dropping_recording_signals_capture_and_disconnect_is_an_error() {
-        let rec = fake_recording(false);
+        let rec = fake_recording(None);
         let control = rec.control();
         drop(rec);
         assert!(control.should_stop(false));
-        let rec = fake_recording(true);
-        assert!(rec.finish().unwrap_err().to_string().contains("interrupted"));
+        let rec = fake_recording(Some("unplugged"));
+        assert_eq!(rec.finish().unwrap_err().to_string(), "recording interrupted: unplugged");
+    }
+
+    #[test]
+    fn only_warnings_let_a_recording_go_on() {
+        for kind in [ErrorKind::Xrun, ErrorKind::RealtimeDenied, ErrorKind::DeviceChanged] {
+            assert!(keeps_running(kind), "{kind:?}");
+        }
+        for kind in [ErrorKind::DeviceNotAvailable, ErrorKind::StreamInvalidated, ErrorKind::BackendError, ErrorKind::Other] {
+            assert!(!keeps_running(kind), "{kind:?}");
+        }
     }
 
     #[test]
@@ -807,14 +833,15 @@ mod tests {
         assert_eq!(st.audio_16k.len(), MAX_BACKLOG);
 
         let raw = Mutex::new(Vec::with_capacity(4));
-        let failed = AtomicBool::new(false);
+        let failed = Fault::new();
         let mut guard = raw_buffer(&raw, 4, &failed).unwrap();
         guard.extend_from_slice(&[1.0; 4]);
         assert!(raw_buffer(&raw, 1, &failed).is_none());
-        assert!(failed.swap(false, Ordering::Relaxed));
+        assert!(failed.get().is_some());
         drop(guard);
+        let failed = Fault::new();
         assert!(raw_buffer(&raw, 1, &failed).is_none());
-        assert!(failed.load(Ordering::Relaxed));
+        assert!(failed.get().is_some());
     }
 
     #[test]
