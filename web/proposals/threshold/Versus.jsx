@@ -13,6 +13,7 @@ export function Table({ only = apps.length, rows = table.length }) {
   return (
     <div className={css.grid} tabIndex="0" role="region" aria-label="Cadence and other apps">
       <table>
+        <caption className="sr">Cadence compared with other voice dictation apps</caption>
         <thead><tr><td />{apps.slice(0, only).map((a) => <th scope="col" key={a}>{a}</th>)}</tr></thead>
         <tbody>{table.slice(0, rows).map(([name, ...cells]) => <tr key={name}><th scope="row">{name}</th>{cells.slice(0, only).map((c, i) => <td key={i}>{c}</td>)}</tr>)}</tbody>
       </table>

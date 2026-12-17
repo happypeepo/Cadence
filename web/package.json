@@ -5,7 +5,7 @@
     "dev": "node scripts/runtime.mjs && next dev",
     "build": "node scripts/runtime.mjs && next build && node scripts/seo.mjs && node scripts/offline.mjs",
     "proposals": "node scripts/runtime.mjs && next dev proposals -H 127.0.0.1 -p 4830",
-    "proposals:build": "node scripts/runtime.mjs && next build proposals",
+    "proposals:build": "node scripts/runtime.mjs && next build proposals && node proposals/finish.mjs",
     "core": "bash scripts/core.sh",
     "test": "node --test tests/*.test.mjs",
     "e2e": "playwright test"
