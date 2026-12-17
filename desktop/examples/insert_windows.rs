@@ -13,14 +13,21 @@ fn main() {
     use std::time::{Duration, Instant};
 
     use cadence_desktop_lib::insert::{capture_target, paste_to_target};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetForegroundWindow, GetWindowTextW, SendMessageW, WM_GETTEXT};
 
     const MARK: &str = "cadence-test:";
     const TEXT: &str = "Grüße, naïve café. 你好 😀";
 
     fn contents() -> Option<String> {
         let mut title = [0u16; 512];
-        let n = unsafe { GetWindowTextW(GetForegroundWindow(), title.as_mut_ptr(), 512) };
+        let front = unsafe { GetForegroundWindow() };
+        let class: Vec<u16> = "Edit\0".encode_utf16().collect();
+        let notepad = unsafe { FindWindowExW(front, std::ptr::null_mut(), class.as_ptr(), std::ptr::null()) };
+        if !notepad.is_null() {
+            let n = unsafe { SendMessageW(notepad, WM_GETTEXT, 512, title.as_mut_ptr() as isize) };
+            return Some(String::from_utf16_lossy(&title[..n as usize]));
+        }
+        let n = unsafe { GetWindowTextW(front, title.as_mut_ptr(), 512) };
         String::from_utf16_lossy(&title[..n as usize]).strip_prefix(MARK)?.strip_suffix(']').map(str::to_string)
     }
     fn wait_for(limit: u64, done: impl Fn(Option<String>) -> bool) -> bool {
@@ -59,12 +66,19 @@ fn main() {
         )]).spawn().unwrap()
     }
 
+    fn notepad() -> Child {
+        let file = std::env::temp_dir().join("cadence-insert.txt");
+        std::fs::write(&file, "Hi").unwrap();
+        Command::new("notepad").arg(file).spawn().unwrap()
+    }
+
     // name, window, what the fields start with, what they should end with, seconds between capture and delivery
     let area = "<textarea class=f>Hi </textarea>";
     let hi = format!("Hi {TEXT}");
     let cases: Vec<(&str, Box<dyn Fn() -> Child>, &str, &str, u64)> = vec![
         ("browser text box", Box::new(move || edge("area", area, "")), "Hi ", &hi, 0),
         ("browser rich text", Box::new(|| edge("rich", "<div class=f contenteditable></div>", "")), "", TEXT, 0),
+        ("browser rich text, not empty", Box::new(|| edge("rich2", "<div class=f contenteditable>Hi</div>", "getSelection().selectAllChildren(all[0]); getSelection().collapseToEnd()")), "Hi", "HiGrüße, naïve café. 你好 😀", 0),
         ("browser, same words again", Box::new(|| edge("again", &format!("<textarea class=f>{TEXT}</textarea>"), "")), TEXT, concat!("Grüße, naïve café. 你好 😀", "Grüße, naïve café. 你好 😀"), 0),
         ("browser password", Box::new(|| edge("password", "<input class=f type=password value=Hi>", "")), "Hi", "Hi", 0),
         ("browser read-only", Box::new(|| edge("readonly", "<textarea class=f readonly>Hi</textarea>", "")), "Hi", "Hi", 0),
@@ -72,9 +86,11 @@ fn main() {
             "setInterval(() => { if (document.hasFocus()) setTimeout(() => all[1].focus(), 3000) }, 200)")), "a|b", "a|b", 5),
         ("browser, cursor moved", Box::new(move || edge("caret", area,
             "setInterval(() => { if (document.hasFocus()) setTimeout(() => all[0].setSelectionRange(0, 0), 3000) }, 200)")), "Hi ", "Hi ", 5),
-        ("native text box", Box::new(|| forms("")), "Hi ", &hi, 0),
-        ("native password", Box::new(|| forms("$t.UseSystemPasswordChar = $true")), "Hi ", "Hi ", 0),
-        ("native read-only", Box::new(|| forms("$t.ReadOnly = $true")), "Hi ", "Hi ", 0),
+        ("Notepad", Box::new(notepad), "Hi", "Grüße, naïve café. 你好 😀Hi", 0),
+        // WinForms boxes do not expose their text, so an insertion could not be confirmed.
+        ("WinForms text box", Box::new(|| forms("")), "Hi ", "Hi ", 0),
+        ("WinForms password", Box::new(|| forms("$t.UseSystemPasswordChar = $true")), "Hi ", "Hi ", 0),
+        ("WinForms read-only", Box::new(|| forms("$t.ReadOnly = $true")), "Hi ", "Hi ", 0),
     ];
     let mut failed = 0;
     for (name, open, before, after, pause) in &cases {

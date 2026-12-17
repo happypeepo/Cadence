@@ -89,6 +89,16 @@ fn connect() -> Result<IUIAutomation2> {
     }
 }
 
+// TEMPORARY: which call is slow or fails.
+fn step<T>(name: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    let t = Instant::now();
+    let r = f();
+    if r.is_err() || t.elapsed().as_millis() > 40 {
+        eprintln!("trace {name}: {} ms {:?}", t.elapsed().as_millis(), r.as_ref().err());
+    }
+    r
+}
+
 fn refuse<T>(why: impl AsRef<str>) -> Result<T> {
     Err(Error::new(E_FAIL, why))
 }
@@ -96,8 +106,8 @@ fn refuse<T>(why: impl AsRef<str>) -> Result<T> {
 /// The focused field, if it is an ordinary one that says it can be edited.
 fn focused(automation: &IUIAutomation2, window: isize) -> Result<Field> {
     unsafe {
-        let element = automation.GetFocusedElement()?;
-        let kind = element.CurrentControlType()?;
+        let element = step("focused", || automation.GetFocusedElement())?;
+        let kind = step("kind", || element.CurrentControlType())?;
         if kind != UIA_EditControlTypeId && kind != UIA_DocumentControlTypeId {
             return refuse(format!("not a text field (control type {})", kind.0));
         }
@@ -107,16 +117,16 @@ fn focused(automation: &IUIAutomation2, window: isize) -> Result<Field> {
         if !element.CurrentIsEnabled()?.as_bool() {
             return refuse("disabled field");
         }
-        let text: IUIAutomationTextPattern = element.GetCurrentPatternAs(UIA_TextPatternId)?;
-        let selections = text.GetSelection()?;
+        let text: IUIAutomationTextPattern = step("text pattern", || element.GetCurrentPatternAs(UIA_TextPatternId))?;
+        let selections = step("selection", || text.GetSelection())?;
         if selections.Length()? != 1 {
             return refuse("not exactly one cursor");
         }
         let selection = selections.GetElement(0)?;
         // A web page or PDF is a document too, so "editable" must be stated, not assumed.
-        let read_only = match element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+        let read_only = match step("value pattern", || element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)) {
             Ok(value) => value.CurrentIsReadOnly()?.as_bool(),
-            Err(_) => bool::try_from(&selection.GetAttributeValue(UIA_IsReadOnlyAttributeId)?)?,
+            Err(_) => bool::try_from(&step("attribute", || selection.GetAttributeValue(UIA_IsReadOnlyAttributeId))?)?,
         };
         if read_only {
             return refuse("read-only field");
@@ -179,8 +189,10 @@ fn landed(automation: &IUIAutomation2, before: &Field, old_tail: &str, text: &st
         // The same words may already have been there, so then only a moved cursor counts. A moved cursor also
         // covers apps that correct the text as it arrives.
         let start = TextPatternRangeEndpoint_Start;
-        Ok(now.selection.CompareEndpoints(start, &before.selection, start)? > 0
-            || !ends_with(old_tail, text) && ends_with(&tail(&now, TAIL)?, text))
+        let moved = step("compare", || now.selection.CompareEndpoints(start, &before.selection, start))?;
+        let seen = step("tail", || tail(&now, TAIL))?;
+        eprintln!("trace landed: moved {moved} old {old_tail:?} now {seen:?}");
+        Ok(moved > 0 || !ends_with(old_tail, text) && ends_with(&seen, text))
     }
 }
 
