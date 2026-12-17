@@ -37,6 +37,7 @@ pub struct Settings {
     pub correct_times: bool,
     pub remove_fillers: bool,
     pub remove_restarts: bool,
+    pub dev_syntax: bool,
     pub wake_word: bool,
     pub dictionary: bool,
     pub sound_cues: bool,
@@ -85,6 +86,7 @@ impl Default for Settings {
             correct_times: false,
             remove_fillers: false,
             remove_restarts: false,
+            dev_syntax: false,
             wake_word: false,
             dictionary: true,
             sound_cues: true,
@@ -344,6 +346,7 @@ mod tests {
             !defaults.history_enabled
                 && !defaults.commands
                 && !defaults.wake_word
+                && !defaults.dev_syntax
                 && !defaults.setup_complete
         );
         assert_eq!(defaults.audio_retention, AudioRetention::Off);
