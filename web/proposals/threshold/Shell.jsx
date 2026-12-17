@@ -2,13 +2,11 @@ import Link from 'next/link'
 import { useRouter } from 'next/router'
 import { useEffect, useRef, useState } from 'react'
 import { setMotion, useGlide, useStill } from '../shared/motion'
-import { Host_Grotesk } from 'next/font/google'
 import { Title } from '../shared/parts'
 import { facts, repo } from '../shared/facts'
 import { Doors, Lamp, useArrivals } from './Lamp'
 import css from './threshold.module.css'
 
-const font = Host_Grotesk({ subsets: ['latin', 'latin-ext'], variable: '--font', display: 'swap' })
 const links = [['Uses', '/threshold/#day'], ['Compare', '/threshold/#rivals'], ['Privacy', '/threshold/#private'], ['Performance', '/threshold/numbers/'], ['Try it', '/threshold/try/']]
 const blob = repo + '/blob/main/'
 const columns = [
@@ -23,9 +21,9 @@ export default function Shell({ title, about, children }) {
   const still = useStill(), [asked, ask] = useState(true)
   useArrivals(root)
   useGlide(still)
-  useEffect(() => { try { ask(!!localStorage.getItem('motion')) } catch {} }, [])
+  useEffect(() => { window.lit?.(2); try { ask(!!localStorage.getItem('motion')) } catch {} }, [])
   return (
-    <div ref={root} className={css.root + ' ' + font.variable}>
+    <div ref={root} className={css.root}>
       <Title about={about}>{title}</Title>
       <a className="skip" href="#main">Skip to content</a>
       <header className={css.head}>

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
+import dynamic from 'next/dynamic'
 import Shell from '../../threshold/Shell'
 import Wall from '../../threshold/Wall'
 import css from '../../threshold/threshold.module.css'
+import extra from '../../shared/advanced.module.css'
 import useTalk, { wait } from '../../shared/useTalk'
 import useSample, { samples } from '../../shared/useSample'
-import { Advanced, CopyText, Language, OpenFile, SaveText, Start } from '../../shared/parts'
+import { CopyText, Language, OpenFile, SaveText, Start } from '../../shared/parts'
 
+const Advanced = dynamic(() => import('../../shared/Advanced'))
 const icons = {
   down: <path d="M12 4v11m-5-4.5 5 5 5-5M5 20h14" />,
   mic: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" /></>,
@@ -14,7 +17,7 @@ const icons = {
   write: <path d="M5 12h.01M12 12h.01M19 12h.01" strokeWidth="3.5" />,
 }
 export default function Try() {
-  const t = useTalk(), [name, pick] = useState('note'), [put, away] = useState(false), s = useSample(name), go = useRef(false), press = useRef()
+  const t = useTalk(), [name, pick] = useState('note'), [put, away] = useState(false), [deep, unfold] = useState(false), s = useSample(name), go = useRef(false), press = useRef()
   const live = ['waiting', 'listening'].includes(t.stage), showing = !t.text && !t.open && t.stage !== 'preparing' && !put && (s.playing || s.shown > 0)
   useEffect(() => {
     if (!go.current) return
@@ -76,7 +79,7 @@ export default function Try() {
         )}
         <div className={css.hands}>
           <div><span>Start talking</span><Start talk={t} />{t.usable && <OpenFile talk={t} className={css.open}>Use a recording instead</OpenFile>}</div>
-          <Advanced talk={t} />
+          <details className={extra.advanced} onToggle={(e) => e.target === e.currentTarget && unfold(e.currentTarget.open)}><summary>More options</summary>{deep && <Advanced talk={t} />}</details>
         </div>
       </section>
     </Shell>
