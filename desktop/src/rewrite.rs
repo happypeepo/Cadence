@@ -54,7 +54,7 @@ impl Cadence {
             };
             let outcome = insert::replace_selection(&target, &original, &self.tools.result);
             self.tools.status = match &outcome {
-                Ok(()) => "Replacement dispatched. Check the original field.",
+                Ok(()) => "Replaced in the original field.",
                 Err(e) => e.message(),
             }
             .into();
