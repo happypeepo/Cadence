@@ -1,13 +1,13 @@
 import Link from 'next/link'
 import { useState } from 'react'
-import Shell from '../../threshold/Shell'
-import { Stream } from '../../threshold/Stream'
-import Wall from '../../threshold/Wall'
-import { Charts, Dots, Key, Noise, Sources, Table } from '../../threshold/Versus'
-import css from '../../threshold/threshold.module.css'
-import { facts, methods, sources } from '../../shared/facts'
-import { timeline } from '../../shared/chart'
-import { useSeen } from '../../shared/motion'
+import Shell from '../threshold/Shell'
+import { Stream } from '../threshold/Stream'
+import Wall from '../threshold/Wall'
+import { Charts, Dots, Key, Noise, Sources, Table } from '../threshold/Versus'
+import css from '../threshold/threshold.module.css'
+import { facts, methods, sources } from '../shared/facts'
+import { timeline } from '../shared/chart'
+import { useSeen } from '../shared/motion'
 
 const top = 12 // the tallest blade on the language chart, in mistakes per 100
 export default function Numbers() {
@@ -15,7 +15,7 @@ export default function Numbers() {
   const [view, show] = useState('memory'), g = view === 'memory' ? timeline(3, 1000, 200, 400) : timeline(2, 1000, 200, 100)
   const [ref, seen] = useSeen(0.5)
   return (
-    <Shell title="How Cadence performs" about="Speed, memory and accuracy, measured and explained in plain language.">
+    <Shell path="/performance/">
       <div className={css.numbers}>
         <section className={css.open1}>
           <Wall level={() => 0} groundPhone={0.5} />
@@ -75,7 +75,7 @@ export default function Numbers() {
         <section>
           <Stream as="h2" text="In a browser, it depends on yours." />
           <p>One {facts.gpu.audio.toFixed(1)}-second sentence took {(facts.gpu.ms / 1000).toFixed(2)} seconds in a browser that can use the graphics chip, and {(facts.cpu.ms / 1000).toFixed(1)} seconds in one that can’t. The desktop app is measured separately.</p>
-          <Link className={css.quiet} href="/threshold/try/">Time it on your device</Link>
+          <Link className={css.quiet} href="/try/">Time it on your device</Link>
         </section>
         <section>
           <Stream as="h2" text="How it was tested." />

@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import Head from 'next/head'
 import releases from '../../lib/releases.json'
 import { builds, download, usePlatform } from '../../components/common'
 import { saveFile } from '../../lib/measure.mjs'
@@ -83,11 +82,4 @@ export const Choice = ({ name, label, value, options, disabled, onChange }) => (
 export const Start = ({ talk }) => (
   <Choice name="start" label="How to start" value={talk.method} disabled={talk.busy} onChange={talk.control}
     options={[['Toggle', 'Press the button'], ['Hold', 'Hold the space bar'], ['Wake phrase', 'Say “hey cadence”']]} />
-)
-export const Title = ({ children, about }) => (
-  <Head>
-    <title>{children}</title>
-    <meta name="description" content={about} />
-    <meta name="robots" content="noindex" />
-  </Head>
 )

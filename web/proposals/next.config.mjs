@@ -2,6 +2,7 @@ import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // A separate site, so the production one never sees these pages. It shares web/ for node_modules, data and the engine.
 export default {
+  env: { NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL || 'https://cadence-ten-psi.vercel.app' },
   agentRules: false,
   experimental: { agentUpgrade: false },
   output: 'export',

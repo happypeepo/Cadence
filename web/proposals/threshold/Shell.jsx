@@ -2,21 +2,21 @@ import Link from 'next/link'
 import { useRouter } from 'next/router'
 import { useEffect, useRef, useState } from 'react'
 import { setMotion, useGlide, useStill } from '../shared/motion'
-import { Title } from '../shared/parts'
+import Seo from '../shared/Seo'
 import { facts, repo } from '../shared/facts'
 import { Doors, Lamp, useArrivals } from './Lamp'
 import css from './threshold.module.css'
 
-const links = [['Uses', '/threshold/#day'], ['Compare', '/threshold/#rivals'], ['Privacy', '/threshold/#private'], ['Performance', '/threshold/numbers/'], ['Try it', '/threshold/try/']]
+const links = [['Uses', '/#day'], ['Compare', '/#rivals'], ['Privacy', '/#private'], ['Performance', '/performance/'], ['Try it', '/try/']]
 const blob = repo + '/blob/main/'
 const columns = [
-  ['Product', [['What it’s for', '/threshold/#day'], ['Try it in your browser', '/threshold/try/'], ['Performance', '/threshold/numbers/'], ['Compare apps', '/threshold/numbers/#apps'], ['Languages', '/threshold/#tongues']]],
-  ['Help', [['Guide', blob + 'README.md'], ['Report a problem', repo + '/issues'], ['All releases', repo + '/releases'], ['Privacy', '/threshold/#private']]],
+  ['Product', [['What it’s for', '/#day'], ['Try it in your browser', '/try/'], ['Performance', '/performance/'], ['Compare apps', '/performance/#apps'], ['Languages', '/#tongues']]],
+  ['Help', [['Guide', blob + 'README.md'], ['Report a problem', repo + '/issues'], ['All releases', repo + '/releases'], ['Questions', '/#questions']]],
   ['Project', [['Source code', repo], ['Contribute', blob + 'CONTRIBUTING.md'], ['Security', blob + 'SECURITY.md'], ['License', blob + 'LICENSE']]],
 ]
 const Links = ({ at }) => links.map(([name, href]) => <Link key={name} href={href} aria-current={at + '/' === href ? 'page' : undefined}>{name}</Link>)
 const Mark = () => <svg viewBox="0 0 64 64" aria-hidden="true"><path fill="none" stroke="currentColor" strokeWidth="10" d="M47.5 19.5a20 20 0 1 0 0 25" /></svg>
-export default function Shell({ title, about, children }) {
+export default function Shell({ path, children }) {
   const root = useRef(), menu = useRef(), { pathname } = useRouter()
   const still = useStill(), [asked, ask] = useState(true)
   useArrivals(root)
@@ -24,13 +24,13 @@ export default function Shell({ title, about, children }) {
   useEffect(() => { window.lit?.(2); try { ask(!!localStorage.getItem('motion')) } catch {} }, [])
   return (
     <div ref={root} className={css.root}>
-      <Title about={about}>{title}</Title>
+      <Seo path={path} />
       <a className="skip" href="#main">Skip to content</a>
       <header className={css.head}>
         <div>
-          <Link href="/threshold/" className={css.brand}><Mark />Cadence</Link>
+          <Link href="/" className={css.brand}><Mark />Cadence</Link>
           <nav aria-label="Main"><Links at={pathname} /></nav>
-          <Link href="/threshold/#download" data-pale className={css.grab}>Download</Link>
+          <Link href="/#download" data-pale className={css.grab}>Download</Link>
           <button type="button" className={css.burger} popoverTarget="menu">Menu</button>
         </div>
         <nav id="menu" ref={menu} popover="auto" className={css.menu} aria-label="Menu" onClick={(e) => e.target.closest('a') && menu.current.hidePopover()}><Links at={pathname} /></nav>
@@ -39,9 +39,9 @@ export default function Shell({ title, about, children }) {
       <footer className={css.foot}>
         <div>
           <div>
-            <Link href="/threshold/" className={css.brand}><Mark />Cadence</Link>
+            <Link href="/" className={css.brand}><Mark />Cadence</Link>
             <p>Say it, and it’s written. On your own computer, and nowhere else.</p>
-            <Link href="/threshold/#download" data-pale className={css.grab}>Download</Link>
+            <Link href="/#download" data-pale className={css.grab}>Download</Link>
           </div>
           {columns.map(([title, links]) => (
             <nav key={title} aria-label={title}>

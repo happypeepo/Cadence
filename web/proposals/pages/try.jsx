@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
-import Shell from '../../threshold/Shell'
-import Wall from '../../threshold/Wall'
-import css from '../../threshold/threshold.module.css'
-import extra from '../../shared/advanced.module.css'
-import useTalk, { wait } from '../../shared/useTalk'
-import useSample, { samples } from '../../shared/useSample'
-import { CopyText, Language, OpenFile, SaveText, Start } from '../../shared/parts'
+import Shell from '../threshold/Shell'
+import Wall from '../threshold/Wall'
+import css from '../threshold/threshold.module.css'
+import extra from '../shared/advanced.module.css'
+import useTalk, { wait } from '../shared/useTalk'
+import useSample, { samples } from '../shared/useSample'
+import { CopyText, Language, OpenFile, SaveText, Start } from '../shared/parts'
 
-const Advanced = dynamic(() => import('../../shared/Advanced'))
+const Advanced = dynamic(() => import('../shared/Advanced'))
 const icons = {
   down: <path d="M12 4v11m-5-4.5 5 5 5-5M5 20h14" />,
   mic: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" /></>,
@@ -50,7 +50,7 @@ export default function Try() {
     done: ['Speak', 'mic', t.text ? 'There it is.' : 'I didn’t catch that.', t.text ? 'Change any word you like, copy it, or press Speak to add more.' : 'Press Speak and try again, a little closer to the microphone.'],
   }[t.stage]
   return (
-    <Shell title="Try Cadence in your browser" about="Speak and watch your words appear. Everything happens on your device.">
+    <Shell path="/try/">
       <section className={css.studio}>
         <Wall ground={0.3} level={() => (s.playing ? s.level() : t.level())} idle={() => !live && !s.playing} dolly={() => (live || s.playing ? 0.3 : 0)}
           rise={() => (t.stage === 'cold' ? (s.playing ? 1 : 0.75) : t.stage === 'preparing' ? 0.15 + 0.85 * t.progress : 1)} />
