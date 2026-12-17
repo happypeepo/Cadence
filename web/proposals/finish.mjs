@@ -1,4 +1,4 @@
-// After the build: what search and answer engines read, and the settings Vercel needs to serve out/ as it is.
+// After the build: what search and answer engines read, and one privacy fix.
 import { readFileSync, writeFileSync } from 'node:fs'
 import config from './next.config.mjs'
 import { pages } from './shared/pages.mjs'
@@ -31,13 +31,6 @@ ${mainEntity.map((q) => `### ${q.name}\n\n${q.acceptedAnswer.text}`).join('\n\n'
 - [Test results](${repo}/blob/main/results/public_bench.json)
 - [License](${repo}/blob/main/LICENSE)
 `)
-
-const { headers, ...vercel } = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url)))
-put('vercel.json', JSON.stringify({
-  ...vercel, buildCommand: '', installCommand: '', outputDirectory: '.',
-  headers: headers.filter((h) => h.source !== '/sw.js'),
-  redirects: [['', '/'], ['/numbers', '/performance/'], ['/try', '/try/']].map(([from, to]) => ({ source: '/threshold' + from + '/', destination: to, permanent: true })),
-}, null, 2))
 
 // Rust leaves the builder's home folder in the binary. Same length, so nothing moves.
 const wasm = new URL('runtime/cadence_bg.wasm', out)
