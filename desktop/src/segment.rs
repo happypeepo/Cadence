@@ -121,6 +121,11 @@ impl Segmenter {
         Self { p90: P90Tracker::new(), frame_count: 0, pending: Vec::new(), run: 0, last_cut: 0, quietest: None }
     }
 
+    /// Whether the newest audio is speech rather than a pause.
+    pub fn speaking(&self) -> bool {
+        self.frame_count > 0 && self.run == 0
+    }
+
     /// Feeds 16 kHz mono audio and returns absolute cut positions.
     pub fn push(&mut self, audio: &[f32]) -> Vec<usize> {
         if !audio.is_empty() {

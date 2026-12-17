@@ -103,6 +103,7 @@ impl Cadence {
             control: None,
             stop: None,
         });
+        self.words.clear();
         self.note = self.hotkey_error.clone();
         self.esc_enabled.store(true, Ordering::Relaxed);
         self.show_indicator(Phase::Recording);
@@ -131,13 +132,14 @@ impl Cadence {
         let manager = self.manager.clone();
         let send = self.send();
         let closed = send.clone();
+        let draft = Draft::new(self.show_words.clone());
         std::thread::spawn(move || {
             match capture::start_controlled(mic.as_deref(), control, move || {
                 closed(Msg::CaptureClosed(id))
             }) {
                 Ok(rec) => {
                     send(Msg::Opened(id, rec.reader(), rec.device.clone()));
-                    run_utterance(id, rec, rx, language, keep_audio, manager, send);
+                    run_utterance(id, rec, rx, language, keep_audio, manager, draft, send);
                 }
                 Err(e) => send(Msg::Transcribed(id, Err(format!("microphone: {e:#}")))),
             }
@@ -267,6 +269,7 @@ impl Cadence {
 
     fn finish_session(&mut self) -> Option<Session> {
         let s = self.session.take()?;
+        self.words.clear();
         self.esc_enabled.store(false, Ordering::Relaxed);
         self.deadline.clear_dictate_timeout();
         self.reader = None;
