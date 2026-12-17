@@ -131,6 +131,28 @@ fn handle_tool_call(
             call_ipc(client, &method)
         }
         "cadence_get_last" => call_ipc(client, &IpcMethod::Last),
+        "cadence_list_notes" => {
+            let query = args.get("query").and_then(|v| v.as_str()).map(str::to_string);
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(20)
+                .min(200) as usize;
+            call_ipc(client, &IpcMethod::NotesList { query, limit })
+        }
+        "cadence_get_note" => {
+            let id = args
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            if id.is_empty() {
+                Err("`id` is required".into())
+            } else {
+                call_ipc(client, &IpcMethod::NoteGet { id })
+            }
+        }
         "cadence_search_history" => {
             let query = args
                 .get("query")
@@ -370,6 +392,30 @@ fn tool_definitions() -> Value {
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
+            "name": "cadence_list_notes",
+            "description": "List local Notetaker sessions with their titles, durations, and screenshot counts (requires notes access permission).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Substring query across note titles, transcripts, and thoughts." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 20 }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "cadence_get_note",
+            "description": "Read a Notetaker session's full timestamped transcript, thoughts, summary, and local screenshot PNG paths.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "Note session ID returned by cadence_list_notes." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "cadence_search_history",
             "description": "Search local dictation history transcripts.",
             "inputSchema": {
@@ -589,7 +635,9 @@ mod tests {
         assert_eq!(responses[1]["result"], json!({}));
 
         let tools = responses[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 11);
+        assert!(tools.iter().any(|t| t["name"] == "cadence_list_notes"));
+        assert!(tools.iter().any(|t| t["name"] == "cadence_get_note"));
         assert_eq!(responses[3]["result"]["resources"].as_array().unwrap().len(), 3);
 
         // cadence_dictate defaults no_paste to true and source to "mcp".

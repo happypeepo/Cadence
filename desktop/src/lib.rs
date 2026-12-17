@@ -10,6 +10,8 @@ pub mod audio_out;
 pub mod autostart;
 pub mod capture;
 mod cleanup;
+pub mod draw;
+pub mod draw_overlay;
 mod writing;
 mod tools;
 #[cfg(target_os = "macos")]
@@ -26,8 +28,11 @@ pub mod signals;
 pub mod hotkey;
 pub mod media;
 pub mod modkey;
+pub mod notetaker;
+pub mod screen;
 pub mod segment;
 pub mod vad;
+pub mod visual_diff;
 pub mod wakeword;
 mod settings;
 mod view;
@@ -76,9 +81,41 @@ pub const ENROLL_TAKES: usize = 5;
 pub enum Tab {
     #[default]
     Home,
+    Notes,
     History,
     Dictionary,
     Tools,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NoteSubtab {
+    #[default]
+    Transcript,
+    Thoughts,
+    Gallery,
+}
+
+#[derive(Clone, Debug)]
+pub struct LightboxImage {
+    pub key: String,
+    pub title: String,
+    pub caption: String,
+    pub png: Option<Vec<u8>>,
+    pub path: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LightboxState {
+    pub images: Vec<LightboxImage>,
+    pub index: usize,
+}
+
+pub struct ActiveNotetaker {
+    pub session_id: u64,
+    pub started: Instant,
+    pub stopping: bool,
+    pub note: notetaker::NoteSession,
+    pub workers: Option<notetaker::NotetakerWorkers>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -190,7 +227,7 @@ pub enum EngineState {
     Failed(String),
 }
 
-enum Msg {
+pub(crate) enum Msg {
     FileProgress(Arc<AtomicBool>, f64),
     ToolDone(Arc<AtomicBool>, Result<String,String>),
     #[cfg(target_os = "macos")]
@@ -227,6 +264,20 @@ enum Msg {
     DictateTimeout(u64),
     PruneAudio,
     HideNotchMessage(u64),
+    DrawToggle(Option<bool>),
+    DrawStrokeFinished(draw::Stroke, screen::ScreenRect, Option<u32>),
+    DrawColorChanged(draw::DrawColor),
+    DrawUndo,
+    DrawRemove(String),
+    DrawCopy(String),
+    DrawCopyAll,
+    DrawDismiss,
+    NoteOpened(u64, capture::AudioReader, String),
+    NoteSegmentAdded(u64, notetaker::NoteSegment),
+    NoteShotCaptured(u64, notetaker::NoteShot, Vec<u8>),
+    NoteShotError(u64, String),
+    NoteFinished(u64, Result<f64, String>),
+    NoteSummaryDone(String, Result<String, String>),
 }
 
 enum DeadlineJob {
@@ -559,6 +610,36 @@ pub struct Cadence {
     pub ipc_socket_path: PathBuf,
     pub ipc_active: bool,
 
+    pub note_store: Option<Arc<Mutex<notetaker::NoteStore>>>,
+    pub active_note: Option<ActiveNotetaker>,
+    pub selected_note_id: Option<String>,
+    pub note_subtab: NoteSubtab,
+    pub note_query: String,
+    pub note_transcript_query: String,
+    pub note_export_path: String,
+    pub note_status: Option<String>,
+    pub note_summarizing: Option<Arc<AtomicBool>>,
+    pub note_disk_usage: (usize, usize, u64),
+    pub note_edit_id: Option<String>,
+    pub note_edit_title: String,
+    pub note_edit_thoughts: String,
+    pub draw_active: bool,
+    pub draw_color: draw::DrawColor,
+    pub draw_session: draw::DrawSession,
+    pub last_draw_captures: Vec<draw::DrawCapture>,
+    pub draw_copied_id: Option<(String, Instant)>,
+    pub capturing_draw_hotkey: bool,
+    pub draw_hotkey_error: Option<String>,
+    draw_hotkey: Option<HotKey>,
+    #[cfg(target_os = "macos")]
+    draw_overlay: Option<draw_overlay::DrawOverlay>,
+    #[cfg(target_os = "macos")]
+    draw_dock: Option<draw_overlay::DrawDock>,
+    thumb_cache: std::collections::HashMap<String, cpui::Bitmap>,
+    thumb_order: std::collections::VecDeque<String>,
+    pub lightbox: Option<LightboxState>,
+    note_gen: u64,
+
     manager: Arc<EngineManager>,
     /// Counts engine starts; a start that a newer one replaced (say, mid-download) exits without swapping.
     starts: Arc<std::sync::atomic::AtomicU64>,
@@ -626,6 +707,11 @@ impl Cadence {
             .ok()
             .map(|store| Arc::new(Mutex::new(store)));
         let clip_usage = history.as_ref().map(|h| h.lock().unwrap().clip_disk_usage()).unwrap_or((0, 0));
+        let note_store = notetaker::NoteStore::open(dir.join("notes"))
+            .map_err(|e| eprintln!("notes: {e:#}"))
+            .ok()
+            .map(|store| Arc::new(Mutex::new(store)));
+        let note_disk_usage = note_store.as_ref().map(|s| s.lock().unwrap().disk_usage()).unwrap_or((0, 0, 0));
         let ipc_socket_path = ipc::default_socket_path(&dir);
         let deadline = DeadlineWorker::new(tx.clone());
         let manager = Arc::new(EngineManager::new(None, Duration::from_secs(120)));
@@ -678,6 +764,35 @@ impl Cadence {
             retranscribing_id: None,
             ipc_socket_path,
             ipc_active: false,
+            note_store,
+            active_note: None,
+            selected_note_id: None,
+            note_subtab: NoteSubtab::Transcript,
+            note_query: String::new(),
+            note_transcript_query: String::new(),
+            note_export_path: String::new(),
+            note_status: None,
+            note_summarizing: None,
+            note_disk_usage,
+            note_edit_id: None,
+            note_edit_title: String::new(),
+            note_edit_thoughts: String::new(),
+            draw_active: false,
+            draw_color: draw::DrawColor::Amber,
+            draw_session: draw::DrawSession::new(),
+            last_draw_captures: Vec::new(),
+            draw_copied_id: None,
+            capturing_draw_hotkey: false,
+            draw_hotkey_error: None,
+            draw_hotkey: None,
+            #[cfg(target_os = "macos")]
+            draw_overlay: None,
+            #[cfg(target_os = "macos")]
+            draw_dock: None,
+            thumb_cache: std::collections::HashMap::new(),
+            thumb_order: std::collections::VecDeque::new(),
+            lightbox: None,
+            note_gen: 0,
             manager,
             starts: Arc::default(),
             live_engine: None,
@@ -785,6 +900,12 @@ impl Cadence {
         if let Err(e) = self.register_hotkey(&accelerator) {
             self.hotkey_error = Some(e.clone());
             self.note = Some(e);
+        }
+        if self.settings.draw_enabled {
+            let draw_acc = self.settings.draw_hotkey.clone();
+            if let Err(e) = self.register_draw_hotkey(&draw_acc) {
+                self.draw_hotkey_error = Some(e);
+            }
         }
 
         let actual_autostart = autostart::is_enabled();
@@ -1199,6 +1320,8 @@ impl Cadence {
         let mic_changed = new.microphone != self.settings.microphone;
         let lang_changed = new.language != self.settings.language;
         let wake_changed = new.wake_word != self.settings.wake_word;
+        let draw_changed = new.draw_enabled != self.settings.draw_enabled
+            || new.draw_hotkey != self.settings.draw_hotkey;
         let old_retention = self.settings.audio_retention;
         let new_retention = new.audio_retention;
         let retention_changed = new_retention != old_retention || new.history_enabled != self.settings.history_enabled;
@@ -1250,6 +1373,26 @@ impl Cadence {
                 self.stop_standby();
             }
         }
+        if draw_changed {
+            if self.settings.draw_enabled {
+                let acc = self.settings.draw_hotkey.clone();
+                if let Err(e) = self.register_draw_hotkey(&acc) {
+                    self.draw_hotkey_error = Some(e);
+                } else {
+                    self.draw_hotkey_error = None;
+                }
+            } else {
+                self.unregister_draw_hotkey();
+                self.close_draw_overlay();
+                self.draw_session.clear();
+                self.draw_hotkey_error = None;
+            }
+        }
+        if let Some(active) = &self.active_note {
+            if let Some(w) = &active.workers {
+                w.shot_signal.set_sensitivity(self.settings.notetaker_sensitivity);
+            }
+        }
         if new_retention != old_retention && new_retention != AudioRetention::Off {
             let shortened = match (old_retention.duration(), new_retention.duration()) {
                 (None, Some(_)) => true,
@@ -1260,6 +1403,423 @@ impl Cadence {
                 self.spawn_prune_audio(new_retention);
             }
         }
+    }
+
+    pub fn register_draw_hotkey(&mut self, accelerator: &str) -> Result<(), String> {
+        let key = HotKey::from_str(accelerator).map_err(|e| format!("{accelerator}: {e}"))?;
+        if self.hotkey.is_some_and(|k| k.id() == key.id()) {
+            return Err("Draw shortcut cannot match the dictation shortcut.".into());
+        }
+        #[cfg(target_os = "macos")]
+        if self.rewrite_key.is_some_and(|(k, _, _)| k.id() == key.id()) {
+            return Err("Draw shortcut conflicts with selection rewrite shortcut.".into());
+        }
+        let manager = self.hotkeys.as_ref().ok_or("global hotkeys unavailable")?;
+        if let Some(old) = self.draw_hotkey.take() {
+            let _ = manager.unregister(old);
+        }
+        manager.register(key).map_err(|e| format!("{accelerator}: {e}"))?;
+        self.draw_hotkey = Some(key);
+        Ok(())
+    }
+
+    pub fn unregister_draw_hotkey(&mut self) {
+        if let (Some(manager), Some(old)) = (&self.hotkeys, self.draw_hotkey.take()) {
+            let _ = manager.unregister(old);
+        }
+    }
+
+    pub fn toggle_draw_from_hotkey(&mut self) {
+        if !self.settings.draw_enabled || self.capturing_hotkey || self.capturing_draw_hotkey {
+            return;
+        }
+        if self.active_note.is_some() {
+            self.note = Some("Stop Notetaker before using Draw.".into());
+            return;
+        }
+        if !screen::has_screen_permission() {
+            self.note = Some(screen::CaptureError::PermissionDenied.to_string());
+            self.notch_message("Allow Screen Recording");
+            return;
+        }
+        if self.draw_active {
+            self.close_draw_overlay();
+        } else if self.listening() {
+            self.open_draw_overlay();
+        } else {
+            let lang = self.settings.language.clone();
+            if let Err(e) = self.can_start(lang.as_deref()) {
+                self.note = Some(e);
+                self.notch_message("Check Cadence setup");
+                return;
+            }
+            self.start_dictation();
+            if self.session.is_some() {
+                self.open_draw_overlay();
+            }
+        }
+    }
+
+    pub fn open_draw_overlay(&mut self) {
+        if !self.settings.draw_enabled {
+            return;
+        }
+        if !screen::has_screen_permission() {
+            self.note = Some(screen::CaptureError::PermissionDenied.to_string());
+            self.notch_message("Allow Screen Recording");
+            return;
+        }
+        self.draw_active = true;
+        #[cfg(target_os = "macos")]
+        {
+            let send = self.send();
+            let cb: Arc<dyn Fn(draw_overlay::OverlayEvent) + Send + Sync> =
+                Arc::new(move |ev| {
+                    let msg = match ev {
+                        draw_overlay::OverlayEvent::StrokeFinished {
+                            stroke,
+                            screen_bounds,
+                            exclude_window_id,
+                        } => Msg::DrawStrokeFinished(stroke, screen_bounds, exclude_window_id),
+                        draw_overlay::OverlayEvent::ColorChanged(c) => Msg::DrawColorChanged(c),
+                        draw_overlay::OverlayEvent::RequestUndo => Msg::DrawUndo,
+                        draw_overlay::OverlayEvent::RequestClose => Msg::DrawToggle(Some(false)),
+                        draw_overlay::OverlayEvent::DockCopy(id) => Msg::DrawCopy(id),
+                        draw_overlay::OverlayEvent::DockCopyAll => Msg::DrawCopyAll,
+                        draw_overlay::OverlayEvent::DockRemove(id) => Msg::DrawRemove(id),
+                        draw_overlay::OverlayEvent::DockDone => Msg::DrawDismiss,
+                    };
+                    send(msg);
+                });
+            if let Some(overlay) = &mut self.draw_overlay {
+                overlay.set_state(self.draw_color, self.draw_session.len());
+            } else {
+                self.draw_overlay =
+                    draw_overlay::DrawOverlay::open(self.draw_color, self.draw_session.len(), cb);
+            }
+        }
+    }
+
+    pub fn close_draw_overlay(&mut self) {
+        self.draw_active = false;
+        #[cfg(target_os = "macos")]
+        if let Some(mut overlay) = self.draw_overlay.take() {
+            overlay.close();
+        }
+    }
+
+    fn sync_draw_overlay_state(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(overlay) = &mut self.draw_overlay {
+            overlay.set_state(self.draw_color, self.draw_session.len());
+        }
+    }
+
+    fn sync_draw_dock(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            let caps: &[draw::DrawCapture] = if !self.draw_session.is_empty() {
+                self.draw_session.captures()
+            } else {
+                &self.last_draw_captures
+            };
+            if caps.is_empty() {
+                if let Some(mut dock) = self.draw_dock.take() {
+                    dock.hide();
+                }
+                return;
+            }
+            if self.draw_dock.is_none() {
+                let send = self.send();
+                let cb: Arc<dyn Fn(draw_overlay::OverlayEvent) + Send + Sync> =
+                    Arc::new(move |ev| {
+                        let msg = match ev {
+                            draw_overlay::OverlayEvent::DockCopy(id) => Msg::DrawCopy(id),
+                            draw_overlay::OverlayEvent::DockCopyAll => Msg::DrawCopyAll,
+                            draw_overlay::OverlayEvent::DockRemove(id) => Msg::DrawRemove(id),
+                            draw_overlay::OverlayEvent::DockDone => Msg::DrawDismiss,
+                            _ => return,
+                        };
+                        send(msg);
+                    });
+                self.draw_dock = draw_overlay::DrawDock::new(cb);
+            }
+            if let Some(dock) = &mut self.draw_dock {
+                let items: Vec<draw_overlay::DockItem> =
+                    caps.iter().map(draw_overlay::DockItem::from).collect();
+                let copied = self
+                    .draw_copied_id
+                    .as_ref()
+                    .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
+                    .map(|(id, _)| id.as_str());
+                dock.update(&items, copied);
+            }
+        }
+    }
+
+    pub fn start_notetaker(&mut self) {
+        let lang = self.settings.language.clone();
+        if let Err(e) = self.can_start(lang.as_deref()) {
+            self.note_status = Some(e);
+            return;
+        }
+        if let Some(s) = &self.standby {
+            s.set_paused(true);
+        }
+        self.close_draw_overlay();
+        self.note_gen += 1;
+        let sid = self.note_gen;
+        let created_at_ms = HistoryStore::now_ms();
+        let id = self
+            .note_store
+            .as_ref()
+            .map(|s| s.lock().unwrap().next_id(created_at_ms))
+            .unwrap_or_else(|| format!("note-{created_at_ms}"));
+        let auto_shots =
+            self.settings.notetaker_auto_screenshots && screen::has_screen_permission();
+        if self.settings.notetaker_auto_screenshots && !screen::has_screen_permission() {
+            self.note_status = Some(
+                "Screen Recording permission not granted yet — recording audio transcript locally."
+                    .into(),
+            );
+        } else {
+            self.note_status = None;
+        }
+
+        let engine = self
+            .live_engine
+            .clone()
+            .unwrap_or_else(|| self.settings.engine.clone());
+        let note = notetaker::NoteSession {
+            id: id.clone(),
+            title: "Meeting note".into(),
+            created_at_ms,
+            ended_at_ms: None,
+            duration_s: 0.0,
+            engine,
+            language: lang.clone(),
+            auto_screenshots: auto_shots,
+            segments: Vec::new(),
+            screenshots: Vec::new(),
+            my_thoughts: String::new(),
+            summary: None,
+        };
+        if let Some(store) = &self.note_store {
+            let _ = store.lock().unwrap().save(note.clone());
+        }
+        let manager = self.manager.clone();
+        std::thread::spawn(move || manager.warm());
+
+        let send_arc: Arc<dyn Fn(Msg) + Send + Sync> = Arc::new(self.send());
+        let capturer: Arc<dyn screen::ScreenCapturer> = Arc::new(screen::SystemCapturer);
+        let workers = notetaker::start_notetaker_workers(
+            sid,
+            self.settings.microphone.clone(),
+            lang,
+            auto_shots,
+            self.settings.notetaker_sensitivity,
+            self.manager.clone(),
+            capturer,
+            send_arc,
+        );
+        self.active_note = Some(ActiveNotetaker {
+            session_id: sid,
+            started: Instant::now(),
+            stopping: false,
+            note,
+            workers: Some(workers),
+        });
+        self.selected_note_id = Some(id);
+        self.media_guard =
+            MediaGuard::engage(self.settings.media_action, self.settings.duck_volume);
+        self.show_indicator(Phase::Recording);
+        self.play_cue(SoundCue::Start);
+    }
+
+    pub fn stop_notetaker(&mut self) {
+        let Some(active) = &mut self.active_note else {
+            return;
+        };
+        if active.stopping {
+            return;
+        }
+        active.stopping = true;
+        if let Some(w) = &mut active.workers {
+            w.stop();
+        }
+        self.stop_meter();
+        self.media_guard = None;
+        self.show_indicator(Phase::Transcribing);
+    }
+
+    pub fn cancel_notetaker(&mut self) {
+        let Some(mut active) = self.active_note.take() else {
+            return;
+        };
+        if let Some(mut w) = active.workers.take() {
+            w.cancel();
+            std::thread::spawn(move || drop(w));
+        }
+        if active.note.segments.is_empty() && active.note.screenshots.is_empty() {
+            if let Some(store) = &self.note_store {
+                let mut g = store.lock().unwrap();
+                let _ = g.delete(&active.note.id);
+                self.note_disk_usage = g.disk_usage();
+            }
+            if self.selected_note_id.as_deref() == Some(active.note.id.as_str()) {
+                self.selected_note_id = None;
+            }
+        }
+        self.stop_meter();
+        self.reader = None;
+        self.media_guard = None;
+        self.hide_indicator();
+        if let Some(standby) = &self.standby {
+            standby.set_paused(false);
+        }
+        self.play_cue(SoundCue::Cancel);
+    }
+
+    pub fn snap_notetaker_screenshot(&mut self) {
+        let Some(active) = &self.active_note else {
+            return;
+        };
+        if !screen::has_screen_permission() {
+            self.note_status = Some(screen::CaptureError::PermissionDenied.to_string());
+            return;
+        }
+        if let Some(w) = &active.workers {
+            w.shot_signal.trigger_manual();
+        }
+    }
+
+    pub fn toggle_notetaker_auto_shots(&mut self) {
+        let Some(active) = &mut self.active_note else {
+            return;
+        };
+        let next = !active.note.auto_screenshots;
+        if next && !screen::has_screen_permission() {
+            self.note_status = Some(screen::CaptureError::PermissionDenied.to_string());
+            return;
+        }
+        active.note.auto_screenshots = next;
+        if let Some(w) = &active.workers {
+            w.shot_signal.set_auto(next);
+        }
+    }
+
+    pub fn save_note_edits(&mut self, note: notetaker::NoteSession) {
+        if let Some(store) = &self.note_store {
+            let _ = store.lock().unwrap().save(note);
+        }
+    }
+
+    pub fn remove_note_shot(&mut self, note_id: &str, shot_id: &str) {
+        if let Some(active) = &mut self.active_note {
+            if active.note.id == note_id {
+                active.note.screenshots.retain(|s| s.id != shot_id);
+            }
+        }
+        if let Some(store) = &self.note_store {
+            let mut guard = store.lock().unwrap();
+            let _ = guard.remove_shot(note_id, shot_id);
+            self.note_disk_usage = guard.disk_usage();
+        }
+    }
+
+    pub fn delete_note(&mut self, id: &str) {
+        if self.selected_note_id.as_deref() == Some(id) {
+            self.selected_note_id = None;
+        }
+        if let Some(store) = &self.note_store {
+            let mut guard = store.lock().unwrap();
+            let _ = guard.delete(id);
+            self.note_disk_usage = guard.disk_usage();
+        }
+    }
+
+    pub fn clear_all_notes(&mut self) {
+        self.selected_note_id = None;
+        self.thumb_cache.clear();
+        self.thumb_order.clear();
+        if let Some(store) = &self.note_store {
+            let mut guard = store.lock().unwrap();
+            let _ = guard.clear_all();
+            self.note_disk_usage = guard.disk_usage();
+        }
+    }
+
+    pub fn refresh_note_usage(&mut self) {
+        self.note_disk_usage = self
+            .note_store
+            .as_ref()
+            .map(|s| s.lock().unwrap().disk_usage())
+            .unwrap_or((0, 0, 0));
+    }
+
+    pub fn summarize_note_locally(&mut self, note: &notetaker::NoteSession) {
+        if self.note_summarizing.is_some() {
+            return;
+        }
+        let transcript = note.full_transcript();
+        let source = if note.my_thoughts.trim().is_empty() {
+            transcript
+        } else {
+            format!("{}\n\nNotes:\n{}", transcript, note.my_thoughts.trim())
+        };
+        if source.trim().is_empty() {
+            self.note_status = Some("Record some speech or thoughts before summarizing.".into());
+            return;
+        }
+        let truncated: String = source.chars().take(5800).collect();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.note_summarizing = Some(cancel.clone());
+        self.note_status = Some("Summarizing locally with Apple Intelligence…".into());
+        let note_id = note.id.clone();
+        let send = self.send();
+        std::thread::spawn(move || {
+            let res = tools::local_rewrite(
+                &truncated,
+                "Summarize into concise key points and action items.",
+                &cancel,
+            )
+            .map_err(|e| format!("{e:#}"));
+            send(Msg::NoteSummaryDone(note_id, res));
+        });
+    }
+
+    pub fn cached_thumb(
+        &mut self,
+        key: &str,
+        load_png: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> Option<cpui::Bitmap> {
+        if let Some(bmp) = self.thumb_cache.get(key) {
+            return Some(bmp.clone());
+        }
+        let png = load_png()?;
+        let bmp = cpui::Bitmap::from_png(&png).ok()?;
+        if self.thumb_cache.len() >= 32 {
+            if let Some(evict) = self.thumb_order.pop_front() {
+                self.thumb_cache.remove(&evict);
+            }
+        }
+        self.thumb_order.push_back(key.to_owned());
+        self.thumb_cache.insert(key.to_owned(), bmp.clone());
+        Some(bmp)
+    }
+
+    pub fn open_lightbox(&mut self, images: Vec<LightboxImage>, index: usize) {
+        if images.is_empty() {
+            return;
+        }
+        self.lightbox = Some(LightboxState {
+            index: index.min(images.len() - 1),
+            images,
+        });
+    }
+
+    pub fn close_lightbox(&mut self) {
+        self.lightbox = None;
     }
 
     fn ensure_notch(&mut self) {
@@ -1552,6 +2112,7 @@ impl Cadence {
         session: &Session,
         is_command: bool,
         audio_opt: Option<Vec<f32>>,
+        draw_pngs: &[Vec<u8>],
     ) {
         if !self.settings.history_enabled {
             return;
@@ -1588,6 +2149,9 @@ impl Cadence {
                 self.note = Some("Text ready, history not saved. Check free space and permissions.".into());
                 return;
             }
+            if !draw_pngs.is_empty() {
+                let _ = store.save_attachments(&entry_id, draw_pngs);
+            }
             generation = store.clip_generation();
         }
         if let Some(pcm) = audio_opt.filter(|pcm| !pcm.is_empty() && retention != AudioRetention::Off && max_entries > 0) {
@@ -1604,9 +2168,20 @@ impl Cadence {
         match msg {
             Msg::Menu(id) if id == "quit" => {
                 self.tools.cancel();
+                if let Some(cancel) = self.note_summarizing.take() {
+                    cancel.store(true, Ordering::Release);
+                }
                 self.esc_enabled.store(false, Ordering::Relaxed);
                 self.media_guard = None;
                 self.audio_out.stop_playback();
+                self.close_draw_overlay();
+                #[cfg(target_os = "macos")]
+                {
+                    self.draw_dock = None;
+                }
+                self.draw_session.clear();
+                draw::discard_captures(&mut self.last_draw_captures);
+                self.cancel_notetaker();
                 self.cancel_dictation();
                 self.stop_standby();
                 if let Some(stop) = self.calibration_stop.take() { stop.store(true, Ordering::Release); }
@@ -1855,6 +2430,89 @@ impl Cadence {
                     "workspace_overlay": self.dictionary.workspace_overlay(),
                 }))
             }
+            IpcMethod::NotesList { query, limit } => {
+                let notes: Vec<serde_json::Value> = self
+                    .note_store
+                    .as_ref()
+                    .map(|s| {
+                        s.lock()
+                            .unwrap()
+                            .list(query.as_deref().unwrap_or(""), limit)
+                            .into_iter()
+                            .map(|n| {
+                                json!({
+                                    "id": n.id,
+                                    "title": n.title,
+                                    "created_at_ms": n.created_at_ms,
+                                    "duration_s": n.duration_s,
+                                    "segment_count": n.segments.len(),
+                                    "screenshot_count": n.screenshots.len(),
+                                    "has_summary": n.summary.as_ref().is_some_and(|s| !s.is_empty()),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let total = self
+                    .note_store
+                    .as_ref()
+                    .map(|s| s.lock().unwrap().notes().len())
+                    .unwrap_or(0);
+                Ok(json!({ "notes": notes, "total": total }))
+            }
+            IpcMethod::NoteGet { id } => {
+                if let Some(store) = &self.note_store {
+                    let guard = store.lock().unwrap();
+                    if let Some(note) = guard.get(&id) {
+                        let shots: Vec<serde_json::Value> = note
+                            .screenshots
+                            .iter()
+                            .map(|sh| {
+                                let abs = guard.shot_path(&note.id, &sh.file).ok().map(|p| p.display().to_string());
+                                json!({
+                                    "id": sh.id,
+                                    "offset_s": sh.offset_s,
+                                    "trigger": sh.trigger,
+                                    "width": sh.width,
+                                    "height": sh.height,
+                                    "path": abs,
+                                })
+                            })
+                            .collect();
+                        Ok(json!({
+                            "id": note.id,
+                            "title": note.title,
+                            "created_at_ms": note.created_at_ms,
+                            "duration_s": note.duration_s,
+                            "engine": note.engine,
+                            "language": note.language,
+                            "segments": note.segments,
+                            "my_thoughts": note.my_thoughts,
+                            "summary": note.summary,
+                            "screenshots": shots,
+                        }))
+                    } else {
+                        Err((-32004, "note not found".into()))
+                    }
+                } else {
+                    Err((-32000, "notes store unavailable".into()))
+                }
+            }
+            IpcMethod::LastDraw => {
+                let items: Vec<serde_json::Value> = self
+                    .last_draw_captures
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "id": c.id,
+                            "width": c.width,
+                            "height": c.height,
+                            "path": c.temp_path.as_ref().map(|p| p.display().to_string()),
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "captures": items }))
+            }
         };
         let _ = reply.send(resp);
     }
@@ -1876,11 +2534,27 @@ impl Cadence {
                 }
             }
             Msg::GlobalKey(id, pressed) => {
-                if self.hotkey.is_some_and(|key| key.id() == id) { self.on_hotkey(pressed); }
+                if self.hotkey.is_some_and(|key| key.id() == id) {
+                    self.on_hotkey(pressed);
+                } else if pressed && self.draw_hotkey.is_some_and(|key| key.id() == id) {
+                    self.toggle_draw_from_hotkey();
+                }
             }
             Msg::Hotkey(pressed) => self.on_hotkey(pressed),
-            Msg::StopRecording => self.stop_dictation(),
-            Msg::CancelRecording => self.cancel_dictation(),
+            Msg::StopRecording => {
+                if self.active_note.is_some() {
+                    self.stop_notetaker();
+                } else {
+                    self.stop_dictation();
+                }
+            }
+            Msg::CancelRecording => {
+                if self.draw_active {
+                    self.close_draw_overlay();
+                } else if self.session.is_some() {
+                    self.cancel_dictation();
+                }
+            }
             #[cfg(unix)]
             Msg::Signal(action) => {
                 let method = match action { SignalAction::Toggle => IpcMethod::Toggle, SignalAction::Cancel => IpcMethod::Cancel };
@@ -2098,6 +2772,216 @@ impl Cadence {
                     self.hide_indicator();
                 }
             }
+            Msg::DrawToggle(force) => {
+                let target = force.unwrap_or(!self.draw_active);
+                if target {
+                    self.open_draw_overlay();
+                } else {
+                    self.close_draw_overlay();
+                }
+            }
+            Msg::DrawStrokeFinished(stroke, bounds, wid) => {
+                if !self.settings.draw_enabled {
+                    return;
+                }
+                let capturer = screen::SystemCapturer;
+                match self.draw_session.commit_stroke(stroke, bounds, wid, &capturer) {
+                    Ok(Some(_)) => {
+                        self.sync_draw_overlay_state();
+                        self.sync_draw_dock();
+                    }
+                    Ok(None) => {}
+                    Err(screen::CaptureError::PermissionDenied) => {
+                        self.close_draw_overlay();
+                        self.note = Some(screen::CaptureError::PermissionDenied.to_string());
+                        self.notch_message("Allow Screen Recording");
+                    }
+                    Err(e) => {
+                        self.note = Some(e.to_string());
+                    }
+                }
+            }
+            Msg::DrawColorChanged(color) => {
+                self.draw_color = color;
+                self.sync_draw_overlay_state();
+            }
+            Msg::DrawUndo => {
+                if self.draw_session.undo_last() {
+                    self.sync_draw_overlay_state();
+                    self.sync_draw_dock();
+                }
+            }
+            Msg::DrawRemove(id) => {
+                if self.draw_session.remove(&id) {
+                    self.sync_draw_overlay_state();
+                    self.sync_draw_dock();
+                } else if let Some(pos) = self.last_draw_captures.iter().position(|c| c.id == id) {
+                    let removed = self.last_draw_captures.remove(pos);
+                    if let Some(p) = removed.temp_path {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    self.sync_draw_dock();
+                }
+            }
+            Msg::DrawCopy(id) => {
+                let cap = self
+                    .draw_session
+                    .captures()
+                    .iter()
+                    .chain(self.last_draw_captures.iter())
+                    .find(|c| c.id == id)
+                    .cloned();
+                if let Some(c) = cap {
+                    match draw::copy_capture_to_clipboard(&c) {
+                        Ok(()) => {
+                            self.draw_copied_id = Some((id, Instant::now()));
+                            self.sync_draw_dock();
+                        }
+                        Err(e) => self.note = Some(format!("couldn't copy screenshot: {e}")),
+                    }
+                }
+            }
+            Msg::DrawCopyAll => {
+                let caps: Vec<_> = if !self.draw_session.is_empty() {
+                    self.draw_session.captures().to_vec()
+                } else {
+                    self.last_draw_captures.clone()
+                };
+                if let Err(e) = draw::copy_all_captures_to_clipboard(&caps) {
+                    self.note = Some(format!("couldn't copy screenshots: {e}"));
+                } else if let Some(first) = caps.first() {
+                    self.draw_copied_id = Some((first.id.clone(), Instant::now()));
+                    self.sync_draw_dock();
+                }
+            }
+            Msg::DrawDismiss => {
+                self.close_draw_overlay();
+                draw::discard_captures(&mut self.last_draw_captures);
+                self.draw_copied_id = None;
+                self.sync_draw_dock();
+            }
+            Msg::NoteOpened(sid, reader, device) => {
+                if self.active_note.as_ref().is_some_and(|n| n.session_id == sid) {
+                    self.actual_mic = Some(device);
+                    self.reader = Some(reader);
+                    #[cfg(target_os = "macos")]
+                    if let Some(bits) = self.reader.as_ref().map(|r| r.rms_bits()) {
+                        self.start_meter(bits);
+                    }
+                }
+            }
+            Msg::NoteSegmentAdded(sid, mut seg) => {
+                let Some(active) = &mut self.active_note else {
+                    return;
+                };
+                if active.session_id != sid {
+                    return;
+                }
+                if self.settings.dictionary {
+                    self.dictionary.reload_if_changed();
+                    seg.text = self.dictionary.replace_words(&seg.text).text;
+                }
+                active.note.segments.push(seg);
+                let snapshot = active.note.clone();
+                if let Some(store) = &self.note_store {
+                    let _ = store.lock().unwrap().save(snapshot);
+                }
+            }
+            Msg::NoteShotCaptured(sid, shot, png) => {
+                let Some(active) = &mut self.active_note else {
+                    return;
+                };
+                if active.session_id != sid {
+                    return;
+                }
+                let note_id = active.note.id.clone();
+                let saved_rel = self.note_store.as_ref().and_then(|s| {
+                    s.lock().unwrap().save_shot_png(&note_id, &shot.id, &png).ok()
+                });
+                if let Some(rel) = saved_rel {
+                    let mut saved_shot = shot;
+                    saved_shot.file = rel;
+                    active.note.screenshots.push(saved_shot);
+                    let snapshot = active.note.clone();
+                    if let Some(store) = &self.note_store {
+                        let _ = store.lock().unwrap().save(snapshot);
+                        self.note_disk_usage = store.lock().unwrap().disk_usage();
+                    }
+                }
+            }
+            Msg::NoteShotError(sid, err) => {
+                if let Some(active) = &mut self.active_note {
+                    if active.session_id == sid {
+                        active.note.auto_screenshots = false;
+                        self.note_status = Some(err);
+                    }
+                }
+            }
+            Msg::NoteFinished(sid, result) => {
+                let Some(mut active) = self.active_note.take() else {
+                    return;
+                };
+                if active.session_id != sid {
+                    self.active_note = Some(active);
+                    return;
+                }
+                active.workers = None;
+                self.stop_meter();
+                self.reader = None;
+                self.media_guard = None;
+                self.hide_indicator();
+                if let Some(standby) = &self.standby {
+                    standby.set_paused(false);
+                }
+                match result {
+                    Ok(duration_s) => {
+                        active.note.duration_s = duration_s;
+                        active.note.ended_at_ms = Some(HistoryStore::now_ms());
+                        let note_id = active.note.id.clone();
+                        if let Some(store) = &self.note_store {
+                            let mut guard = store.lock().unwrap();
+                            let _ = guard.save(active.note);
+                            self.note_disk_usage = guard.disk_usage();
+                        }
+                        self.selected_note_id = Some(note_id);
+                        self.note_status = Some("Note saved locally.".into());
+                        self.play_cue(SoundCue::Stop);
+                    }
+                    Err(e) => {
+                        if !active.note.segments.is_empty() || !active.note.screenshots.is_empty() {
+                            active.note.duration_s = active.started.elapsed().as_secs_f64();
+                            active.note.ended_at_ms = Some(HistoryStore::now_ms());
+                            let note_id = active.note.id.clone();
+                            if let Some(store) = &self.note_store {
+                                let mut guard = store.lock().unwrap();
+                                let _ = guard.save(active.note);
+                                self.note_disk_usage = guard.disk_usage();
+                            }
+                            self.selected_note_id = Some(note_id);
+                        }
+                        self.note_status = Some(format!("Notetaker stopped: {e}"));
+                        self.notch_message("Notetaker stopped");
+                    }
+                }
+            }
+            Msg::NoteSummaryDone(note_id, res) => {
+                self.note_summarizing = None;
+                match res {
+                    Ok(summary) => {
+                        if let Some(store) = &self.note_store {
+                            let mut guard = store.lock().unwrap();
+                            if let Some(mut n) = guard.get(&note_id).cloned() {
+                                n.summary = Some(summary);
+                                let _ = guard.save(n);
+                            }
+                        }
+                        self.note_status = Some("Local summary ready.".into());
+                    }
+                    Err(e) => {
+                        self.note_status = Some(e);
+                    }
+                }
+            }
         }
     }
 
@@ -2152,7 +3036,7 @@ impl Default for Cadence {
     }
 }
 
-fn transcribe_with_restart(manager: &EngineManager, audio: &[f32], language: Option<&str>) -> anyhow::Result<serde_json::Value> {
+pub(crate) fn transcribe_with_restart(manager: &EngineManager, audio: &[f32], language: Option<&str>) -> anyhow::Result<serde_json::Value> {
     // Silence after a cut is not a new utterance. Keep quiet nonzero words intact.
     if audio.iter().all(|v| *v == 0.0) {
         return Ok(json!({"text":"", "latency_s":0.0}));
@@ -3329,5 +4213,212 @@ mod tests {
         });
         assert_eq!(app.startup_progress, None);
         assert_eq!(app.note.as_deref(), Some("Alt+Space: conflict"));
+    }
+
+    #[test]
+    fn notetaker_and_ptt_are_mutually_exclusive_and_clean_up_on_cancel() {
+        let dir = std::env::temp_dir().join(format!("cad-nt-mutex-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut app = Cadence::new();
+        app.engine = EngineState::Ready("nano-q3".into());
+        app.note_store = Some(Arc::new(Mutex::new(notetaker::NoteStore::open(dir.join("notes")).unwrap())));
+        app.active_note = Some(ActiveNotetaker {
+            session_id: 1,
+            started: Instant::now(),
+            stopping: false,
+            note: notetaker::NoteSession {
+                id: "note-1".into(),
+                title: "Sync".into(),
+                ..Default::default()
+            },
+            workers: None,
+        });
+        assert!(app.listening());
+        assert!(app.can_start(None).is_err());
+
+        app.cancel_notetaker();
+        assert!(app.active_note.is_none());
+        assert!(!app.listening());
+        assert!(app.can_start(None).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rapid_draw_and_notetaker_toggle_cycles_leave_zero_leaked_state() {
+        let mut app = Cadence::new();
+        app.settings.sound_cues = false;
+        app.settings.draw_enabled = true;
+        app.engine = EngineState::Ready("nano-q3".into());
+        for i in 1..=10u64 {
+            app.session = Some(session(i, Stage::Recording));
+            app.draw_active = true;
+            app.cancel_dictation();
+            assert!(!app.draw_active);
+            assert!(app.draw_session.is_empty());
+            assert!(app.session.is_none());
+
+            app.note_gen = i;
+            app.active_note = Some(ActiveNotetaker {
+                session_id: i,
+                started: Instant::now(),
+                stopping: false,
+                note: notetaker::NoteSession {
+                    id: format!("note-{i}"),
+                    ..Default::default()
+                },
+                workers: None,
+            });
+            app.cancel_notetaker();
+            assert!(app.active_note.is_none());
+        }
+    }
+
+    #[test]
+    fn interrupted_notetaker_session_preserves_captured_segments_and_shots() {
+        let dir = std::env::temp_dir().join(format!("cad-nt-interrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut app = Cadence::new();
+        app.settings.sound_cues = false;
+        app.note_store = Some(Arc::new(Mutex::new(notetaker::NoteStore::open(dir.join("notes")).unwrap())));
+        app.note_gen = 7;
+        app.active_note = Some(ActiveNotetaker {
+            session_id: 7,
+            started: Instant::now(),
+            stopping: false,
+            note: notetaker::NoteSession {
+                id: "note-7".into(),
+                title: "Design sync".into(),
+                created_at_ms: 1_780_000_000_000,
+                engine: "nano-q3".into(),
+                ..Default::default()
+            },
+            workers: None,
+        });
+
+        // Stale session id=6 must be ignored.
+        app.handle_state(Msg::NoteSegmentAdded(
+            6,
+            notetaker::NoteSegment {
+                id: 1,
+                offset_s: 0.0,
+                end_s: 2.0,
+                text: "stale".into(),
+                raw_text: "stale".into(),
+            },
+        ));
+        assert!(app.active_note.as_ref().unwrap().note.segments.is_empty());
+
+        app.handle_state(Msg::NoteSegmentAdded(
+            7,
+            notetaker::NoteSegment {
+                id: 1,
+                offset_s: 1.0,
+                end_s: 4.5,
+                text: "Keep this segment.".into(),
+                raw_text: "Keep this segment.".into(),
+            },
+        ));
+        let png = screen::RgbaImage::new(8, 8, [255, 207, 153, 255].repeat(64))
+            .unwrap()
+            .to_png()
+            .unwrap();
+        app.handle_state(Msg::NoteShotCaptured(
+            7,
+            notetaker::NoteShot {
+                id: "shot-1".into(),
+                offset_s: 2.0,
+                file: "shots/shot-1.png".into(),
+                width: 8,
+                height: 8,
+                trigger: notetaker::ShotTrigger::Auto,
+                change_score: 0.5,
+                dhash: 42,
+            },
+            png,
+        ));
+        app.handle_state(Msg::NoteFinished(7, Err("microphone disconnected".into())));
+        assert!(app.active_note.is_none());
+        let saved = app.note_store.as_ref().unwrap().lock().unwrap().get("note-7").cloned().unwrap();
+        assert_eq!(saved.segments.len(), 1);
+        assert_eq!(saved.screenshots.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ipc_notes_and_last_draw_enforce_allow_notes_read_permission() {
+        let dir = std::env::temp_dir().join(format!("cad-ipc-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut app = Cadence::new();
+        app.note_store = Some(Arc::new(Mutex::new(notetaker::NoteStore::open(dir.join("notes")).unwrap())));
+        app.note_store
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .save(notetaker::NoteSession {
+                id: "n-1".into(),
+                title: "Q3 Planning".into(),
+                created_at_ms: 1_780_000_000_000,
+                ..Default::default()
+            })
+            .unwrap();
+
+        app.settings.ipc_enabled = true;
+        app.settings.allow_notes_read = false;
+        let (tx, rx) = channel();
+        app.handle_ipc(IpcMethod::NotesList { query: None, limit: 10 }, tx.into());
+        assert_eq!(rx.recv().unwrap().unwrap_err().0, -32003);
+
+        app.settings.allow_notes_read = true;
+        let (tx, rx) = channel();
+        app.handle_ipc(IpcMethod::NotesList { query: None, limit: 10 }, tx.into());
+        let list = rx.recv().unwrap().unwrap();
+        assert_eq!(list["notes"].as_array().unwrap().len(), 1);
+
+        let (tx, rx) = channel();
+        app.handle_ipc(IpcMethod::NoteGet { id: "n-1".into() }, tx.into());
+        let detail = rx.recv().unwrap().unwrap();
+        assert_eq!(detail["title"], "Q3 Planning");
+
+        let (tx, rx) = channel();
+        app.handle_ipc(IpcMethod::LastDraw, tx.into());
+        assert_eq!(rx.recv().unwrap().unwrap()["captures"].as_array().unwrap().len(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_entry_persists_and_deletes_draw_attachments() {
+        let dir = std::env::temp_dir().join(format!("cad-hist-att-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut store = HistoryStore::open(dir.join("history")).unwrap();
+        let entry = HistoryEntry {
+            id: "h-1".into(),
+            created_at_ms: 1_780_000_000_000,
+            raw_text: "look at this card".into(),
+            text: "look at this card".into(),
+            engine: "nano-q3".into(),
+            ..Default::default()
+        };
+        store.append(entry, None, AudioRetention::Off, 100).unwrap();
+        let png = screen::RgbaImage::new(10, 10, [255, 207, 153, 255].repeat(100))
+            .unwrap()
+            .to_png()
+            .unwrap();
+        let rels = store.save_attachments("h-1", &[png]).unwrap();
+        assert_eq!(rels.len(), 1);
+        let path = store.attachment_path(&rels[0]).unwrap();
+        assert!(path.exists());
+        assert!(store.delete("h-1").unwrap());
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

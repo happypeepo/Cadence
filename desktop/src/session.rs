@@ -48,12 +48,14 @@ impl Cadence {
         self.session
             .as_ref()
             .is_some_and(|s| s.stage != Stage::Decoding)
+            || self.active_note.as_ref().is_some_and(|n| !n.stopping)
     }
 
     pub fn transcribing(&self) -> bool {
         self.session
             .as_ref()
             .is_some_and(|s| s.stage == Stage::Decoding)
+            || self.active_note.as_ref().is_some_and(|n| n.stopping)
     }
 
     pub(super) fn owns(&self, id: u64) -> bool {
@@ -62,6 +64,7 @@ impl Cadence {
 
     pub(super) fn can_start(&self, language: Option<&str>) -> Result<(), String> {
         if self.session.is_some()
+            || self.active_note.is_some()
             || self.standby_starting
             || self.retranscribing_id.is_some()
             || self.calibration != CalibrationState::Idle
@@ -106,6 +109,10 @@ impl Cadence {
         self.words.clear();
         self.note = self.hotkey_error.clone();
         self.esc_enabled.store(true, Ordering::Relaxed);
+        self.close_draw_overlay();
+        self.draw_session.clear();
+        crate::draw::discard_captures(&mut self.last_draw_captures);
+        self.sync_draw_dock();
         self.show_indicator(Phase::Recording);
         let manager = self.manager.clone();
         std::thread::spawn(move || manager.warm());
@@ -228,6 +235,8 @@ impl Cadence {
 
     pub fn cancel_dictation(&mut self) {
         self.pressed_at = None;
+        self.close_draw_overlay();
+        self.draw_session.clear();
         let Some(s) = &mut self.session else { return };
         if s.stage == Stage::Cancelling {
             return;
@@ -338,9 +347,16 @@ impl Cadence {
             return;
         }
         let mut s = self.finish_session().unwrap();
+        self.close_draw_overlay();
+        let draw_captures = self.draw_session.take_captures();
+        let draw_pngs: Vec<Vec<u8>> = draw_captures.iter().map(|c| c.png.clone()).collect();
         let (mut last, audio) = match result {
             Ok(value) => value,
             Err(e) => {
+                if !draw_captures.is_empty() {
+                    self.last_draw_captures = draw_captures;
+                    self.sync_draw_dock();
+                }
                 self.note = Some(format!("transcription failed: {e}"));
                 self.notch_message("Transcription failed");
                 if let Some(reply) = s.reply {
@@ -476,13 +492,23 @@ impl Cadence {
                 &s,
                 command,
                 audio.filter(|_| s.audio),
+                &draw_pngs,
             );
+        }
+        if !draw_captures.is_empty() {
+            self.last_draw_captures = draw_captures;
+            self.draw_copied_id = None;
+            self.sync_draw_dock();
         }
         if empty {
             if self.last.is_some() {
                 self.outcome = previous_outcome;
             }
-            self.note = Some("No speech detected.".into());
+            if self.last_draw_captures.is_empty() {
+                self.note = Some("No speech detected.".into());
+            } else {
+                self.note = Some("Screenshots ready to copy or drag.".into());
+            }
         } else {
             self.copied_at = None;
             self.correction_edit = None;

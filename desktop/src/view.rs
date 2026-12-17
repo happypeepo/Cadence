@@ -6,12 +6,16 @@ use std::fmt::Display;
 use std::time::Duration;
 
 use cadence_notch::{bar_heights, level_from_rms, Phase};
-use cpui::{Appearance, Color, FontSpec, Gradient, IconName, Options, Rect, Sizing, Theme, Ui};
+use cpui::{Appearance, ClipboardImage, Color, FontSpec, Gradient, IconName, Options, Rect, Sizing, Theme, Ui};
 
+use crate::draw::DrawColor;
 use crate::history::{AudioRetention, HistoryEntry};
 use crate::hotkey::{self, Mode, ModifierKey};
 use crate::media::MediaAction;
-use crate::{Cadence, CalibrationState, EngineState, Tab, ENROLL_TAKES, Output, Stage};
+use crate::notetaker::{align_timeline, export_markdown, to_markdown, NoteSession, ShotTrigger, TimelineItem};
+use crate::screen::format_offset;
+use crate::visual_diff::CaptureSensitivity;
+use crate::{Cadence, CalibrationState, EngineState, LightboxImage, NoteSubtab, Output, Stage, Tab, ENROLL_TAKES};
 
 const CONTROL_WIDTH: f32 = 216.0;
 const PAD: f32 = 16.0;
@@ -106,6 +110,21 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
             }
         }
     }
+    if app.capturing_draw_hotkey {
+        if ui.key_pressed(cpui::Key::Escape) {
+            app.capturing_draw_hotkey = false;
+        } else if let Some(s) = ui.input().shortcuts.first().copied() {
+            match hotkey::accelerator(&s) {
+                Ok(acc) => {
+                    app.capturing_draw_hotkey = false;
+                    let mut next = app.settings.clone();
+                    next.draw_hotkey = acc;
+                    app.apply(next);
+                }
+                Err(e) => app.save_error = Some(e.into()),
+            }
+        }
+    }
 
     let keys_text = hotkey::display(&app.settings.hotkey).split(' ').map(capital).collect::<Vec<_>>().join(" ");
     let prev_tab = app.tab;
@@ -114,14 +133,19 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
     let top = if ui.title_bar_insets().height > 0.0 { 0.0 } else { PAD };
     ui.column().w_fill().h_fill().p(PAD).pt(top).gap(14).children(|ui| {
         header(app, ui);
+        if app.lightbox.is_some() {
+            draw_lightbox(app, ui);
+            return;
+        }
         let tabs = Theme { surface: Color::hex(0x43362a), ..ui.theme() };
         ui.with_theme(tabs, |ui| { ui.tabs(
             &mut app.tab,
-            &[(Tab::Home, "Home"), (Tab::History, "History"), (Tab::Dictionary, "Dictionary"), (Tab::Tools, "Tools")],
+            &[(Tab::Home, "Home"), (Tab::Notes, "Notes"), (Tab::History, "History"), (Tab::Dictionary, "Dictionary"), (Tab::Tools, "Tools")],
         ); });
 
         if prev_tab != app.tab {
             match app.tab {
+                Tab::Notes => app.refresh_note_usage(),
                 Tab::History => app.refresh_clip_usage(),
                 Tab::Dictionary => {
                     app.dictionary.reload_if_changed();
@@ -133,6 +157,7 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
         match app.tab {
             Tab::Tools => draw_tools(app, ui),
             Tab::Home => draw_home(app, ui, &keys_text),
+            Tab::Notes => draw_notes(app, ui),
             Tab::History => draw_history(app, ui),
             Tab::Dictionary => draw_dictionary(app, ui),
         }
@@ -145,6 +170,8 @@ fn header(app: &Cadence, ui: &mut Ui<'_>) {
     let (colour, state) = match (&app.engine, app.listening(), app.transcribing()) {
         (EngineState::Failed(_), ..) => (t.danger, "Speech engine stopped"),
         (EngineState::Starting, ..) => (t.muted_foreground, "Starting"),
+        _ if app.draw_active => (t.accent, "Listening · Drawing"),
+        _ if app.active_note.as_ref().is_some_and(|n| !n.stopping) => (t.accent, "Taking notes"),
         (_, true, _) => (t.accent, "Listening"),
         (_, _, true) => (t.accent, "Writing it down"),
         _ if app.switching => (t.muted_foreground, "Getting ready"),
@@ -303,6 +330,17 @@ fn draw_tools(app: &mut Cadence, ui: &mut Ui<'_>) {
 
 /// What to do right now, or what is happening.
 fn prompt(app: &Cadence, keys: &str) -> String {
+    if let Some(active) = &app.active_note {
+        return if active.stopping {
+            "Finishing meeting note…".into()
+        } else {
+            format!(
+                "Taking notes ({} segments, {} shots). Manage in Notes.",
+                active.note.segments.len(),
+                active.note.screenshots.len()
+            )
+        };
+    }
     if let Some(s) = &app.session {
         match s.stage {
             Stage::Opening => return "Opening the microphone…".into(),
@@ -394,8 +432,23 @@ fn hero(app: &mut Cadence, ui: &mut Ui<'_>, keys: &str) {
                 });
                 if let Some(s) = &app.session {
                     let can_stop = matches!(s.stage, Stage::Recording | Stage::Opening);
+                    if app.settings.draw_enabled && can_stop {
+                        let label = if app.draw_active {
+                            "Stop draw".to_string()
+                        } else if app.draw_session.is_empty() {
+                            "Draw".to_string()
+                        } else {
+                            format!("Draw ({})", app.draw_session.len())
+                        };
+                        if ui.button(label).tooltip("Circle anything on screen while speaking").clicked() {
+                            if app.draw_active { app.close_draw_overlay(); } else { app.open_draw_overlay(); }
+                        }
+                    }
                     if ui.button("Cancel").clicked() { app.cancel_dictation(); }
                     if can_stop && main_button(ui, "Stop", true) { app.stop_dictation(); }
+                } else if app.active_note.is_some() {
+                    if ui.button("Open Notes").clicked() { app.tab = Tab::Notes; }
+                    if main_button(ui, "Stop note", true) { app.stop_notetaker(); }
                 } else {
                     let ready = app.can_start(app.settings.language.as_deref()).is_ok();
                     if main_button(ui, "Try dictation", ready) {
@@ -458,6 +511,18 @@ fn notices(app: &mut Cadence, ui: &mut Ui<'_>, keys: &str) {
             if ui.button("Allow Accessibility").clicked() { crate::insert::request_accessibility(); }
         });
     }
+    #[cfg(target_os = "macos")]
+    if (app.settings.draw_enabled
+        || (app.settings.notetaker_enabled && app.settings.notetaker_auto_screenshots))
+        && !crate::screen::has_screen_permission()
+    {
+        card(ui, "Screen capture is off for now", |ui| {
+            ui.text("Allow Screen Recording so Draw and Notetaker auto-screenshots can capture your screen locally.").muted();
+            if ui.button("Allow Screen Recording").clicked() {
+                crate::screen::request_screen_permission();
+            }
+        });
+    }
     #[cfg(not(target_os = "macos"))]
     ui.row().w_fill().px(4).children(|ui| {
         ui.text(if std::env::var_os("CADENCE_EXPERIMENTAL_INSERT").as_deref() == Some(std::ffi::OsStr::new("1")) {
@@ -472,49 +537,140 @@ fn notices(app: &mut Cadence, ui: &mut Ui<'_>, keys: &str) {
 }
 
 fn last_dictation(app: &mut Cadence, ui: &mut Ui<'_>) {
-    let Some(last) = &app.last else { return };
+    let has_last = app.last.is_some();
+    let has_draws = !app.last_draw_captures.is_empty();
+    if !has_last && !has_draws {
+        return;
+    }
     let mut dismiss = false;
+    let mut dismiss_draws = false;
     let mut learn = None;
     let mut cancel_edit = false;
-    card(ui, "", |ui| {
-        ui.text(if last.text.is_empty() { "No speech heard." } else { &last.text }).text_size(17).line_height(24).selectable();
-        ui.text(format_args!("{}. {:.1} s of speech, text ready in {:.0} ms.", capital(app.outcome), last.audio_s, last.stop_to_text_ms)).muted().text_sm();
-        if app.advanced {
-            if let Some(timing) = &app.last_timing { ui.text(timing).text_sm().muted(); }
+    let mut remove_draw_id: Option<String> = None;
+    let mut open_lb_idx: Option<usize> = None;
+    let draw_meta: Vec<(String, Vec<u8>, Option<std::path::PathBuf>, u32, u32)> = app
+        .last_draw_captures
+        .iter()
+        .map(|c| (c.id.clone(), c.png.clone(), c.temp_path.clone(), c.width, c.height))
+        .collect();
+    let mut draw_thumbs: Vec<(String, cpui::Bitmap, Vec<u8>, Option<std::path::PathBuf>)> = Vec::new();
+    for (id, png, tp, _, _) in &draw_meta {
+        let key = format!("draw:{id}:{}", png.len());
+        if let Some(bmp) = app.cached_thumb(&key, || Some(png.clone())) {
+            draw_thumbs.push((id.clone(), bmp, png.clone(), tp.clone()));
         }
-        ui.row().w_fill().gap(6).items_center().children(|ui| {
-            let copied = app.copied_at.is_some_and(|at| at.elapsed() < Duration::from_millis(1500));
-            if ui.button(if copied { "Copied" } else { "Copy" }).disabled(last.text.is_empty()).small().aria_label("Copy last dictation").clicked() {
-                ui.copy_text(&last.text);
-                app.copied_at = Some(std::time::Instant::now());
-                ui.request_repaint_after(Duration::from_millis(1600));
+    }
+
+    let last_snapshot = app.last.clone();
+    card(ui, "", |ui| {
+        if let Some(last) = &last_snapshot {
+            ui.text(if last.text.is_empty() { "No speech heard." } else { &last.text }).text_size(17).line_height(24).selectable();
+            ui.text(format_args!("{}. {:.1} s of speech, text ready in {:.0} ms.", capital(app.outcome), last.audio_s, last.stop_to_text_ms)).muted().text_sm();
+            if app.advanced {
+                if let Some(timing) = &app.last_timing { ui.text(timing).text_sm().muted(); }
             }
-            if last.text != last.raw_text && ui.button("Copy original").small().clicked() {
-                ui.copy_text(&last.raw_text);
-                app.copied_at = None;
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                let copied = app.copied_at.is_some_and(|at| at.elapsed() < Duration::from_millis(1500));
+                if ui.button(if copied { "Copied" } else { "Copy" }).disabled(last.text.is_empty()).small().aria_label("Copy last dictation").clicked() {
+                    ui.copy_text(&last.text);
+                    app.copied_at = Some(std::time::Instant::now());
+                    ui.request_repaint_after(Duration::from_millis(1600));
+                }
+                if last.text != last.raw_text && ui.button("Copy original").small().clicked() {
+                    ui.copy_text(&last.raw_text);
+                    app.copied_at = None;
+                }
+                if app.settings.dictionary && app.correction_edit.is_none() && ui.button("Fix a spelling").small().clicked() {
+                    app.correction_edit = Some(last.text.clone());
+                }
+                ui.spacer();
+                dismiss = ui.button("Dismiss").ghost().small().clicked();
+            });
+            if let Some(edit) = &mut app.correction_edit {
+                ui.text("Correct one word and Cadence will remember it. This dictation stays as it is.").muted();
+                ui.text_input(edit).w_fill();
+                ui.row().gap(6).children(|ui| {
+                    if let Some((from, to)) = crate::writing::correction(&last.text, edit) {
+                        if ui.button(format_args!("Remember {from} → {to}")).small().clicked() {
+                            learn = Some((from.to_owned(), to.to_owned()));
+                        }
+                    }
+                    cancel_edit = ui.button("Cancel edit").ghost().small().clicked();
+                });
             }
-            if app.settings.dictionary && app.correction_edit.is_none() && ui.button("Fix a spelling").small().clicked() {
-                app.correction_edit = Some(last.text.clone());
-            }
-            ui.spacer();
-            dismiss = ui.button("Dismiss").ghost().small().clicked();
-        });
-        if let Some(edit) = &mut app.correction_edit {
-            ui.text("Correct one word and Cadence will remember it. This dictation stays as it is.").muted();
-            ui.text_input(edit).w_fill();
-            ui.row().gap(6).children(|ui| {
-                if let Some((from, to)) = crate::writing::correction(&last.text, edit) {
-                    if ui.button(format_args!("Remember {from} → {to}")).small().clicked() {
-                        learn = Some((from.to_owned(), to.to_owned()));
+        }
+        if !draw_thumbs.is_empty() {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.text(format_args!("Annotated screenshots ({})", draw_thumbs.len())).font_medium().w(Sizing::FILL);
+                if ui.button("Copy all").small().clicked() {
+                    let _ = crate::draw::copy_all_captures_to_clipboard(&app.last_draw_captures);
+                    if let Some(first) = draw_thumbs.first() {
+                        if let Some(clip) = ClipboardImage::from_png(first.2.clone()) {
+                            ui.copy_image(clip);
+                        }
                     }
                 }
-                cancel_edit = ui.button("Cancel edit").ghost().small().clicked();
+                if !has_last {
+                    dismiss_draws = ui.button("Dismiss").ghost().small().clicked();
+                }
+            });
+            ui.row().w_fill().gap(8).children(|ui| {
+                for (idx, (cid, bmp, png, path)) in draw_thumbs.iter().enumerate() {
+                    let (bw, bh) = bmp.size();
+                    let scale = (112.0 / bw as f32).min(76.0 / bh as f32).min(1.0);
+                    let (dw, dh) = ((bw as f32 * scale).max(24.0), (bh as f32 * scale).max(24.0));
+                    ui.key(cid, |ui| ui.column().bg(Color::hex(INK)).rounded(10).p(6).gap(4).children(|ui| {
+                        if ui.image(bmp).size(dw, dh).alt(format!("Draw screenshot {}", idx + 1)).clicked() {
+                            open_lb_idx = Some(idx);
+                        }
+                        ui.row().gap(4).children(|ui| {
+                            let copied = app.draw_copied_id.as_ref().is_some_and(|(id, at)| id == cid && at.elapsed() < Duration::from_millis(1500));
+                            if ui.button(if copied { "Copied" } else { "Copy" }).small().clicked() {
+                                if let Some(clip) = ClipboardImage::from_png(png.clone()) {
+                                    ui.copy_image(clip);
+                                }
+                                let _ = crate::draw::copy_png_bytes_to_clipboard(png, path.as_deref());
+                                app.draw_copied_id = Some((cid.clone(), std::time::Instant::now()));
+                                ui.request_repaint_after(Duration::from_millis(1600));
+                            }
+                            if ui.button("Zoom").ghost().small().clicked() {
+                                open_lb_idx = Some(idx);
+                            }
+                            if icon_button(ui, IconName::Close, "Remove screenshot", true) {
+                                remove_draw_id = Some(cid.clone());
+                            }
+                        });
+                    }));
+                }
             });
         }
     });
+    if let Some(idx) = open_lb_idx {
+        let images = draw_meta
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, png, path, w, h))| LightboxImage {
+                key: format!("draw:{id}:{}", png.len()),
+                title: format!("Draw screenshot {}", i + 1),
+                caption: format!("{w} × {h} px"),
+                png: Some(png),
+                path,
+            })
+            .collect();
+        app.open_lightbox(images, idx);
+    }
+    if let Some(id) = remove_draw_id {
+        app.last_draw_captures.retain(|c| c.id != id);
+        app.sync_draw_dock();
+    }
+    if dismiss || dismiss_draws {
+        crate::draw::discard_captures(&mut app.last_draw_captures);
+        app.sync_draw_dock();
+    }
     if dismiss { app.last = None; }
     if dismiss || cancel_edit { app.correction_edit = None; }
-    if let Some((from, to)) = learn {
+    if let (Some((from, to)), Some(last)) = (learn, &last_snapshot) {
+        let _ = last;
         app.dictionary.reload_if_changed();
         if app.dictionary.replacements().iter().chain(app.dictionary.workspace_overlay())
             .any(|r| r.from.iter().any(|w| w.eq_ignore_ascii_case(&from) || w.eq_ignore_ascii_case(&to))) {
@@ -551,6 +707,7 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str) {
                 });
             }
         });
+        screen_and_notes_settings(app, ui, &mut next);
         if ui.button(if app.advanced { "Hide advanced settings" } else { "Show advanced settings" }).w_fill().clicked() {
             app.advanced = !app.advanced;
         }
@@ -696,6 +853,7 @@ fn advanced_settings(app: &mut Cadence, ui: &mut Ui<'_>, next: &mut crate::Setti
             toggle(ui, "Start the microphone", "", &mut next.allow_agent_mic_trigger);
             toggle(ui, "Insert text", "", &mut next.allow_external_insert);
             toggle(ui, "Read history", "", &mut next.allow_history_read);
+            toggle(ui, "Read meeting notes & screenshots", "", &mut next.allow_notes_read);
             toggle(ui, "Read your dictionary", "", &mut next.allow_vocabulary_read);
             toggle(ui, "Change settings", "Includes your dictionary and snippets.", &mut next.allow_vocabulary_write);
             if !app.ipc_active { error(ui, "Other apps can’t connect right now."); }
@@ -784,6 +942,63 @@ fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>) {
                         if ui.button("Copy this").small().clicked() { ui.copy_text(&rev.text); }
                         if ui.button("Discard").ghost().small().clicked() { app.invalidate_retry(); }
                     });
+                }
+
+                if !entry.attachments.is_empty() {
+                    let mut thumbs: Vec<(String, cpui::Bitmap, std::path::PathBuf)> = Vec::new();
+                    if let Some(store) = &app.history {
+                        let paths: Vec<std::path::PathBuf> = {
+                            let g = store.lock().unwrap();
+                            entry.attachments.iter().filter_map(|rel| g.attachment_path(rel).ok()).collect()
+                        };
+                        for path in paths {
+                            let key = format!("hist:{id}:{}", path.display());
+                            if let Some(bmp) = app.cached_thumb(&key, || std::fs::read(&path).ok()) {
+                                thumbs.push((key, bmp, path));
+                            }
+                        }
+                    }
+                    if !thumbs.is_empty() {
+                        let mut zoom_idx: Option<usize> = None;
+                        ui.row().w_fill().gap(6).children(|ui| {
+                            for (i, (key, bmp, path)) in thumbs.iter().enumerate() {
+                                let (bw, bh) = bmp.size();
+                                let sc = (84.0 / bw as f32).min(56.0 / bh as f32).min(1.0);
+                                let (dw, dh) = ((bw as f32 * sc).max(20.0), (bh as f32 * sc).max(20.0));
+                                ui.key(key, |ui| ui.column().bg(Color::hex(INK)).rounded(8).p(4).gap(4).children(|ui| {
+                                    if ui.image(bmp).size(dw, dh).alt(format!("Attachment {}", i + 1)).clicked() {
+                                        zoom_idx = Some(i);
+                                    }
+                                    ui.row().gap(4).children(|ui| {
+                                        if ui.button("Zoom").ghost().small().clicked() {
+                                            zoom_idx = Some(i);
+                                        }
+                                        if ui.button("Copy").ghost().small().clicked() {
+                                            if let Ok(bytes) = std::fs::read(path) {
+                                                if let Some(clip) = ClipboardImage::from_png(bytes.clone()) {
+                                                    ui.copy_image(clip);
+                                                }
+                                                let _ = crate::draw::copy_png_bytes_to_clipboard(&bytes, Some(path));
+                                            }
+                                        }
+                                    });
+                                }));
+                            }
+                        });
+                        if let Some(idx) = zoom_idx {
+                            let images = thumbs.into_iter().enumerate().map(|(i, (key, bmp, path))| {
+                                let (w, h) = bmp.size();
+                                LightboxImage {
+                                    key,
+                                    title: format!("Dictation screenshot {}", i + 1),
+                                    caption: format!("{w} × {h} px"),
+                                    png: None,
+                                    path: Some(path),
+                                }
+                            }).collect();
+                            app.open_lightbox(images, idx);
+                        }
+                    }
                 }
 
                 ui.row().w_fill().gap(4).items_center().children(|ui| {
@@ -891,6 +1106,632 @@ fn draw_dictionary(app: &mut Cadence, ui: &mut Ui<'_>) {
             ui.text(label).muted().truncate().w(Sizing::FILL);
             if ui.button("Open dictionary.toml").ghost().small().clicked() {
                 app.open_dictionary_file();
+            }
+        });
+    });
+}
+
+fn screen_and_notes_settings(app: &mut Cadence, ui: &mut Ui<'_>, next: &mut crate::Settings) {
+    card(ui, "Screen & Notes", |ui| {
+        toggle(
+            ui,
+            "Draw while speaking",
+            "Circle anything on screen during dictation to attach annotated screenshots.",
+            &mut next.draw_enabled,
+        );
+        if next.draw_enabled {
+            let capturing = app.capturing_draw_hotkey;
+            let draw_keys = hotkey::display(&app.settings.draw_hotkey)
+                .split(' ')
+                .map(capital)
+                .collect::<Vec<_>>()
+                .join(" ");
+            setting(
+                ui,
+                "Draw shortcut",
+                if capturing { "Press the new keys now." } else { "" },
+                |ui| {
+                    if capturing {
+                        if ui.button("Cancel").small().clicked() {
+                            app.capturing_draw_hotkey = false;
+                        }
+                    } else {
+                        ui.text(draw_keys).font_medium();
+                        if ui
+                            .button("Change")
+                            .disabled(app.session.is_some())
+                            .small()
+                            .aria_label("Change the Draw shortcut")
+                            .clicked()
+                        {
+                            app.save_error = None;
+                            app.capturing_draw_hotkey = true;
+                        }
+                    }
+                },
+            );
+            if let Some(err) = &app.draw_hotkey_error {
+                error(ui, err);
+            }
+            let colors = DrawColor::ALL.map(|c| (c, c.label()));
+            choice(ui, "Pen color", "", &mut app.draw_color, &colors);
+        }
+        toggle(
+            ui,
+            "Meeting Notetaker",
+            "Record continuous local transcripts with automatic slide screenshots in Notes.",
+            &mut next.notetaker_enabled,
+        );
+        if next.notetaker_enabled {
+            toggle(
+                ui,
+                "Auto-capture screenshots",
+                "Captures your screen only when slides or shared views meaningfully change.",
+                &mut next.notetaker_auto_screenshots,
+            );
+            if next.notetaker_auto_screenshots {
+                let opts = CaptureSensitivity::ALL.map(|s| (s, s.label()));
+                choice(ui, "Capture sensitivity", "", &mut next.notetaker_sensitivity, &opts);
+            }
+        }
+    });
+}
+
+fn draw_lightbox(app: &mut Cadence, ui: &mut Ui<'_>) {
+    if ui.key_pressed(cpui::Key::Escape) {
+        app.close_lightbox();
+        return;
+    }
+    if ui.key_pressed(cpui::Key::Left) {
+        if let Some(lb) = &mut app.lightbox {
+            if lb.index > 0 {
+                lb.index -= 1;
+            }
+        }
+    }
+    if ui.key_pressed(cpui::Key::Right) {
+        if let Some(lb) = &mut app.lightbox {
+            if lb.index + 1 < lb.images.len() {
+                lb.index += 1;
+            }
+        }
+    }
+
+    let Some(lb) = app.lightbox.clone() else {
+        return;
+    };
+    let total = lb.images.len();
+    let idx = lb.index.min(total.saturating_sub(1));
+    let item = lb.images[idx].clone();
+    let bmp = app.cached_thumb(&item.key, || {
+        item.png
+            .clone()
+            .or_else(|| item.path.as_ref().and_then(|p| std::fs::read(p).ok()))
+    });
+
+    card(ui, &item.title, |ui| {
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            ui.text(format_args!("{} ({} of {})", item.caption, idx + 1, total))
+                .muted()
+                .text_sm()
+                .w(Sizing::FILL);
+            if ui.button("Prev").disabled(idx == 0).small().clicked() {
+                if let Some(lb) = &mut app.lightbox {
+                    lb.index = idx.saturating_sub(1);
+                }
+            }
+            if ui.button("Next").disabled(idx + 1 >= total).small().clicked() {
+                if let Some(lb) = &mut app.lightbox {
+                    lb.index = (idx + 1).min(total - 1);
+                }
+            }
+            if ui.button("Copy image").small().clicked() {
+                let bytes = item
+                    .png
+                    .clone()
+                    .or_else(|| item.path.as_ref().and_then(|p| std::fs::read(p).ok()));
+                if let Some(png) = bytes {
+                    if let Some(clip) = ClipboardImage::from_png(png.clone()) {
+                        ui.copy_image(clip);
+                    }
+                    let _ = crate::draw::copy_png_bytes_to_clipboard(&png, item.path.as_deref());
+                }
+            }
+            if main_button(ui, "Close", true) {
+                app.close_lightbox();
+            }
+        });
+        if let Some(bmp) = &bmp {
+            let (bw, bh) = bmp.size();
+            let (ww, wh) = ui.window_size();
+            let max_w = (ww - 72.0).max(320.0);
+            let max_h = (wh - 220.0).max(240.0);
+            let scale = (max_w / bw as f32).min(max_h / bh as f32).min(1.0);
+            let (dw, dh) = ((bw as f32 * scale).max(64.0), (bh as f32 * scale).max(64.0));
+            ui.column().w_fill().bg(Color::hex(INK)).rounded(12).p(8).items_center().children(|ui| {
+                ui.image(bmp).size(dw, dh).alt(&item.title);
+            });
+        } else {
+            ui.text("Screenshot file is unavailable.").muted();
+        }
+    });
+}
+
+fn draw_notes(app: &mut Cadence, ui: &mut Ui<'_>) {
+    let t = ui.theme();
+    let busy_other = app.session.is_some() || app.switching || app.calibration != CalibrationState::Idle;
+
+    if let Some(active) = &app.active_note {
+        let elapsed = active.started.elapsed().as_secs();
+        let segs = active.note.segments.len();
+        let shots = active.note.screenshots.len();
+        let auto_on = active.note.auto_screenshots;
+        let stopping = active.stopping;
+        card(ui, "", |ui| {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.canvas(8.0, 8.0).paint(move |p| p.rounded(Rect::new(0.0, 0.0, 8.0, 8.0), 4.0, t.accent));
+                ui.text(if stopping {
+                    "Finishing note…".to_string()
+                } else {
+                    format!("Recording note · {:02}:{:02} · {segs} segments · {shots} shots", elapsed / 60, elapsed % 60)
+                })
+                .font_medium()
+                .w(Sizing::FILL);
+                if !stopping {
+                    if ui.button("Snap screenshot").small().clicked() {
+                        app.snap_notetaker_screenshot();
+                    }
+                    if ui.button(if auto_on { "Pause auto" } else { "Resume auto" }).small().clicked() {
+                        app.toggle_notetaker_auto_shots();
+                    }
+                    if ui.button("Cancel").ghost().small().clicked() {
+                        app.cancel_notetaker();
+                    }
+                    if main_button(ui, "Stop", true) {
+                        app.stop_notetaker();
+                    }
+                }
+            });
+        });
+        if !stopping {
+            ui.request_repaint_after(Duration::from_millis(1000));
+        }
+    } else {
+        card(ui, "", |ui| {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                let can_start = !busy_other && app.can_start(app.settings.language.as_deref()).is_ok();
+                if main_button(ui, "Start Notetaker", can_start) {
+                    if !app.settings.notetaker_enabled {
+                        let mut next = app.settings.clone();
+                        next.notetaker_enabled = true;
+                        app.apply(next);
+                    }
+                    app.start_notetaker();
+                }
+                let mut auto = app.settings.notetaker_auto_screenshots;
+                if ui.switch(&mut auto, "Auto-screenshots").clicked() {
+                    let mut next = app.settings.clone();
+                    next.notetaker_auto_screenshots = auto;
+                    app.apply(next);
+                }
+                ui.spacer();
+                let (n_count, s_count, bytes) = app.note_disk_usage;
+                if n_count > 0 {
+                    ui.text(format_args!("{n_count} notes · {s_count} shots · {:.1} MB", bytes as f64 / 1_000_000.0))
+                        .muted()
+                        .text_sm();
+                    if ui.button("Clear all").ghost().small().clicked() {
+                        app.clear_all_notes();
+                    }
+                }
+            });
+            ui.text_input(&mut app.note_query)
+                .placeholder("Search notes, transcripts, and thoughts")
+                .icon(IconName::Search)
+                .clearable()
+                .w_fill();
+        });
+    }
+
+    if let Some(status) = &app.note_status {
+        ui.text(status).muted().text_sm();
+    }
+
+    let selected_id = app.selected_note_id.clone();
+    let current_note: Option<NoteSession> = selected_id.as_deref().and_then(|sid| {
+        if let Some(active) = &app.active_note {
+            if active.note.id == sid {
+                return Some(active.note.clone());
+            }
+        }
+        app.note_store
+            .as_ref()
+            .and_then(|s| s.lock().unwrap().get(sid).cloned())
+    });
+
+    if let Some(note) = current_note {
+        draw_note_detail(app, ui, note);
+        return;
+    }
+
+    let notes: Vec<NoteSession> = app
+        .note_store
+        .as_ref()
+        .map(|s| {
+            s.lock()
+                .unwrap()
+                .list(&app.note_query, 100)
+                .into_iter()
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+
+    ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
+        if notes.is_empty() {
+            card(ui, "", |ui| {
+                ui.text(if !app.note_query.trim().is_empty() {
+                    "No notes match that search."
+                } else {
+                    "No meeting notes yet. Choose Start Notetaker to record timestamped transcripts with automatic screenshots."
+                })
+                .muted();
+            });
+            return;
+        }
+        for n in &notes {
+            let nid = n.id.clone();
+            ui.key(&nid, |ui| {
+                card(ui, "", |ui| {
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.column().w(Sizing::FILL).gap(2).children(|ui| {
+                            ui.text(if n.title.trim().is_empty() { "Untitled note" } else { &n.title }).font_medium();
+                            ui.text(format_args!(
+                                "{} · {} · {} segments · {} screenshots",
+                                format_timestamp_ms(n.created_at_ms),
+                                format_offset(n.duration_s),
+                                n.segments.len(),
+                                n.screenshots.len()
+                            ))
+                            .muted()
+                            .text_sm();
+                        });
+                        if ui.button("Open").small().clicked() {
+                            app.selected_note_id = Some(nid.clone());
+                            app.note_edit_id = None;
+                        }
+                        if icon_button(ui, IconName::Trash, "Delete note", true) {
+                            app.delete_note(&nid);
+                        }
+                    });
+                    let preview = n.full_transcript();
+                    if !preview.is_empty() {
+                        let snippet: String = preview.chars().take(160).collect();
+                        ui.text(if preview.len() > 160 { format!("{snippet}…") } else { snippet }).muted().text_sm();
+                    }
+                });
+            });
+        }
+    });
+}
+
+fn draw_note_detail(app: &mut Cadence, ui: &mut Ui<'_>, mut note: NoteSession) {
+    let is_active = app.active_note.as_ref().is_some_and(|a| a.note.id == note.id);
+    if app.note_edit_id.as_deref() != Some(note.id.as_str()) {
+        app.note_edit_id = Some(note.id.clone());
+        app.note_edit_title = note.title.clone();
+        app.note_edit_thoughts = note.my_thoughts.clone();
+    }
+
+    card(ui, "", |ui| {
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            if ui.button("← Notes").small().clicked() {
+                app.selected_note_id = None;
+                app.note_edit_id = None;
+                return;
+            }
+            ui.text_input(&mut app.note_edit_title).placeholder("Note title").w(Sizing::FILL);
+            if !is_active {
+                if ui.button("Copy Markdown").small().clicked() {
+                    ui.copy_text(to_markdown(&note, None));
+                    app.note_status = Some("Markdown copied to clipboard.".into());
+                }
+                #[cfg(target_os = "macos")]
+                if ui
+                    .button(if app.note_summarizing.is_some() { "Summarizing…" } else { "Summarize locally" })
+                    .disabled(app.note_summarizing.is_some() || !crate::engine::apple_speech_available())
+                    .small()
+                    .clicked()
+                {
+                    app.summarize_note_locally(&note);
+                }
+                if icon_button(ui, IconName::Trash, "Delete note", true) {
+                    app.delete_note(&note.id);
+                    app.note_edit_id = None;
+                    return;
+                }
+            }
+        });
+        if app.note_edit_title != note.title {
+            note.title = app.note_edit_title.clone();
+            if let Some(active) = &mut app.active_note {
+                if active.note.id == note.id {
+                    active.note.title = note.title.clone();
+                }
+            }
+            app.save_note_edits(note.clone());
+        }
+        ui.text(format_args!(
+            "{} · {} · {} · {} segments · {} screenshots",
+            format_timestamp_ms(note.created_at_ms),
+            format_offset(note.duration_s),
+            engine_name(&note.engine),
+            note.segments.len(),
+            note.screenshots.len()
+        ))
+        .muted()
+        .text_sm();
+        if !is_active {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.text_input(&mut app.note_export_path)
+                    .placeholder("Export path ending in .md (e.g. /Users/.../meeting.md)")
+                    .w_fill();
+                if ui.button("Export .md").small().disabled(app.note_export_path.trim().is_empty()).clicked() {
+                    let out = std::path::PathBuf::from(app.note_export_path.trim());
+                    let res = app.note_store.as_ref().map(|s| {
+                        let g = s.lock().unwrap();
+                        export_markdown(&note, &g, &out)
+                    });
+                    match res {
+                        Some(Ok(())) => app.note_status = Some("Exported Markdown and screenshots.".into()),
+                        Some(Err(e)) => app.note_status = Some(format!("{e:#}")),
+                        None => {}
+                    }
+                }
+            });
+        }
+        let subtabs = Theme { surface: Color::hex(0x43362a), ..ui.theme() };
+        ui.with_theme(subtabs, |ui| {
+            ui.tabs(
+                &mut app.note_subtab,
+                &[
+                    (NoteSubtab::Transcript, "Transcript"),
+                    (NoteSubtab::Thoughts, "My thoughts"),
+                    (NoteSubtab::Gallery, "Screenshots"),
+                ],
+            );
+        });
+    });
+
+    if let Some(summary) = note.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+        card(ui, "Local Summary", |ui| {
+            ui.text(summary).selectable();
+        });
+    }
+
+    match app.note_subtab {
+        NoteSubtab::Thoughts => {
+            card(ui, "My thoughts", |ui| {
+                ui.text("Private notes saved locally alongside the transcript and screenshots.").muted().text_sm();
+                ui.textarea(&mut app.note_edit_thoughts)
+                    .placeholder("Write action items, takeaways, or follow-ups…")
+                    .multiline(10)
+                    .w_fill();
+            });
+            if app.note_edit_thoughts != note.my_thoughts {
+                note.my_thoughts = app.note_edit_thoughts.clone();
+                if let Some(active) = &mut app.active_note {
+                    if active.note.id == note.id {
+                        active.note.my_thoughts = note.my_thoughts.clone();
+                    }
+                }
+                app.save_note_edits(note);
+            }
+        }
+        NoteSubtab::Transcript => {
+            ui.text_input(&mut app.note_transcript_query)
+                .placeholder("Filter transcript…")
+                .icon(IconName::Search)
+                .clearable()
+                .w_fill();
+            let filter_q = app.note_transcript_query.trim().to_lowercase();
+            let shot_paths: std::collections::HashMap<String, std::path::PathBuf> = app
+                .note_store
+                .as_ref()
+                .map(|s| {
+                    let g = s.lock().unwrap();
+                    note.screenshots
+                        .iter()
+                        .filter_map(|sh| g.shot_path(&note.id, &sh.file).ok().map(|p| (sh.id.clone(), p)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let timeline = align_timeline(&note);
+            let mut open_shot_id: Option<String> = None;
+            let mut remove_shot_id: Option<String> = None;
+
+            // Pre-decode cached bitmaps before entering scroll children to keep borrow checker happy.
+            let mut shot_bmps: std::collections::HashMap<String, (cpui::Bitmap, std::path::PathBuf)> =
+                std::collections::HashMap::new();
+            for sh in &note.screenshots {
+                if let Some(path) = shot_paths.get(&sh.id) {
+                    let key = format!("note:{}:{}", note.id, sh.id);
+                    if let Some(bmp) = app.cached_thumb(&key, || std::fs::read(path).ok()) {
+                        shot_bmps.insert(sh.id.clone(), (bmp, path.clone()));
+                    }
+                }
+            }
+
+            ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
+                if timeline.is_empty() {
+                    card(ui, "", |ui| {
+                        ui.text("Speak to stream transcript segments here; screenshots appear inline beneath the moment they were captured.").muted();
+                    });
+                    return;
+                }
+                for item in &timeline {
+                    match item {
+                        TimelineItem::OrphanShot(sh) => {
+                            if !filter_q.is_empty() {
+                                continue;
+                            }
+                            if let Some((bmp, path)) = shot_bmps.get(&sh.id) {
+                                render_note_shot_card(ui, sh, bmp, path, &mut open_shot_id, &mut remove_shot_id);
+                            }
+                        }
+                        TimelineItem::Segment(seg, shots) => {
+                            if !filter_q.is_empty() && !seg.text.to_lowercase().contains(&filter_q) {
+                                continue;
+                            }
+                            ui.key(("seg", seg.id), |ui| {
+                                card(ui, "", |ui| {
+                                    ui.row().w_fill().gap(8).children(|ui| {
+                                        ui.badge(format_offset(seg.offset_s)).primary();
+                                        ui.text(&seg.text).selectable().w(Sizing::FILL);
+                                    });
+                                    for sh in shots {
+                                        if let Some((bmp, path)) = shot_bmps.get(&sh.id) {
+                                            render_note_shot_card(ui, sh, bmp, path, &mut open_shot_id, &mut remove_shot_id);
+                                        }
+                                    }
+                                });
+                            });
+                        }
+                    }
+                }
+            });
+
+            if let Some(sid) = open_shot_id {
+                let idx = note.screenshots.iter().position(|s| s.id == sid).unwrap_or(0);
+                let images = note
+                    .screenshots
+                    .iter()
+                    .map(|sh| LightboxImage {
+                        key: format!("note:{}:{}", note.id, sh.id),
+                        title: format!("Screenshot at {}", format_offset(sh.offset_s)),
+                        caption: format!(
+                            "{} · {} × {} px",
+                            if sh.trigger == ShotTrigger::Auto { "Auto-captured" } else { "Manual snap" },
+                            sh.width,
+                            sh.height
+                        ),
+                        png: None,
+                        path: shot_paths.get(&sh.id).cloned(),
+                    })
+                    .collect();
+                app.open_lightbox(images, idx);
+            }
+            if let Some(sid) = remove_shot_id {
+                app.remove_note_shot(&note.id, &sid);
+            }
+        }
+        NoteSubtab::Gallery => {
+            let shot_paths: std::collections::HashMap<String, std::path::PathBuf> = app
+                .note_store
+                .as_ref()
+                .map(|s| {
+                    let g = s.lock().unwrap();
+                    note.screenshots
+                        .iter()
+                        .filter_map(|sh| g.shot_path(&note.id, &sh.file).ok().map(|p| (sh.id.clone(), p)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut shot_bmps: std::collections::HashMap<String, (cpui::Bitmap, std::path::PathBuf)> =
+                std::collections::HashMap::new();
+            for sh in &note.screenshots {
+                if let Some(path) = shot_paths.get(&sh.id) {
+                    let key = format!("note:{}:{}", note.id, sh.id);
+                    if let Some(bmp) = app.cached_thumb(&key, || std::fs::read(path).ok()) {
+                        shot_bmps.insert(sh.id.clone(), (bmp, path.clone()));
+                    }
+                }
+            }
+            let mut open_shot_id: Option<String> = None;
+            let mut remove_shot_id: Option<String> = None;
+
+            ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
+                if note.screenshots.is_empty() {
+                    card(ui, "", |ui| {
+                        ui.text("No screenshots captured in this note yet.").muted();
+                    });
+                    return;
+                }
+                for sh in &note.screenshots {
+                    if let Some((bmp, path)) = shot_bmps.get(&sh.id) {
+                        ui.key(("gal", &sh.id), |ui| {
+                            card(ui, "", |ui| {
+                                render_note_shot_card(ui, sh, bmp, path, &mut open_shot_id, &mut remove_shot_id);
+                            });
+                        });
+                    }
+                }
+            });
+
+            if let Some(sid) = open_shot_id {
+                let idx = note.screenshots.iter().position(|s| s.id == sid).unwrap_or(0);
+                let images = note
+                    .screenshots
+                    .iter()
+                    .map(|sh| LightboxImage {
+                        key: format!("note:{}:{}", note.id, sh.id),
+                        title: format!("Screenshot at {}", format_offset(sh.offset_s)),
+                        caption: format!(
+                            "{} · {} × {} px",
+                            if sh.trigger == ShotTrigger::Auto { "Auto-captured" } else { "Manual snap" },
+                            sh.width,
+                            sh.height
+                        ),
+                        png: None,
+                        path: shot_paths.get(&sh.id).cloned(),
+                    })
+                    .collect();
+                app.open_lightbox(images, idx);
+            }
+            if let Some(sid) = remove_shot_id {
+                app.remove_note_shot(&note.id, &sid);
+            }
+        }
+    }
+}
+
+fn render_note_shot_card(
+    ui: &mut Ui<'_>,
+    sh: &crate::notetaker::NoteShot,
+    bmp: &cpui::Bitmap,
+    path: &std::path::Path,
+    open_shot_id: &mut Option<String>,
+    remove_shot_id: &mut Option<String>,
+) {
+    let (bw, bh) = bmp.size();
+    let sc = (440.0 / bw as f32).min(210.0 / bh as f32).min(1.0);
+    let (dw, dh) = ((bw as f32 * sc).max(40.0), (bh as f32 * sc).max(40.0));
+    ui.column().w_fill().bg(Color::hex(INK)).rounded(12).p(8).gap(6).children(|ui| {
+        if ui.image(bmp).size(dw, dh).alt(format!("Screenshot at {}", format_offset(sh.offset_s))).clicked() {
+            *open_shot_id = Some(sh.id.clone());
+        }
+        ui.row().w_fill().gap(6).items_center().children(|ui| {
+            ui.text(format_args!(
+                "{} · {}",
+                format_offset(sh.offset_s),
+                if sh.trigger == ShotTrigger::Auto { "Auto" } else { "Manual" }
+            ))
+            .muted()
+            .text_sm()
+            .w(Sizing::FILL);
+            if ui.button("Zoom").small().clicked() {
+                *open_shot_id = Some(sh.id.clone());
+            }
+            if ui.button("Copy").small().clicked() {
+                if let Ok(bytes) = std::fs::read(path) {
+                    if let Some(clip) = ClipboardImage::from_png(bytes.clone()) {
+                        ui.copy_image(clip);
+                    }
+                    let _ = crate::draw::copy_png_bytes_to_clipboard(&bytes, Some(path));
+                }
+            }
+            if icon_button(ui, IconName::Trash, "Remove screenshot", true) {
+                *remove_shot_id = Some(sh.id.clone());
             }
         });
     });
@@ -1027,7 +1868,7 @@ mod tests {
     /// Draws every tab in memory; `CADENCE_SHOTS=<dir>` also saves them as PPM images.
     #[test]
     fn every_tab_draws_then_rests() {
-        use crate::Last;
+        use crate::{Last, LightboxState};
         struct Screen { app: Cadence, pill: bool }
         impl cpui::App for Screen {
             fn ui(&mut self, ui: &mut Ui<'_>) {
@@ -1052,14 +1893,79 @@ mod tests {
                 "paste_failed": false, "capture_gap": false, "clip_file": clip.then_some("e1.wav"), "captured_samples": 48_000, "retained_samples": 48_000 });
             app.history.as_ref().unwrap().lock().unwrap().append(serde_json::from_value(entry).unwrap(), clip.then_some(&[0.0f32; 48_000][..]), crate::AudioRetention::OneWeek, 200).unwrap();
         }
+        let sample_png = crate::screen::RgbaImage::new(32, 20, [255, 207, 153, 255].repeat(32 * 20))
+            .unwrap()
+            .to_png()
+            .unwrap();
+        let sample_note = crate::notetaker::NoteSession {
+            id: "note-ui-1".into(),
+            title: "Growth review".into(),
+            created_at_ms: 1_780_000_000_000,
+            ended_at_ms: Some(1_780_000_045_000),
+            duration_s: 45.0,
+            engine: "nano-q3".into(),
+            language: Some("en".into()),
+            auto_screenshots: true,
+            segments: vec![crate::notetaker::NoteSegment {
+                id: 1,
+                offset_s: 4.0,
+                end_s: 12.0,
+                text: "Weekly signups grew 32% in May.".into(),
+                raw_text: "Weekly signups grew 32% in May.".into(),
+            }],
+            screenshots: vec![crate::notetaker::NoteShot {
+                id: "shot-1".into(),
+                offset_s: 7.0,
+                file: "shots/shot-1.png".into(),
+                width: 32,
+                height: 20,
+                trigger: ShotTrigger::Auto,
+                change_score: 0.4,
+                dhash: 1,
+            }],
+            my_thoughts: "Follow up on chart.".into(),
+            summary: Some("Signups grew 32%.".into()),
+        };
+        if let Some(store) = &app.note_store {
+            let mut g = store.lock().unwrap();
+            g.save(sample_note.clone()).unwrap();
+            g.save_shot_png(&sample_note.id, "shot-1", &sample_png).unwrap();
+        }
         let mut screen = Screen { app, pill: false };
-        for (name, tab, height) in [("home", Tab::Home, 700.0), ("settings", Tab::Home, 1000.0), ("advanced", Tab::Home, 1900.0), ("speaking", Tab::Home, 700.0), ("long", Tab::Home, 660.0), ("history", Tab::History, 700.0),
+        for (name, tab, height) in [("home", Tab::Home, 700.0), ("settings", Tab::Home, 1000.0), ("advanced", Tab::Home, 1900.0), ("speaking", Tab::Home, 700.0), ("long", Tab::Home, 660.0), ("notes", Tab::Notes, 700.0), ("notes-detail", Tab::Notes, 800.0), ("home-with-draw", Tab::Home, 800.0), ("lightbox", Tab::Notes, 700.0), ("history", Tab::History, 700.0),
             ("dictionary", Tab::Dictionary, 700.0), ("tools", Tab::Tools, 700.0), ("listening", Tab::Home, 700.0),
             ("failed", Tab::Home, 700.0), ("first-run", Tab::Home, 700.0), ("pill", Tab::Home, 36.0)] {
             screen.pill = name == "pill";
             let app = &mut screen.app;
             app.tab = tab;
             app.advanced = name == "advanced";
+            app.selected_note_id = (name == "notes-detail").then(|| "note-ui-1".into());
+            app.lightbox = (name == "lightbox").then(|| LightboxState {
+                images: vec![LightboxImage {
+                    key: "lb-test".into(),
+                    title: "Growth review".into(),
+                    caption: "00:07 · Auto".into(),
+                    png: Some(sample_png.clone()),
+                    path: None,
+                }],
+                index: 0,
+            });
+            app.last_draw_captures = if name == "home-with-draw" {
+                vec![crate::draw::DrawCapture {
+                    id: "draw-test-1".into(),
+                    index: 1,
+                    crop: crate::screen::ScreenRect::new(0.0, 0.0, 32.0, 20.0),
+                    strokes: Vec::new(),
+                    width: 32,
+                    height: 20,
+                    png: sample_png.clone(),
+                    temp_path: None,
+                    created_at_ms: 1,
+                    last_stroke_ms: 1,
+                }]
+            } else {
+                Vec::new()
+            };
             app.actual_mic = (name != "first-run").then(|| "MacBook Air Microphone".into());
             let said = "Hi Nora, Thursday works well. I’ll bring the drawings, and we can walk the site at ten. ";
             app.words = match name { "speaking" => said.trim_end().into(), "long" => said.repeat(40), _ => String::new() };

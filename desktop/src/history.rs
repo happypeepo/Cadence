@@ -90,6 +90,8 @@ pub struct HistoryEntry {
     pub capture_gap: bool,
     pub clip_expires_at_ms: Option<u64>,
     pub revision: Option<Revision>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -231,6 +233,7 @@ impl HistoryStore {
         self.commit(next)?;
         for old in evicted {
             self.remove_entry_clip(&old)?;
+            self.remove_entry_attachments(&old)?;
         }
         if let Some(pcm) = samples.filter(|p| !p.is_empty() && retention != AudioRetention::Off) {
             self.save_clip(&id, self.clip_generation, pcm)?;
@@ -338,6 +341,7 @@ impl HistoryStore {
         let removed = next.remove(pos);
         self.commit(next)?;
         self.remove_entry_clip(&removed)?;
+        self.remove_entry_attachments(&removed)?;
         Ok(true)
     }
 
@@ -345,6 +349,7 @@ impl HistoryStore {
         self.invalidate_clip_writes();
         self.commit(Vec::new())?;
         remove_all_wavs(&self.clips_dir())?;
+        remove_all_captures(&self.captures_dir())?;
         Ok(())
     }
 
@@ -446,9 +451,46 @@ impl HistoryStore {
         self.dir.join("clips")
     }
 
+    fn captures_dir(&self) -> PathBuf {
+        self.dir.join("captures")
+    }
+
+    pub fn save_attachments(&mut self, id: &str, pngs: &[Vec<u8>]) -> Result<Vec<String>> {
+        if pngs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(pos) = self.entries.iter().position(|e| e.id == id) else {
+            return Ok(Vec::new());
+        };
+        let mut rels = Vec::with_capacity(pngs.len());
+        for (idx, png) in pngs.iter().enumerate() {
+            let rel = format!("captures/{}-{}.png", sanitize_id(id), idx + 1);
+            let path = resolve_capture_path_in(&self.dir, &rel)?;
+            crate::screen::save_png_private(&path, png)?;
+            rels.push(rel);
+        }
+        let mut next = self.entries.clone();
+        next[pos].attachments = rels.clone();
+        self.commit(next)?;
+        Ok(rels)
+    }
+
+    pub fn attachment_path(&self, rel: &str) -> Result<PathBuf> {
+        resolve_capture_path_in(&self.dir, rel)
+    }
+
     fn remove_entry_clip(&self, entry: &HistoryEntry) -> Result<()> {
         if let Some(rel) = &entry.clip_file {
             remove_if_present(&resolve_clip_path_in(&self.dir, rel)?)?;
+        }
+        Ok(())
+    }
+
+    fn remove_entry_attachments(&self, entry: &HistoryEntry) -> Result<()> {
+        for rel in &entry.attachments {
+            if let Ok(path) = resolve_capture_path_in(&self.dir, rel) {
+                let _ = remove_if_present(&path);
+            }
         }
         Ok(())
     }
@@ -506,6 +548,40 @@ fn resolve_clip_path_in(dir: &Path, clip_file: &str) -> Result<PathBuf> {
     let path = clips.join(name);
     ensure!(!clips.is_symlink() && !path.is_symlink(), "Invalid recording link");
     Ok(path)
+}
+
+fn resolve_capture_path_in(dir: &Path, rel_file: &str) -> Result<PathBuf> {
+    let rel = Path::new(rel_file);
+    let name = rel.strip_prefix("captures").unwrap_or(rel);
+    ensure!(
+        matches!(name.components().next(), Some(Component::Normal(_)))
+            && name.components().count() == 1
+            && name.extension().is_some_and(|ext| ext == "png"),
+        "Invalid history capture path"
+    );
+    let captures = dir.join("captures");
+    if captures.exists() {
+        ensure!(!captures.is_symlink(), "Invalid captures link");
+    }
+    let path = captures.join(name);
+    if path.exists() {
+        ensure!(!path.is_symlink(), "Invalid capture link");
+    }
+    Ok(path)
+}
+
+fn remove_all_captures(captures_dir: &Path) -> Result<()> {
+    if !captures_dir.exists() {
+        return Ok(());
+    }
+    ensure!(!captures_dir.is_symlink(), "Invalid captures directory");
+    for item in fs::read_dir(captures_dir)? {
+        let path = item?.path();
+        if path.extension().is_some_and(|ext| ext == "png") {
+            let _ = remove_if_present(&path);
+        }
+    }
+    Ok(())
 }
 
 fn remove_if_present(path: &Path) -> Result<bool> {

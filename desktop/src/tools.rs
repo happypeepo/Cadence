@@ -132,7 +132,7 @@ fn validate(source: &str, output: String) -> anyhow::Result<String> {
     Ok(text.to_owned())
 }
 
-fn local_rewrite(source: &str, task: &str, cancel: &AtomicBool) -> anyhow::Result<String> {
+pub(crate) fn local_rewrite(source: &str, task: &str, cancel: &AtomicBool) -> anyhow::Result<String> {
     use std::process::{Command, Stdio};
     ensure!(
         engine::apple_speech_available(),

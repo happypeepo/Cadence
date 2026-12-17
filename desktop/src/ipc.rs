@@ -128,6 +128,14 @@ pub enum IpcMethod {
         prefix_required: bool,
     },
     GetDictionary,
+    NotesList {
+        query: Option<String>,
+        limit: usize,
+    },
+    NoteGet {
+        id: String,
+    },
+    LastDraw,
 }
 
 impl IpcMethod {
@@ -181,6 +189,12 @@ impl IpcMethod {
                 }),
             ),
             Self::GetDictionary => ("get_dictionary", json!({})),
+            Self::NotesList { query, limit } => (
+                "notes_list",
+                json!({ "query": query, "limit": limit }),
+            ),
+            Self::NoteGet { id } => ("note_get", json!({ "id": id })),
+            Self::LastDraw => ("last_draw", json!({})),
         }
     }
 
@@ -331,6 +345,32 @@ impl IpcMethod {
                 })
             }
             "get_dictionary" => Ok(Self::GetDictionary),
+            "notes_list" => {
+                #[derive(Deserialize)]
+                struct Params {
+                    #[serde(default)]
+                    query: Option<String>,
+                    #[serde(default = "default_history_limit")]
+                    limit: usize,
+                }
+                let p: Params = parse_params(params).map_err(invalid)?;
+                Ok(Self::NotesList {
+                    query: p.query,
+                    limit: p.limit,
+                })
+            }
+            "note_get" => {
+                #[derive(Deserialize)]
+                struct Params {
+                    id: String,
+                }
+                let p: Params = parse_params(params).map_err(invalid)?;
+                if p.id.trim().is_empty() {
+                    return Err(invalid("`id` cannot be empty".into()));
+                }
+                Ok(Self::NoteGet { id: p.id })
+            }
+            "last_draw" => Ok(Self::LastDraw),
             _ => Err((-32601, format!("method not found: {method}"))),
         }
     }

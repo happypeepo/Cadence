@@ -27,6 +27,10 @@ enum CliCmd {
         limit: usize,
         json: bool,
     },
+    Notes {
+        limit: usize,
+        json: bool,
+    },
     Dictate {
         no_paste: bool,
         language: Option<String>,
@@ -107,6 +111,24 @@ fn parse_args(args: &[String]) -> Result<CliCmd, String> {
             }
             Ok(CliCmd::History { limit, json })
         }
+        "--notes" => {
+            let mut limit = 20usize;
+            let mut saw_limit = false;
+            let mut json = false;
+            for &arg in &filtered[1..] {
+                if arg == "--json" {
+                    json = true;
+                } else if !arg.starts_with('-') && !saw_limit {
+                    limit = arg
+                        .parse::<usize>()
+                        .map_err(|_| format!("invalid notes count `{arg}`"))?;
+                    saw_limit = true;
+                } else {
+                    return Err(format!("unknown argument for --notes: {arg}"));
+                }
+            }
+            Ok(CliCmd::Notes { limit, json })
+        }
         "--dictate" => {
             let mut no_paste = false;
             let mut language: Option<String> = None;
@@ -179,6 +201,7 @@ fn print_help() {
          \t                                  Local 16 kHz mono PCM16 WAV or - for raw PCM stdin\n\
          \t--last                            Print the most recent saved text\n\
          \t--history [N] [--json]            Show recent N dictation entries (default 20)\n\
+         \t--notes [N] [--json]              Show recent N Notetaker sessions (default 20)\n\
          \t--dictate [--no-paste] [--lang CODE] [--timeout SECS]\n\
          \t                                  Record one utterance with external mic permission\n\
          \t-h, --help                        Print this help\n\
@@ -302,6 +325,30 @@ fn run_cli(cmd: CliCmd) -> u8 {
                             let text = entry["text"].as_str().unwrap_or("");
                             let engine = entry["engine"].as_str().unwrap_or("");
                             println!("[{engine}] {text}");
+                        }
+                    }
+                    EXIT_OK
+                }
+                Err(e) => {
+                    eprintln!("{e:#}");
+                    classify_ipc_error(&e)
+                }
+            }
+        }
+        CliCmd::Notes { limit, json } => {
+            match client.call(&IpcMethod::NotesList { query: None, limit }) {
+                Ok(val) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string())
+                        );
+                    } else if let Some(notes) = val["notes"].as_array() {
+                        for note in notes {
+                            let id = note["id"].as_str().unwrap_or("");
+                            let title = note["title"].as_str().unwrap_or("Untitled");
+                            let shots = note["screenshot_count"].as_u64().unwrap_or(0);
+                            println!("{id}: {title} ({shots} shots)");
                         }
                     }
                     EXIT_OK

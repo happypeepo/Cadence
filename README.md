@@ -53,6 +53,8 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 ## Highlights (v0.2.2)
 
 - ✨ **New in v0.2.2:** Redesigned app with live words as you speak and settings on Home, more dependable text insertion on Mac, recordings that survive brief Bluetooth audio glitches, opt-in writing styles and filler removal, and WAV transcription in the app or with `--transcribe FILE --engine nano-q3`.
+- 🖋️ **Cadence Draw (opt-in):** Circle anything on your screen while speaking (`⌃⌥D`) to attach crisp, contrast-halo annotated crops directly beside your dictation — ready to drag out from the macOS dock or paste into any app, 100% locally.
+- 📝 **Local Notetaker with Auto-Screenshots (opt-in):** Record continuous timestamped notes in the **Notes** tab with a zero-ML perceptual change detector (`64×36` tile MAD + 64-bit `dHash`, `< 0.1%` CPU at 0.5 Hz) that captures slide and screen-share changes inline beneath your transcript, with click-to-zoom lightbox, Markdown + asset export, macOS 26 local summaries, and gated `--notes` / MCP access.
 - ⚡ **Zero-downtime engine hot-swap & idle sleep:** `EngineManager` supervises Apple SpeechAnalyzer, 3-bit MLX GPU (`219 MB`), and 3-bit GGUF CPU (`228 MB`) hosts with SHA-256 verification, bounded MLX/GGUF idle caches, and configurable **idle auto-sleep** (default 5 min: drops host RAM/GPU to **0 MB** and wakes in **~690 ms** while you speak).
 - 🎤 **Hands-free & voice commands:** `"hey cadence"` wake word, Silero VAD + Smart Turn v3 endpointing, pause-based segmentation, and local English voice commands (with destructive editing/sending commands disabled).
 - 📖 **Custom dictionary & snippets:** `< 1 ms` word-boundary replacements in `dictionary.toml`, template snippets (`{{date}}`, `{{iso_date}}`, `{{time}}`, `{{clipboard}}` when enabled), and an in-memory workspace vocabulary overlay.
@@ -122,7 +124,8 @@ Removing the weights used for timestamps reduced the GGUF model from `282.05 MB`
 | **ESB Open Bench** | **2.90%** LS-Other · **7.76%** AMI · **8.49%** Earn22 | 3.5% LS-Other · 10.6% AMI · 8.6% Earn22 *(raw)* | 2.2% LS-Other · 7.5% AMI · 8.3% Earn22 *(S1 cloud)* |
 | **Speed (RTFx)** | **101–127×** (local MLX GPU) | 5.1× (raw app, 1.28 s wait) | 26× (S1 cloud) · 24× (Cohere) · 118× (Parakeet) |
 | **Hands-free & AI** | **"hey cadence"** + commands + local dict/snippets | Hands-free + "Hey Flow" + cloud LLM rewrite | AI Super Modes + Meetings + local/cloud LLMs (Pro) |
-| **CLI / MCP & License** | **CLI, signals, `cadence-mcp` · PolyForm NC** | No · Closed | CLI · Closed |
+| **Screen Draw & Notes** | **Local Draw (`⌃⌥D`) + Notetaker w/ auto-screenshots** | Notetaker w/ auto-screenshots (cloud) | Draw (screen circle) + Meetings |
+| **CLI / MCP & License** | **CLI (`--notes`), signals, `cadence-mcp` · PolyForm NC** | No · Closed | CLI · Closed |
 
 <details>
 <summary>Comparison methodology, Handy note & sources</summary>
@@ -153,6 +156,7 @@ flowchart LR
 <summary>Tech stack & repository layout</summary>
 
 - **Desktop & Audio:** Rust, `cpui` (CPU-drawn, no WebView), `cpal`, `rubato`, `global-hotkey`, `tray-icon`
+- **Screen & Notes (zero new ML models):** CoreGraphics local capture (`0600` PNGs), anti-aliased stroke compositing (`draw.rs`), deterministic `64×36` spatial tile + `dHash` change detector (`visual_diff.rs`), and timeline-aligned Markdown store (`notetaker.rs`)
 - **Voice Pipeline (ONNX):** Statically linked `ort` — Silero VAD v6.3, Smart Turn v3.2, openWakeWord + `hey_cadence.onnx`
 - **OS & IPC:** `NSPasteboardItem` / Win32 / Wayland (`wl-copy` + `wtype`/`ydotool`/`dotool`), CoreAudio / WASAPI / PipeWire ducking, `cadence-notch`, `0600` socket JSON-RPC & optional standalone `cadence-mcp`
 

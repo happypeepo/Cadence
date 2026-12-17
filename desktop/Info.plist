@@ -7,5 +7,7 @@
   <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>Cadence uses your microphone for dictation and voice setup on this Mac. Wake listening and control by local apps are optional.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Cadence only captures screen regions when you use Draw or Notetaker auto-screenshots. All images stay on this Mac.</string>
 </dict>
 </plist>

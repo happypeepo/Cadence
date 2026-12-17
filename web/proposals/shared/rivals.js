@@ -39,7 +39,8 @@ export const table = [
   ['Start by voice', '“Hey cadence”', 'Hands-free mode', 'Shortcut only', 'Shortcut only', '—', 'Shortcut only'],
   ['Your own spellings', 'Yes', 'Yes', 'Yes', 'Yes', 'Yes', 'Yes'],
   ['Rewrites text with AI', 'On Macs with Apple Intelligence', 'Yes', 'Yes', 'Optional', 'Optional', 'Editing commands'],
-  ['Meeting notes', 'No', '—', 'Yes', 'No', '—', 'Yes'],
+  ['Screen Draw while speaking', 'Yes, local (opt-in)', 'No', 'Yes', 'No', 'No', 'No'],
+  ['Meeting notes', 'Yes, local w/ auto-screenshots (mic)', 'Yes (cloud)', 'Yes', 'No', '—', 'Yes'],
   ['Open source', 'Source available', '—', '—', 'Yes, MIT', 'Source available', 'Yes, Apache 2.0'],
 ]
 export const links = [

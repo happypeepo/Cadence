@@ -57,6 +57,12 @@ pub struct Settings {
     pub allow_clipboard_snippets: bool,
     /// Seconds of inactivity before shutting down non-Apple engine hosts (0 = never).
     pub engine_idle_sleep_secs: u64,
+    pub draw_enabled: bool,
+    pub draw_hotkey: String,
+    pub notetaker_enabled: bool,
+    pub notetaker_auto_screenshots: bool,
+    pub notetaker_sensitivity: crate::visual_diff::CaptureSensitivity,
+    pub allow_notes_read: bool,
 }
 
 impl Default for Settings {
@@ -104,6 +110,12 @@ impl Default for Settings {
             allow_vocabulary_write: false,
             allow_clipboard_snippets: false,
             engine_idle_sleep_secs: 300,
+            draw_enabled: false,
+            draw_hotkey: "Control+Alt+KeyD".into(),
+            notetaker_enabled: false,
+            notetaker_auto_screenshots: true,
+            notetaker_sensitivity: crate::visual_diff::CaptureSensitivity::Balanced,
+            allow_notes_read: false,
         }
     }
 }
@@ -230,6 +242,9 @@ impl Settings {
         safe.allow_vocabulary_read &= self.allow_vocabulary_read;
         safe.allow_vocabulary_write &= self.allow_vocabulary_write;
         safe.allow_clipboard_snippets &= self.allow_clipboard_snippets;
+        safe.draw_enabled &= self.draw_enabled;
+        safe.notetaker_enabled &= self.notetaker_enabled;
+        safe.allow_notes_read &= self.allow_notes_read;
         if self.audio_retention.duration() < old.audio_retention.duration() {
             safe.audio_retention = self.audio_retention;
         }
@@ -259,6 +274,10 @@ impl Settings {
                     Err("saved history access is disabled in Cadence settings")
                 }
             }
+            NotesList { .. } | NoteGet { .. } | LastDraw => self
+                .allow_notes_read
+                .then_some(())
+                .ok_or("notes and screenshot access is disabled in Cadence settings"),
             GetDictionary | ListSnippets => self
                 .allow_vocabulary_read
                 .then_some(())
@@ -350,6 +369,9 @@ mod tests {
         assert!(!defaults.ipc_enabled && !defaults.allow_agent_mic_trigger);
         assert!(!defaults.allow_clipboard_snippets && !defaults.allow_history_read);
         assert!(!defaults.allow_vocabulary_read && !defaults.allow_vocabulary_write);
+        assert!(!defaults.draw_enabled && !defaults.notetaker_enabled && !defaults.allow_notes_read);
+        assert_eq!(defaults.draw_hotkey, "Control+Alt+KeyD");
+        assert!(defaults.notetaker_auto_screenshots);
         assert!(defaults.dictionary && defaults.sound_cues);
         assert_eq!(defaults.history_max_entries, 200);
         assert_eq!(defaults.media_action, MediaAction::Keep);
@@ -524,8 +546,14 @@ mod tests {
         s.allow_vocabulary_write = true;
         assert!(s.authorize(&ReloadDictionary, None).is_ok());
         s.ipc_enabled = false;
-        for op in [Start, Toggle, Last, GetDictionary, ReloadDictionary] {
+        for op in [Start, Toggle, Last, GetDictionary, ReloadDictionary, LastDraw] {
             assert!(s.authorize(&op, None).is_err());
         }
+        s.ipc_enabled = true;
+        assert!(s.authorize(&NotesList { query: None, limit: 10 }, None).is_err());
+        s.allow_notes_read = true;
+        assert!(s.authorize(&NotesList { query: None, limit: 10 }, None).is_ok());
+        assert!(s.authorize(&NoteGet { id: "n1".into() }, None).is_ok());
+        assert!(s.authorize(&LastDraw, None).is_ok());
     }
 }
