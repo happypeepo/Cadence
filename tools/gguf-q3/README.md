@@ -1,6 +1,6 @@
 # Local Cadence Nano Q3 GGUF builds
 
-These are portable previews for Windows x64 and Linux x64. The v0.2.1 desktop executable is unchanged. Its original transcribe.cpp 0.6.0 loader rejects Q3_K tensors. The bundled helper enables them for Cohere v2 linear layers only. The Q3_K_M recipe uses Q3_K for 250 matrices, Q4_K for sensitive down projections, Q6_K for embeddings and higher precision where the original policy requires it. The Mac MLX files are a different format.
+These are portable previews for Windows x64 and Linux x64. The v0.2.2 desktop executable is unchanged. Its original transcribe.cpp 0.6.0 loader rejects Q3_K tensors. The bundled helper enables them for Cohere v2 linear layers only. The Q3_K_M recipe uses Q3_K for 250 matrices, Q4_K for sensitive down projections, Q6_K for embeddings and higher precision where the original policy requires it. The Mac MLX files are a different format.
 
 Extract the archive into a writable, private directory. Quit Cadence first. Use **Start Cadence Q3.cmd** on Windows or **./start-cadence-q3.sh** on Linux. These launchers redirect the settings and model directory to the extracted profile. Keep launch at login off. Automatic insertion is unavailable on these platforms. Use Copy. If the app reports a missing model, re-extract the bundle. The stock repair button still advertises the 335 MB Q4 download and uses the Q3 release asset for repairs. The regular v0.2.1 package is the fallback.
 
@@ -32,12 +32,12 @@ TRANSCRIBE_DIR="$q/native" CARGO_TARGET_DIR="$q/rust" cargo build --locked --rel
 TRANSCRIBE_DIR="$q/native" CARGO_TARGET_DIR="$q/rust" cargo test --locked --release -p cadence-gguf
 ```
 
-Extract the official v0.2.1 Windows installer with 7-Zip and unpack the Linux portable archive. Supply WIN_DESKTOP and LINUX_DESKTOP as the respective executable paths. The packager checks both hashes and the exact Q3 digest. Use an Apache 2.0 license copy for the model.
+Extract the official v0.2.2 Windows installer with 7-Zip and unpack the Linux portable archive. Supply WIN_DESKTOP and LINUX_DESKTOP as the respective executable paths. The packager checks both hashes and the exact Q3 digest. Use an Apache 2.0 license copy for the model.
 
 ```sh
 cp ~/.cargo/registry/src/*/anyhow-1.0.105/LICENSE-APACHE "$q/Apache-2.0.txt"
 python3 tools/gguf-q3/package.py "$q" "$WIN_DESKTOP" "$LINUX_DESKTOP"
-(cd target/gguf-q3/public && shasum -a 256 -c Cadence-0.2.1-Q3.sha256)
+(cd target/gguf-q3/public && shasum -a 256 -c Cadence-0.2.2-Q3.sha256)
 ```
 
 ## Test scope

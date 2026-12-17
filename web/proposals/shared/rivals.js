@@ -38,7 +38,7 @@ export const table = [
   ['Runs on', 'Mac, Windows, Linux', 'Mac, Windows, iPhone, Android', 'Mac, Windows, Linux, iPhone, Android', 'Mac, Windows, Linux', 'Mac', 'Mac'],
   ['Start by voice', '“Hey cadence”', 'Hands-free mode', 'Shortcut only', 'Shortcut only', '—', 'Shortcut only'],
   ['Your own spellings', 'Yes', 'Yes', 'Yes', 'Yes', 'Yes', 'Yes'],
-  ['Rewrites text with AI', 'Built, not released yet', 'Yes', 'Yes', 'Optional', 'Optional', 'Editing commands'],
+  ['Rewrites text with AI', 'On Macs with Apple Intelligence', 'Yes', 'Yes', 'Optional', 'Optional', 'Editing commands'],
   ['Meeting notes', 'No', '—', 'Yes', 'No', '—', 'Yes'],
   ['Open source', 'Source available', '—', '—', 'Yes, MIT', 'Source available', 'Yes, Apache 2.0'],
 ]

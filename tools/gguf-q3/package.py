@@ -1,4 +1,4 @@
-"""Assemble portable builds with unmodified v0.2.1 desktop binaries."""
+"""Assemble portable builds with unmodified v0.2.2 desktop binaries."""
 from pathlib import Path
 import hashlib
 import shutil
@@ -24,18 +24,18 @@ def require(p, sha):
 def package(work, desktop, windows):
     if windows:
         suffix, platform, target = '.exe', 'Windows', 'x86_64-pc-windows-gnu'
-        require(desktop, '3099e2623c9de06b1b82ec29ea6f622e0e39b94216369604f2ba28a3f0d6a6bc')
+        require(desktop, '2656d7ae73b744d564da291cc8ad7cfb88ef6c9bbdea446c900ef55aaf504a44')
         launch = 'Start Cadence Q3.cmd'
         script = '@echo off\nsetlocal\nset "APPDATA=%~dp0profile"\nstart "" "%~dp0bin\\cadence-desktop.exe"\n'
     else:
         suffix, platform, target = '', 'Linux', 'x86_64-unknown-linux-gnu'
-        require(desktop, 'd7b0a03f6d0cb8daaa5f8fe43ca7035f9bca7adbdd3b385b90be966bccdc7882')
+        require(desktop, '54c5c51ecbbe50c832b60a08d47b6bd89a62b33dcbc3f2ae7993e2c1739aa747')
         launch = 'start-cadence-q3.sh'
         script = '#!/bin/sh\nset -eu\nbase=$(CDPATH= cd -P "$(dirname "$0")" && pwd)\nexport XDG_CONFIG_HOME="$base/profile"\nexec "$base/bin/cadence-desktop"\n'
     host = work/'rust'/target/'release'/('cadence-gguf-host'+suffix)
     if host.read_bytes()[:2] != desktop.read_bytes()[:2]:
         raise ValueError('Wrong helper platform')
-    name = f'Cadence-0.2.1-Q3-{platform}-x64'
+    name = f'Cadence-0.2.2-Q3-{platform}-x64'
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)/name
         binaries = folder/'bin'
@@ -56,7 +56,7 @@ Extract the entire archive to a writable local folder. Quit any running Cadence
 instance. Run {launch} from this folder. On Linux use ./start-cadence-q3.sh.
 Do not start the executable inside bin directly.
 
-This build uses the v0.2.1 desktop and a custom CPU helper for Nano Q3_K_M.
+This build uses the v0.2.2 desktop and a custom CPU helper for Nano Q3_K_M.
 Use Copy to move text into other apps. The model is included. Ignore the
 standard desktop's 335 MB download/repair label, which describes Q4. If the
 model is damaged, extract a fresh copy of this archive. The Q3 file is
@@ -75,6 +75,7 @@ The tokenizer and front end come from the pinned Handy GGUF. See licenses.
         licenses = folder/'licenses'
         licenses.mkdir()
         for src, dest in [(HERE.parents[1]/'LICENSE','Cadence.txt'),
+                          (HERE.parents[1]/'desktop/fonts/OFL.txt','fonts-OFL.txt'),
                           (work/'transcribe/LICENSE','transcribe.txt'),
                           (work/'transcribe/ggml/LICENSE','ggml.txt'),
                           (work/'transcribe/THIRD-PARTY-LICENSES.md','third-party.md'),
@@ -102,4 +103,4 @@ if __name__ == '__main__':
     work,win,linux = map(Path,sys.argv[1:])
     require(OUT/NAME,SHA)
     paths=[OUT/NAME,package(work,win,True),package(work,linux,False)]
-    (OUT/'Cadence-0.2.1-Q3.sha256').write_text(''.join(f'{digest(p)}  {p.name}\n' for p in paths))
+    (OUT/'Cadence-0.2.2-Q3.sha256').write_text(''.join(f'{digest(p)}  {p.name}\n' for p in paths))
