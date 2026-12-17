@@ -1213,6 +1213,12 @@ fn screen_and_notes_settings(app: &mut Cadence, ui: &mut Ui<'_>, next: &mut crat
         if next.notetaker_enabled {
             toggle(
                 ui,
+                "Capture meeting / system audio",
+                "Also capture remote callers (Zoom, Google Meet, Teams) locally and label Me vs Remote. Inform participants before recording.",
+                &mut next.notetaker_system_audio,
+            );
+            toggle(
+                ui,
                 "Auto-capture screenshots",
                 "Captures your screen only when slides or shared views meaningfully change.",
                 &mut next.notetaker_auto_screenshots,
@@ -1362,6 +1368,12 @@ fn draw_notes(app: &mut Cadence, ui: &mut Ui<'_>) {
                     next.notetaker_auto_screenshots = auto;
                     app.apply(next);
                 }
+                let mut sys_audio = app.settings.notetaker_system_audio;
+                if ui.switch(&mut sys_audio, "System audio").clicked() {
+                    let mut next = app.settings.clone();
+                    next.notetaker_system_audio = sys_audio;
+                    app.apply(next);
+                }
                 ui.spacer();
                 let (n_count, s_count, bytes) = app.note_disk_usage;
                 if n_count > 0 {
@@ -1373,6 +1385,11 @@ fn draw_notes(app: &mut Cadence, ui: &mut Ui<'_>) {
                     }
                 }
             });
+            if app.settings.notetaker_system_audio {
+                ui.text("System audio capture is 100% local (Me vs Remote). Remind meeting participants before recording.")
+                    .muted()
+                    .text_sm();
+            }
             ui.text_input(&mut app.note_query)
                 .placeholder("Search notes, transcripts, and thoughts")
                 .icon(IconName::Search)
@@ -1635,6 +1652,9 @@ fn draw_note_detail(app: &mut Cadence, ui: &mut Ui<'_>, mut note: NoteSession) {
                                 card(ui, "", |ui| {
                                     ui.row().w_fill().gap(8).children(|ui| {
                                         ui.badge(format_offset(seg.offset_s)).primary();
+                                        if let Some(sp) = seg.speaker {
+                                            ui.badge(sp.label());
+                                        }
                                         ui.text(&seg.text).selectable().w(Sizing::FILL);
                                     });
                                     for sh in shots {
@@ -1960,6 +1980,7 @@ mod tests {
                 end_s: 12.0,
                 text: "Weekly signups grew 32% in May.".into(),
                 raw_text: "Weekly signups grew 32% in May.".into(),
+                speaker: Some(crate::notetaker::Speaker::Me),
             }],
             screenshots: vec![crate::notetaker::NoteShot {
                 id: "shot-1".into(),

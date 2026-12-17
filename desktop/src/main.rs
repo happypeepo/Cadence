@@ -15,7 +15,7 @@ const EXIT_CANCELLED: u8 = 3;
 #[derive(Debug, PartialEq, Eq)]
 enum CliCmd {
     RunGui,
-    Transcribe { input:String, engine:String, language:Option<String>, json:bool },
+    Transcribe { input: String, engine: String, language: Option<String>, format: String },
     Help,
     Version,
     Control(IpcMethod),
@@ -67,20 +67,30 @@ fn parse_args(args: &[String]) -> Result<CliCmd, String> {
         "--stop" => expect_no_extra(&filtered[1..], CliCmd::Control(IpcMethod::Stop)),
         "--cancel" => expect_no_extra(&filtered[1..], CliCmd::Control(IpcMethod::Cancel)),
         "--transcribe" => {
-            let input = filtered.get(1).filter(|s| !s.starts_with("--")).ok_or("Missing WAV file or - for PCM")?;
+            let input = filtered.get(1).filter(|s| !s.starts_with("--")).ok_or("Missing audio/video file or - for PCM")?;
             let mut args = filtered[2..].iter().copied();
             let mut language = None;
             let mut engine = None;
-            let mut json = false;
+            let mut format: Option<String> = None;
             while let Some(flag) = args.next() {
                 match flag {
-                    "--lang" if language.is_none() => language = Some(args.next().filter(|v|!v.starts_with('-')).ok_or("Missing language")?.into()),
-                    "--engine" if engine.is_none() => engine = Some(args.next().filter(|v|!v.starts_with('-')).ok_or("Missing engine")?.into()),
-                    "--json" if !json => json = true,
+                    "--lang" if language.is_none() => language = Some(args.next().filter(|v| !v.starts_with('-')).ok_or("Missing language")?.into()),
+                    "--engine" if engine.is_none() => engine = Some(args.next().filter(|v| !v.starts_with('-')).ok_or("Missing engine")?.into()),
+                    "--json" if format.is_none() => format = Some("json".into()),
+                    "--format" if format.is_none() => {
+                        let f = args.next().filter(|v| matches!(*v, "text" | "srt" | "vtt" | "md" | "json"))
+                            .ok_or("Expected --format text|srt|vtt|md|json")?;
+                        format = Some(f.into());
+                    }
                     _ => return Err(format!("Unexpected file option {flag}")),
                 }
             }
-            Ok(CliCmd::Transcribe { input: input.to_string(), engine:engine.ok_or("Specify --engine MODEL")?, language, json })
+            Ok(CliCmd::Transcribe {
+                input: input.to_string(),
+                engine: engine.ok_or("Specify --engine MODEL")?,
+                language,
+                format: format.unwrap_or_else(|| "text".into()),
+            })
         }
         "--last" => expect_no_extra(&filtered[1..], CliCmd::Last),
         "--status" => {
@@ -197,8 +207,8 @@ fn print_help() {
          \t--stop                            Stop dictation and transcribe\n\
          \t--cancel                          Cancel active dictation without transcribing\n\
          \t--status [--json]                 Show app/engine status\n\
-         \t--transcribe WAV --engine MODEL [--lang CODE] [--json]\n\
-         \t                                  Local 16 kHz mono PCM16 WAV or - for raw PCM stdin\n\
+         \t--transcribe FILE --engine MODEL [--lang CODE] [--format text|srt|vtt|md|json] [--json]\n\
+         \t                                  Local audio/video file (.wav, .mp3, .m4a, .mp4, .mov, ...) or - for PCM stdin\n\
          \t--last                            Print the most recent saved text\n\
          \t--history [N] [--json]            Show recent N dictation entries (default 20)\n\
          \t--notes [N] [--json]              Show recent N Notetaker sessions (default 20)\n\
@@ -246,12 +256,19 @@ fn run_cli(cmd: CliCmd) -> u8 {
                 }
             }
         }
-        CliCmd::Transcribe { input, engine, language, json } => {
-            match cadence_desktop_lib::files::transcribe(&input, &engine, language.as_deref()) {
-                Ok(text) => {
-                    if json {
-                        println!("{}", serde_json::json!({"text": text, "engine": engine, "language": language}));
-                    } else { println!("{text}"); }
+        CliCmd::Transcribe { input, engine, language, format } => {
+            match cadence_desktop_lib::files::transcribe_timed(&input, &engine, language.as_deref()) {
+                Ok(tr) => {
+                    match format.as_str() {
+                        "json" => println!("{}", serde_json::json!({"text": tr.text, "segments": tr.segments, "engine": engine, "language": language})),
+                        "srt" => print!("{}", cadence_desktop_lib::files::format_srt(&tr.segments)),
+                        "vtt" => print!("{}", cadence_desktop_lib::files::format_vtt(&tr.segments)),
+                        "md" => {
+                            let title = std::path::Path::new(&input).file_stem().and_then(|s| s.to_str()).unwrap_or("transcript");
+                            print!("{}", cadence_desktop_lib::files::format_markdown(&tr, title));
+                        }
+                        _ => println!("{}", tr.text),
+                    }
                     EXIT_OK
                 }
                 Err(e) => { eprintln!("cadence: {e:#}"); EXIT_ERR }
@@ -407,7 +424,8 @@ mod tests {
     fn file_options_require_an_engine_and_never_route_to_dictation() {
         assert!(parse_args(&s(&["--transcribe","audio.wav"])).is_err());
         assert!(parse_args(&s(&["--transcribe","-","--engine","nano-q3","--start"])).is_err());
-        assert!(matches!(parse_args(&s(&["--transcribe","-","--engine","nano-q3","--lang","en","--json"])),Ok(CliCmd::Transcribe {json:true,..})));
+        assert!(matches!(parse_args(&s(&["--transcribe","-","--engine","nano-q3","--lang","en","--json"])),Ok(CliCmd::Transcribe {ref format,..}) if format == "json"));
+        assert!(matches!(parse_args(&s(&["--transcribe","clip.mp4","--engine","nano-q3","--format","srt"])),Ok(CliCmd::Transcribe {ref format,..}) if format == "srt"));
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub(super) struct Tools {
     pub source: String,
     pub task: String,
     pub result: String,
+    pub segments: Vec<files::TimedSegment>,
     pub status: String,
     pub save_path: String,
     pub active: Option<Arc<AtomicBool>>,
@@ -25,20 +26,21 @@ impl Tools {
         }
     }
 
-    pub fn update(&mut self, job: Arc<AtomicBool>, result: Result<String, String>) {
+    pub fn update(&mut self, job: Arc<AtomicBool>, result: Result<files::FileTranscript, String>) {
         if !self.active.as_ref().is_some_and(|a| Arc::ptr_eq(a, &job)) {
             return;
         }
         self.active = None;
         match result {
-            Ok(text) => {
-                self.status = if text.is_empty() {
+            Ok(tr) => {
+                self.status = if tr.text.is_empty() {
                     "No speech detected"
                 } else {
                     "Review before copying"
                 }
                 .into();
-                self.result = text;
+                self.result = tr.text;
+                self.segments = tr.segments;
             }
             Err(e) => self.status = e,
         }
@@ -47,10 +49,23 @@ impl Tools {
     pub fn export(&self) -> anyhow::Result<()> {
         let path = std::path::Path::new(self.save_path.trim());
         ensure!(path.is_absolute(), "Enter an absolute output path");
+        let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("transcript");
+        let tr = files::FileTranscript { text: self.result.clone(), segments: self.segments.clone() };
         let body = match path.extension().and_then(|x| x.to_str()) {
-            Some("txt" | "md") => self.result.clone(),
-            Some("json") => serde_json::to_string(&json!({"text":self.result}))?,
-            _ => anyhow::bail!("Choose .txt, .md or .json"),
+            Some("txt") => self.result.clone(),
+            Some("md") => {
+                if self.segments.is_empty() { self.result.clone() } else { files::format_markdown(&tr, title) }
+            }
+            Some("srt") => {
+                ensure!(!self.segments.is_empty(), "No timed segments available for .srt export");
+                files::format_srt(&self.segments)
+            }
+            Some("vtt") => {
+                ensure!(!self.segments.is_empty(), "No timed segments available for .vtt export");
+                files::format_vtt(&self.segments)
+            }
+            Some("json") => serde_json::to_string(&json!({"text": self.result, "segments": self.segments}))?,
+            _ => anyhow::bail!("Choose .txt, .md, .srt, .vtt or .json"),
         };
         let mut opts = std::fs::OpenOptions::new();
         #[cfg(unix)]
@@ -95,7 +110,7 @@ impl Cadence {
                 || path.starts_with(r"\\")
                 || path.starts_with("//"))
         {
-            self.tools.status = "Enter an absolute path to a local WAV file".into();
+            self.tools.status = "Enter an absolute path to a local audio or video file".into();
             return;
         }
         #[cfg(target_os = "macos")]
@@ -111,12 +126,14 @@ impl Cadence {
         };
         self.tools.active = Some(job.clone());
         self.tools.result.clear();
+        self.tools.segments.clear();
         self.tools.status = "Working locally…".into();
         std::thread::spawn(move || {
             let result = if rewrite {
                 local_rewrite(&source, &task, &job)
+                    .map(|text| files::FileTranscript { text, segments: Vec::new() })
             } else {
-                files::run(&path, &engine, lang.as_deref(), |seconds| {
+                files::run_timed(&path, &engine, lang.as_deref(), |seconds| {
                     ensure!(!job.load(Ordering::Acquire), "Cancelled");
                     send(Msg::FileProgress(job.clone(), seconds));
                     Ok(())
@@ -214,7 +231,7 @@ mod tests {
         let job = Arc::new(AtomicBool::new(false));
         t.active = Some(job.clone());
         t.cancel();
-        t.update(job, Ok("old".into()));
+        t.update(job, Ok(files::FileTranscript { text: "old".into(), segments: Vec::new() }));
         assert!(t.result.is_empty());
     }
     #[test]
@@ -228,14 +245,22 @@ mod tests {
     fn exports_never_overwrite() {
         let p =
             std::env::temp_dir().join(format!("cadence-export-test-{}.json", std::process::id()));
-        let t = Tools {
+        let mut t = Tools {
             save_path: p.display().to_string(),
             result: "hello".into(),
+            segments: vec![files::TimedSegment { start_s: 0.0, end_s: 1.5, text: "hello".into() }],
             ..Default::default()
         };
         t.export().unwrap();
         assert!(t.export().is_err());
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), r#"{"text":"hello"}"#);
-        std::fs::remove_file(p).unwrap();
+        let saved = std::fs::read_to_string(&p).unwrap();
+        assert!(saved.contains(r#""text":"hello""#) && saved.contains(r#""segments""#));
+        std::fs::remove_file(&p).unwrap();
+        let srt = std::env::temp_dir().join(format!("cadence-export-test-{}.srt", std::process::id()));
+        let _ = std::fs::remove_file(&srt);
+        t.save_path = srt.display().to_string();
+        t.export().unwrap();
+        assert!(std::fs::read_to_string(&srt).unwrap().contains("00:00:00,000 --> 00:00:01,500"));
+        std::fs::remove_file(&srt).unwrap();
     }
 }

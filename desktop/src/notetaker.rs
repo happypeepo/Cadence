@@ -27,6 +27,22 @@ use crate::{transcribe_with_restart, Msg};
 pub const MAX_NOTE_SCREENSHOTS: usize = 120;
 pub const MAX_NOTES_COUNT: usize = 200;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Speaker {
+    Me,
+    Remote,
+}
+
+impl Speaker {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Speaker::Me => "Me",
+            Speaker::Remote => "Remote",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NoteSegment {
@@ -35,6 +51,7 @@ pub struct NoteSegment {
     pub end_s: f64,
     pub text: String,
     pub raw_text: String,
+    pub speaker: Option<Speaker>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,11 +207,19 @@ pub fn to_markdown(note: &NoteSession, image_prefix: Option<&str>) -> String {
                 ));
             }
             TimelineItem::Segment(seg, shots) => {
-                out.push_str(&format!(
-                    "**[{}]** {}\n\n",
-                    format_offset(seg.offset_s),
-                    seg.text.trim()
-                ));
+                match seg.speaker {
+                    Some(sp) => out.push_str(&format!(
+                        "**[{}] {}:** {}\n\n",
+                        format_offset(seg.offset_s),
+                        sp.label(),
+                        seg.text.trim()
+                    )),
+                    None => out.push_str(&format!(
+                        "**[{}]** {}\n\n",
+                        format_offset(seg.offset_s),
+                        seg.text.trim()
+                    )),
+                }
                 for shot in shots {
                     let path = match image_prefix {
                         Some(prefix) => format!("{prefix}/{}", Path::new(&shot.file).file_name().and_then(|n| n.to_str()).unwrap_or(&shot.file)),
@@ -596,6 +621,7 @@ pub(crate) fn start_notetaker_workers(
     mic: Option<String>,
     language: Option<String>,
     auto_screenshots: bool,
+    system_audio: bool,
     sensitivity: CaptureSensitivity,
     manager: Arc<EngineManager>,
     capturer: Arc<dyn ScreenCapturer>,
@@ -617,9 +643,30 @@ pub(crate) fn start_notetaker_workers(
             }
         };
         send_audio(Msg::NoteOpened(session_id, rec.reader(), rec.device.clone()));
+        let sys_cap = if system_audio {
+            match crate::system_audio::SystemAudioCapture::start() {
+                Ok(cap) => {
+                    send_audio(Msg::NoteSystemAudioStatus(
+                        session_id,
+                        format!("Recording Mic + {} (local only — inform participants).", cap.source_name()),
+                    ));
+                    Some(cap)
+                }
+                Err(e) => {
+                    send_audio(Msg::NoteSystemAudioStatus(
+                        session_id,
+                        format!("Recording mic only ({e:#})."),
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         run_notetaker_audio(
             session_id,
             rec,
+            sys_cap,
             stop_rx,
             language,
             started_at,
@@ -642,18 +689,26 @@ pub(crate) fn start_notetaker_workers(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_notetaker_audio(
     session_id: u64,
     rec: capture::Recording,
+    sys_cap: Option<crate::system_audio::SystemAudioCapture>,
     stop_rx: Receiver<()>,
     language: Option<String>,
     started_at: Instant,
     manager: Arc<EngineManager>,
     send: &dyn Fn(Msg),
 ) {
+    let dual = sys_cap.is_some();
     let mut segmenter = Segmenter::new();
     let mut streamed = Vec::new();
     let mut consumed = 0usize;
+
+    let mut sys_segmenter = Segmenter::new();
+    let mut sys_streamed = Vec::new();
+    let mut sys_consumed = 0usize;
+
     let mut seg_id = 1u64;
 
     loop {
@@ -663,44 +718,123 @@ fn run_notetaker_audio(
                 if rec.is_finished() {
                     break;
                 }
+                let sys_rms_now = sys_cap.as_ref().map(|s| s.recent_rms()).unwrap_or(0.0);
+
+                // 1. Microphone stream (labeled `Me` when dual capture is active).
                 let chunk = rec.drain_16k();
-                if chunk.is_empty() {
-                    continue;
-                }
-                streamed.extend_from_slice(&chunk);
-                for cut in segmenter.push(&chunk) {
-                    let local_cut = cut - consumed;
-                    let seg_start_s = consumed as f64 / capture::SR as f64;
-                    let seg_end_s = cut as f64 / capture::SR as f64;
-                    match transcribe_with_restart(
-                        &manager,
-                        &streamed[..local_cut],
-                        language.as_deref(),
-                    ) {
-                        Ok(t) => {
-                            let text = t["text"].as_str().unwrap_or_default().trim().to_string();
+                if !chunk.is_empty() {
+                    streamed.extend_from_slice(&chunk);
+                    for cut in segmenter.push(&chunk) {
+                        let local_cut = cut - consumed;
+                        let seg_start_s = consumed as f64 / capture::SR as f64;
+                        let seg_end_s = cut as f64 / capture::SR as f64;
+                        let slice = &streamed[..local_cut];
+                        let bleed = dual
+                            && crate::system_audio::should_suppress_mic_bleed(
+                                crate::system_audio::rms(slice),
+                                sys_rms_now,
+                            );
+                        if bleed {
                             streamed.drain(..local_cut);
                             consumed = cut;
-                            if !text.is_empty() {
-                                send(Msg::NoteSegmentAdded(
-                                    session_id,
-                                    NoteSegment {
-                                        id: seg_id,
-                                        offset_s: seg_start_s,
-                                        end_s: seg_end_s,
-                                        raw_text: text.clone(),
-                                        text,
-                                    },
-                                ));
-                                seg_id += 1;
+                            continue;
+                        }
+                        match transcribe_with_restart(&manager, slice, language.as_deref()) {
+                            Ok(t) => {
+                                let text = t["text"].as_str().unwrap_or_default().trim().to_string();
+                                streamed.drain(..local_cut);
+                                consumed = cut;
+                                if !text.is_empty() {
+                                    send(Msg::NoteSegmentAdded(
+                                        session_id,
+                                        NoteSegment {
+                                            id: seg_id,
+                                            offset_s: seg_start_s,
+                                            end_s: seg_end_s,
+                                            raw_text: text.clone(),
+                                            text,
+                                            speaker: dual.then_some(Speaker::Me),
+                                        },
+                                    ));
+                                    seg_id += 1;
+                                }
+                            }
+                            Err(e) => {
+                                let _ = rec.finish();
+                                if let Some(s) = sys_cap {
+                                    let _ = s.finish();
+                                }
+                                send(Msg::NoteFinished(session_id, Err(format!("{e:#}"))));
+                                return;
                             }
                         }
-                        Err(e) => {
-                            let _ = rec.finish();
-                            send(Msg::NoteFinished(session_id, Err(format!("{e:#}"))));
-                            return;
+                    }
+                }
+
+                // 2. System / meeting audio stream (labeled `Remote`).
+                if let Some(sys) = &sys_cap {
+                    let schunk = sys.drain_16k();
+                    if !schunk.is_empty() {
+                        sys_streamed.extend_from_slice(&schunk);
+                        for cut in sys_segmenter.push(&schunk) {
+                            let local_cut = cut - sys_consumed;
+                            let seg_start_s = sys_consumed as f64 / capture::SR as f64;
+                            let seg_end_s = cut as f64 / capture::SR as f64;
+                            if let Ok(t) = transcribe_with_restart(
+                                &manager,
+                                &sys_streamed[..local_cut],
+                                language.as_deref(),
+                            ) {
+                                let text = t["text"].as_str().unwrap_or_default().trim().to_string();
+                                sys_streamed.drain(..local_cut);
+                                sys_consumed = cut;
+                                if !text.is_empty() {
+                                    send(Msg::NoteSegmentAdded(
+                                        session_id,
+                                        NoteSegment {
+                                            id: seg_id,
+                                            offset_s: seg_start_s,
+                                            end_s: seg_end_s,
+                                            raw_text: text.clone(),
+                                            text,
+                                            speaker: Some(Speaker::Remote),
+                                        },
+                                    ));
+                                    seg_id += 1;
+                                }
+                            } else {
+                                sys_streamed.drain(..local_cut);
+                                sys_consumed = cut;
+                            }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if let Some(sys) = sys_cap {
+        let tail = sys.finish();
+        if !sys_streamed.is_empty() || !tail.is_empty() {
+            sys_streamed.extend_from_slice(&tail);
+            let total_samples = sys_consumed + sys_streamed.len();
+            let seg_start_s = sys_consumed as f64 / capture::SR as f64;
+            let seg_end_s = total_samples as f64 / capture::SR as f64;
+            if let Ok(t) = transcribe_with_restart(&manager, &sys_streamed, language.as_deref()) {
+                let text = t["text"].as_str().unwrap_or_default().trim().to_string();
+                if !text.is_empty() {
+                    send(Msg::NoteSegmentAdded(
+                        session_id,
+                        NoteSegment {
+                            id: seg_id,
+                            offset_s: seg_start_s,
+                            end_s: seg_end_s,
+                            raw_text: text.clone(),
+                            text,
+                            speaker: Some(Speaker::Remote),
+                        },
+                    ));
+                    seg_id += 1;
                 }
             }
         }
@@ -724,6 +858,7 @@ fn run_notetaker_audio(
                                 end_s: seg_end_s,
                                 raw_text: text.clone(),
                                 text,
+                                speaker: dual.then_some(Speaker::Me),
                             },
                         ));
                     }
@@ -898,6 +1033,7 @@ mod tests {
                     end_s: 12.0,
                     text: "Weekly signups grew 32% in May.".into(),
                     raw_text: "Weekly signups grew 32% in May.".into(),
+                    speaker: Some(Speaker::Me),
                 },
                 NoteSegment {
                     id: 2,
@@ -905,6 +1041,7 @@ mod tests {
                     end_s: 28.0,
                     text: "Next week we ship onboarding.".into(),
                     raw_text: "Next week we ship onboarding.".into(),
+                    speaker: Some(Speaker::Remote),
                 },
             ],
             screenshots: vec![

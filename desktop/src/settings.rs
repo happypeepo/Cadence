@@ -62,6 +62,7 @@ pub struct Settings {
     pub draw_hotkey: String,
     pub notetaker_enabled: bool,
     pub notetaker_auto_screenshots: bool,
+    pub notetaker_system_audio: bool,
     pub notetaker_sensitivity: crate::visual_diff::CaptureSensitivity,
     pub allow_notes_read: bool,
 }
@@ -116,6 +117,7 @@ impl Default for Settings {
             draw_hotkey: "Control+Alt+KeyD".into(),
             notetaker_enabled: false,
             notetaker_auto_screenshots: true,
+            notetaker_system_audio: false,
             notetaker_sensitivity: crate::visual_diff::CaptureSensitivity::Balanced,
             allow_notes_read: false,
         }
@@ -246,6 +248,7 @@ impl Settings {
         safe.allow_clipboard_snippets &= self.allow_clipboard_snippets;
         safe.draw_enabled &= self.draw_enabled;
         safe.notetaker_enabled &= self.notetaker_enabled;
+        safe.notetaker_system_audio &= self.notetaker_system_audio;
         safe.allow_notes_read &= self.allow_notes_read;
         if self.audio_retention.duration() < old.audio_retention.duration() {
             safe.audio_retention = self.audio_retention;
@@ -370,7 +373,7 @@ mod tests {
         );
         assert_eq!(defaults.audio_retention, AudioRetention::Off);
         assert!(!defaults.ipc_enabled && !defaults.allow_agent_mic_trigger);
-        assert!(!defaults.allow_clipboard_snippets && !defaults.allow_history_read);
+        assert!(!defaults.allow_clipboard_snippets && !defaults.allow_history_read && !defaults.notetaker_system_audio);
         assert!(!defaults.allow_vocabulary_read && !defaults.allow_vocabulary_write);
         assert!(!defaults.draw_enabled && !defaults.notetaker_enabled && !defaults.allow_notes_read);
         assert_eq!(defaults.draw_hotkey, "Control+Alt+KeyD");

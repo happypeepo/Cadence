@@ -30,6 +30,7 @@ pub mod hotkey;
 pub mod media;
 pub mod modkey;
 pub mod notetaker;
+pub mod system_audio;
 pub mod screen;
 pub mod segment;
 pub mod vad;
@@ -230,7 +231,7 @@ pub enum EngineState {
 
 pub(crate) enum Msg {
     FileProgress(Arc<AtomicBool>, f64),
-    ToolDone(Arc<AtomicBool>, Result<String,String>),
+    ToolDone(Arc<AtomicBool>, Result<files::FileTranscript, String>),
     #[cfg(target_os = "macos")]
     RewriteExpired(Instant),
     GlobalKey(u32, bool),
@@ -274,6 +275,7 @@ pub(crate) enum Msg {
     DrawCopyAll,
     DrawDismiss,
     NoteOpened(u64, capture::AudioReader, String),
+    NoteSystemAudioStatus(u64, String),
     NoteSegmentAdded(u64, notetaker::NoteSegment),
     NoteShotCaptured(u64, notetaker::NoteShot, Vec<u8>),
     NoteShotError(u64, String),
@@ -1618,6 +1620,7 @@ impl Cadence {
             self.settings.microphone.clone(),
             lang,
             auto_shots,
+            self.settings.notetaker_system_audio,
             self.settings.notetaker_sensitivity,
             self.manager.clone(),
             capturer,
@@ -2871,6 +2874,11 @@ impl Cadence {
                     }
                 }
             }
+            Msg::NoteSystemAudioStatus(sid, status) => {
+                if self.active_note.as_ref().is_some_and(|a| a.session_id == sid) {
+                    self.note_status = Some(status);
+                }
+            }
             Msg::NoteSegmentAdded(sid, mut seg) => {
                 let Some(active) = &mut self.active_note else {
                     return;
@@ -2883,6 +2891,7 @@ impl Cadence {
                     seg.text = self.dictionary.replace_words(&seg.text).text;
                 }
                 active.note.segments.push(seg);
+                active.note.segments.sort_by(|a, b| a.offset_s.total_cmp(&b.offset_s));
                 let snapshot = active.note.clone();
                 if let Some(store) = &self.note_store {
                     let _ = store.lock().unwrap().save(snapshot);
@@ -4309,6 +4318,7 @@ mod tests {
                 end_s: 2.0,
                 text: "stale".into(),
                 raw_text: "stale".into(),
+                speaker: None,
             },
         ));
         assert!(app.active_note.as_ref().unwrap().note.segments.is_empty());
@@ -4321,6 +4331,7 @@ mod tests {
                 end_s: 4.5,
                 text: "Keep this segment.".into(),
                 raw_text: "Keep this segment.".into(),
+                speaker: Some(notetaker::Speaker::Me),
             },
         ));
         let png = screen::RgbaImage::new(8, 8, [255, 207, 153, 255].repeat(64))
