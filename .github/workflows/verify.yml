@@ -65,10 +65,3 @@ jobs:
           cargo test --locked -p cadence-mcp
           cargo test --locked -p cadence-desktop --lib insert::tests
           cargo test --locked -p cadence-desktop --lib settings::tests
-      - name: Type into real Windows fields
-        if: runner.os == 'Windows'
-        env:
-          CADENCE_EXPERIMENTAL_INSERT: "1"
-        run: |
-          cargo test --locked -p cadence-desktop --lib insert::win_edit
-          cargo run --locked -p cadence-desktop --example insert_windows

@@ -8,7 +8,8 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use super::DeliveryError;
-use windows::core::Result;
+use windows::core::{Error, Result};
+use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::UI::Accessibility::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -17,8 +18,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-/// How long a browser gets to switch its accessibility on after the first question.
-const WAKE: Duration = Duration::from_millis(400);
+/// How long a browser gets to switch its accessibility on after the first question. The user is speaking meanwhile.
+const WAKE: Duration = Duration::from_millis(1500);
 const KEYS_UP: Duration = Duration::from_millis(600);
 const LAND: Duration = Duration::from_millis(500);
 /// Longest the app waits for a delivery. Nothing is typed after this.
@@ -88,21 +89,28 @@ fn connect() -> Result<IUIAutomation2> {
     }
 }
 
+fn refuse<T>(why: impl AsRef<str>) -> Result<T> {
+    Err(Error::new(E_FAIL, why))
+}
+
 /// The focused field, if it is an ordinary one that says it can be edited.
-fn focused(automation: &IUIAutomation2, window: isize) -> Result<Option<Field>> {
+fn focused(automation: &IUIAutomation2, window: isize) -> Result<Field> {
     unsafe {
         let element = automation.GetFocusedElement()?;
         let kind = element.CurrentControlType()?;
-        if (kind != UIA_EditControlTypeId && kind != UIA_DocumentControlTypeId)
-            || element.CurrentIsPassword()?.as_bool()
-            || !element.CurrentIsEnabled()?.as_bool()
-        {
-            return Ok(None);
+        if kind != UIA_EditControlTypeId && kind != UIA_DocumentControlTypeId {
+            return refuse(format!("not a text field (control type {})", kind.0));
+        }
+        if element.CurrentIsPassword()?.as_bool() {
+            return refuse("password field");
+        }
+        if !element.CurrentIsEnabled()?.as_bool() {
+            return refuse("disabled field");
         }
         let text: IUIAutomationTextPattern = element.GetCurrentPatternAs(UIA_TextPatternId)?;
         let selections = text.GetSelection()?;
         if selections.Length()? != 1 {
-            return Ok(None);
+            return refuse("not exactly one cursor");
         }
         let selection = selections.GetElement(0)?;
         // A web page or PDF is a document too, so "editable" must be stated, not assumed.
@@ -110,19 +118,27 @@ fn focused(automation: &IUIAutomation2, window: isize) -> Result<Option<Field>> 
             Ok(value) => value.CurrentIsReadOnly()?.as_bool(),
             Err(_) => bool::try_from(&selection.GetAttributeValue(UIA_IsReadOnlyAttributeId)?)?,
         };
+        if read_only {
+            return refuse("read-only field");
+        }
         // Focus may have moved to another window while these questions were answered.
-        Ok((!read_only && foreground() == Some(window)).then_some(Field { window, element, selection }))
+        if foreground() != Some(window) {
+            return refuse("another window came forward");
+        }
+        Ok(Field { window, element, selection })
     }
 }
 
 fn capture(automation: &IUIAutomation2, window: isize) -> Option<Field> {
     let start = Instant::now();
     loop {
-        if let Ok(Some(field)) = focused(automation, window) {
-            return Some(field);
-        }
-        if start.elapsed() >= WAKE || foreground() != Some(window) {
-            return None;
+        match focused(automation, window) {
+            Ok(field) => return Some(field),
+            Err(e) if start.elapsed() >= WAKE || foreground() != Some(window) => {
+                eprintln!("text insertion: {e}");
+                return None;
+            }
+            Err(_) => {}
         }
         sleep(Duration::from_millis(50));
     }
@@ -155,7 +171,7 @@ fn ends_with(tail: &str, text: &str) -> bool {
 }
 
 fn landed(automation: &IUIAutomation2, before: &Field, old_tail: &str, text: &str) -> Result<bool> {
-    let Some(now) = focused(automation, before.window)? else { return Ok(false) };
+    let now = focused(automation, before.window)?;
     unsafe {
         if !automation.CompareElements(&before.element, &now.element)?.as_bool() {
             return Ok(false);
@@ -175,7 +191,7 @@ fn type_into(automation: &IUIAutomation2, field: &Field, text: &str, state: &Ato
     }) {
         return Err(DeliveryError::Unavailable);
     }
-    let now = focused(automation, field.window).ok().flatten().ok_or(DeliveryError::Changed)?;
+    let now = focused(automation, field.window).map_err(|_| DeliveryError::Changed)?;
     if !same_place(automation, field, &now).unwrap_or(false) {
         return Err(DeliveryError::Changed);
     }

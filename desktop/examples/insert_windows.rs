@@ -21,7 +21,7 @@ fn main() {
     fn contents() -> Option<String> {
         let mut title = [0u16; 512];
         let n = unsafe { GetWindowTextW(GetForegroundWindow(), title.as_mut_ptr(), 512) };
-        String::from_utf16_lossy(&title[..n as usize]).strip_prefix(MARK).map(str::to_string)
+        String::from_utf16_lossy(&title[..n as usize]).strip_prefix(MARK)?.strip_suffix(']').map(str::to_string)
     }
     fn wait_for(limit: u64, done: impl Fn(Option<String>) -> bool) -> bool {
         let start = Instant::now();
@@ -39,7 +39,7 @@ fn main() {
             "<!doctype html><meta charset=utf-8><body>{body}<script>
             const all = [...document.querySelectorAll('.f')], get = (f) => f.value ?? f.textContent
             all[0].focus(); if (all[0].setSelectionRange) all[0].setSelectionRange(99, 99)
-            setInterval(() => document.title = '{MARK}' + all.map(get).join('|'), 50)
+            setInterval(() => document.title = '{MARK}' + all.map(get).join('|') + ']', 50)
             {script}</script>"
         )).unwrap();
         let exe = std::env::var("ProgramFiles(x86)").unwrap() + r"\Microsoft\Edge\Application\msedge.exe";
@@ -54,7 +54,7 @@ fn main() {
             "Add-Type -AssemblyName System.Windows.Forms
             $f = New-Object Windows.Forms.Form; $t = New-Object Windows.Forms.TextBox; $t.Text = 'Hi '; {setup}
             $f.Controls.Add($t); $k = New-Object Windows.Forms.Timer; $k.Interval = 50
-            $k.add_Tick({{ $f.Text = '{MARK}' + $t.Text }}); $k.Start()
+            $k.add_Tick({{ $f.Text = '{MARK}' + $t.Text + ']' }}); $k.Start()
             $f.add_Shown({{ $f.Activate(); $t.Focus(); $t.SelectionStart = 99 }}); [void]$f.ShowDialog()"
         )]).spawn().unwrap()
     }
