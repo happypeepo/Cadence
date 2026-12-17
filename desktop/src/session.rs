@@ -107,6 +107,13 @@ impl Cadence {
         self.note = self.hotkey_error.clone();
         self.esc_enabled.store(true, Ordering::Relaxed);
         self.show_indicator(Phase::Recording);
+        let vocab = if self.settings.dictionary {
+            self.dictionary.reload_if_changed();
+            self.dictionary.bias_terms(64)
+        } else {
+            Vec::new()
+        };
+        self.manager.set_vocabulary_hints(vocab);
         let manager = self.manager.clone();
         std::thread::spawn(move || manager.warm());
         id

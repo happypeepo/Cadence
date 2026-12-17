@@ -322,6 +322,35 @@ impl Dictionary {
         }
     }
 
+    /// Deduplicated replacement targets (`to`) from user rules then workspace overlay,
+    /// capped at `max_terms.min(64)` terms and 48 chars each. Never includes snippet bodies.
+    pub fn bias_terms(&self, max_terms: usize) -> Vec<String> {
+        const MAX_BIAS_TERMS: usize = 64;
+        const MAX_TERM_CHARS: usize = 48;
+        let limit = max_terms.min(MAX_BIAS_TERMS);
+        if limit == 0 {
+            return Vec::new();
+        }
+        let mut seen = std::collections::HashSet::with_capacity(limit);
+        let mut out = Vec::new();
+        for rule in self.config.replacements.iter().chain(self.workspace_overlay.iter()) {
+            let term = rule.to.trim();
+            if term.is_empty()
+                || term.chars().count() > MAX_TERM_CHARS
+                || term.chars().any(char::is_control)
+            {
+                continue;
+            }
+            if seen.insert(term.to_lowercase()) {
+                out.push(term.to_string());
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
     pub fn apply(&mut self, text: &str, clipboard_text: Option<&str>) -> ApplyOutcome {
         if let Some(snippet) = self.match_snippet(text) {
             let (date, time) = local_date_time();
@@ -737,5 +766,34 @@ case_sensitive = false
         assert!(elapsed.as_secs_f64() < 0.001, "apply took {elapsed:?} for 1000 rules");
 
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn bias_terms_dedupes_caps_and_excludes_snippets() {
+        let mut dict = Dictionary::load(PathBuf::new());
+        dict.add_replacement(vec!["shivan".into()], "  Siobhan  ".into(), false);
+        dict.add_replacement(vec!["win".into()], "Nguyen".into(), false);
+        dict.add_replacement(vec!["dup".into()], "siobhan".into(), false);
+        dict.add_replacement(vec!["empty".into()], "   ".into(), false);
+        dict.add_replacement(vec!["ctrl".into()], "line1\nline2".into(), false);
+        dict.add_replacement(vec!["long".into()], "a".repeat(49), false);
+        dict.add_replacement(vec!["exact48".into()], "b".repeat(48), false);
+        dict.add_snippet("my sig".into(), "SecretSnippetBody".into(), false);
+        dict.set_workspace_overlay(vec![
+            ReplacementRule { from: vec!["nguyen".into()], to: "nguyen".into(), case_sensitive: false },
+            ReplacementRule { from: vec!["parse config".into()], to: "parse_config".into(), case_sensitive: false },
+        ]);
+
+        let terms = dict.bias_terms(64);
+        assert_eq!(terms, vec!["Siobhan", "Nguyen", &"b".repeat(48), "parse_config"]);
+        assert!(dict.bias_terms(0).is_empty());
+        assert_eq!(dict.bias_terms(2), vec!["Siobhan", "Nguyen"]);
+
+        // Hard cap at 64 even when caller asks for more.
+        let mut big = Dictionary::load(PathBuf::new());
+        for i in 0..80 {
+            big.add_replacement(vec![format!("k{i}")], format!("Term{i}"), false);
+        }
+        assert_eq!(big.bias_terms(100).len(), 64);
     }
 }
