@@ -439,7 +439,7 @@ impl Cadence {
                     match target.as_ref().ok_or(DeliveryError::Unavailable)
                         .and_then(|t| insert::dispatch(t, &last.text))
                     {
-                        Ok(()) => if cfg!(target_os = "macos") { "inserted" } else { "dispatched" }, // only macOS confirms it landed
+                        Ok(()) => if cfg!(target_os = "linux") { "dispatched" } else { "inserted" }, // Linux does not confirm it landed
                         Err(error) => {
                             self.note = Some(error.message().into());
                             if error == DeliveryError::Uncertain {
