@@ -8,6 +8,7 @@ use mlx_rs::ops::indexing::IndexOp;
 use mlx_rs::{Array, Dtype};
 use tokenizers::Tokenizer;
 
+use crate::bias::{BiasTrie, DEFAULT_BETA};
 use crate::decoder::Decoder;
 use crate::encoder::Encoder;
 use crate::frontend::{Frontend, SAMPLE_RATE};
@@ -68,6 +69,48 @@ impl Nano {
 
     /// Transcribes mono 16 kHz audio.
     pub fn transcribe(&self, audio: &[f32], language: Option<&str>, mode: &str) -> Result<Transcript> {
+        self.transcribe_with_hints(audio, language, mode, &[])
+    }
+
+    /// Transcribes mono 16 kHz audio with optional vocabulary bias terms.
+    /// Returns `(Transcript, bool)` where the bool indicates whether non-empty bias terms were applied.
+    pub fn transcribe_with_hints_checked(
+        &self,
+        audio: &[f32],
+        language: Option<&str>,
+        mode: &str,
+        vocabulary: &[String],
+    ) -> Result<(Transcript, bool)> {
+        let trie = BiasTrie::build(&self.tokenizer, vocabulary, DEFAULT_BETA);
+        let bias = (!trie.is_empty()).then_some(&trie);
+        let transcript = self.transcribe_inner(audio, language, mode, bias)?;
+        Ok((transcript, bias.is_some()))
+    }
+
+    /// Transcribes mono 16 kHz audio with optional vocabulary bias terms.
+    pub fn transcribe_with_hints(
+        &self,
+        audio: &[f32],
+        language: Option<&str>,
+        mode: &str,
+        vocabulary: &[String],
+    ) -> Result<Transcript> {
+        Ok(self.transcribe_with_hints_checked(audio, language, mode, vocabulary)?.0)
+    }
+
+    /// Builds a `BiasTrie` using this model's tokenizer.
+    pub fn build_bias(&self, vocabulary: &[String], beta: f32) -> BiasTrie {
+        BiasTrie::build(&self.tokenizer, vocabulary, beta)
+    }
+
+    /// Transcribes mono 16 kHz audio with an explicit pre-built `BiasTrie` (or `None`).
+    pub fn transcribe_inner(
+        &self,
+        audio: &[f32],
+        language: Option<&str>,
+        mode: &str,
+        bias: Option<&BiasTrie>,
+    ) -> Result<Transcript> {
         let prompt = self.prompt(language, mode)?;
         if audio.is_empty() {
             return Ok(Transcript { text: String::new(), tokens: vec![] });
@@ -85,7 +128,7 @@ impl Nano {
                     if e < best.1 { (i, e) } else { best }
                 }).0;
             }
-            let tokens = self.transcribe_chunk(&audio[position..end], &prompt, budget)?;
+            let tokens = self.transcribe_chunk_with_bias(&audio[position..end], &prompt, budget, bias)?;
             let text = self.tokenizer.decode(&tokens, true).map_err(|e| anyhow!("tokenizer: {e}"))?;
             texts.push(text.trim().to_string());
             all_tokens.extend(tokens);
@@ -98,23 +141,70 @@ impl Nano {
 
     /// Greedy decode of one chunk (< 35 s); returns the generated token ids without EOS.
     pub fn transcribe_chunk(&self, audio: &[f32], prompt: &[i32], budget: usize) -> Result<Vec<u32>> {
+        self.transcribe_chunk_with_bias(audio, prompt, budget, None)
+    }
+
+    /// Greedy decode of one chunk (< 35 s) with optional prefix-trie logit biasing.
+    pub fn transcribe_chunk_with_bias(
+        &self,
+        audio: &[f32],
+        prompt: &[i32],
+        budget: usize,
+        bias: Option<&BiasTrie>,
+    ) -> Result<Vec<u32>> {
         let (features, valid) = self.frontend.mel(audio)?;
         let features = features.expand_dims(0)?.as_dtype(self.dtype)?;
         let (encoded, valid) = self.encoder.forward(&features, valid)?;
-        self.decode(&self.decoder.memory(&encoded)?, valid, prompt, budget)
+        self.decode_with_bias(&self.decoder.memory(&encoded)?, valid, prompt, budget, bias)
     }
 
     /// Greedy decode from projected encoder output `memory` [1, T, hidden] with `valid` real frames.
     pub fn decode(&self, memory: &Array, valid: usize, prompt: &[i32], budget: usize) -> Result<Vec<u32>> {
+        self.decode_with_bias(memory, valid, prompt, budget, None)
+    }
+
+    /// Greedy decode with optional prefix-trie logit biasing. When `bias` is `None` or empty,
+    /// runs the pipelined GPU async-eval loop with zero biasing overhead.
+    pub fn decode_with_bias(
+        &self,
+        memory: &Array,
+        valid: usize,
+        prompt: &[i32],
+        budget: usize,
+        bias: Option<&BiasTrie>,
+    ) -> Result<Vec<u32>> {
         if budget == 0 {
             return Ok(vec![]);
         }
+        let bias = bias.filter(|b| !b.is_empty());
         let t = memory.shape()[1];
         let mask: Vec<bool> = (0..t as usize).map(|i| i < valid).collect();
         let mask = Array::from_slice(&mask, &[1, 1, 1, t]);
         let mut cache = self.decoder.cache();
         let prompt = Array::from_slice(prompt, &[1, prompt.len() as i32]);
         let logits = self.decoder.step(&prompt, memory, &mask, &mut cache)?;
+
+        if let Some(trie) = bias {
+            let mut state = 0usize;
+            let mut tokens = Vec::new();
+            let mut cur_logits = logits;
+            for step in 0..budget {
+                let f32_logits = cur_logits.as_dtype(Dtype::Float32)?;
+                f32_logits.eval()?;
+                let tok = trie.apply_argmax(f32_logits.as_slice::<f32>(), state);
+                if tok as i32 == self.eos_token {
+                    break;
+                }
+                tokens.push(tok);
+                state = trie.step(state, tok);
+                if step + 1 < budget {
+                    let next_id = Array::from_slice(&[tok as i32], &[1, 1]);
+                    cur_logits = self.decoder.step(&next_id, memory, &mask, &mut cache)?;
+                }
+            }
+            return Ok(tokens);
+        }
+
         let mut cur_tok = mlx_rs::ops::indexing::argmax_axis(&logits, -1, true)?;
         mlx_rs::transforms::async_eval([&cur_tok])?;
 
@@ -237,5 +327,17 @@ mod tests {
         }
         assert_eq!(nano.decode(&mem, 2, &[0], 5).unwrap(), vec![1, 2]);
         assert_eq!(nano.decode(&mem, 2, &[0], 1).unwrap(), vec![1]);
+
+        // Empty BiasTrie matches plain decode identically.
+        let empty = BiasTrie::from_sequences(&[], 2.0);
+        assert_eq!(nano.decode_with_bias(&mem, 2, &[0], 5, Some(&empty)).unwrap(), vec![1, 2]);
+
+        // Biasing [2] at root overrides natural argmax (1) on step 0.
+        let bias = BiasTrie::from_sequences(&[&[2]], 100.0);
+        assert_eq!(nano.decode_with_bias(&mem, 2, &[0], 1, Some(&bias)).unwrap(), vec![2]);
+
+        // Moderate boost on [1, 2] preserves natural termination at EOS (3).
+        let bias_seq = BiasTrie::from_sequences(&[&[1, 2]], 2.0);
+        assert_eq!(nano.decode_with_bias(&mem, 2, &[0], 5, Some(&bias_seq)).unwrap(), vec![1, 2]);
     }
 }

@@ -2,6 +2,9 @@
 //! carry only the session ID, never a target handle or authority to deliver text.
 use super::*;
 
+#[path = "dev_syntax.rs"]
+pub(crate) mod dev_syntax;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
     Opening,
@@ -114,6 +117,13 @@ impl Cadence {
         crate::draw::discard_captures(&mut self.last_draw_captures);
         self.sync_draw_dock();
         self.show_indicator(Phase::Recording);
+        let vocab = if self.settings.dictionary {
+            self.dictionary.reload_if_changed();
+            self.dictionary.bias_terms(64)
+        } else {
+            Vec::new()
+        };
+        self.manager.set_vocabulary_hints(vocab);
         let manager = self.manager.clone();
         std::thread::spawn(move || manager.warm());
         id
@@ -406,6 +416,13 @@ impl Cadence {
             && s.language.as_deref().is_some_and(|lang| {
                 lang.split(['-', '_']).next().is_some_and(|code| code.eq_ignore_ascii_case("en"))
             });
+        if !empty && !command && self.settings.dev_syntax {
+            let formatted = dev_syntax::apply(&last.text);
+            if formatted != last.text {
+                clean = false;
+                last.text = formatted;
+            }
+        }
         if !empty && !command && self.settings.dictionary {
             self.dictionary.reload_if_changed();
             let needs_clip = local

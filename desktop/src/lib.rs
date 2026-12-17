@@ -21,6 +21,7 @@ pub mod dictionary;
 pub mod engine;
 pub mod files;
 pub mod history;
+pub mod learn;
 pub mod insert;
 pub mod ipc;
 #[cfg(unix)]

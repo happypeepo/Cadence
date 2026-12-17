@@ -926,6 +926,11 @@ fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>) {
                 .as_ref()
                 .is_some_and(|(cid, at)| cid == &id && at.elapsed() < Duration::from_millis(1500));
 
+            let mut start_learn = false;
+            let mut promote_cand: Option<crate::learn::LearnCandidate> = None;
+            let mut dismiss_cand: Option<crate::learn::LearnCandidate> = None;
+            let mut cancel_learn = false;
+
             ui.key(&id, |ui| card(ui, "", |ui| {
                 ui.text(if text.is_empty() { "No speech heard." } else { text }).line_height(21).selectable();
                 if entry.clip_file.is_some() && !entry.clip_complete() {
@@ -1001,6 +1006,29 @@ fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>) {
                     }
                 }
 
+                if app.tools.learn.is_editing(&id) {
+                    let existing: Vec<crate::dictionary::ReplacementRule> = app.dictionary.replacements().iter()
+                        .chain(app.dictionary.workspace_overlay())
+                        .cloned()
+                        .collect();
+                    ui.text("Edit words below, then confirm each spelling to add it to Dictionary.").text_sm().muted();
+                    ui.text_input(&mut app.tools.learn.draft).w_fill();
+                    let candidates = app.tools.learn.candidates(&existing);
+                    for cand in candidates {
+                        ui.row().gap(6).items_center().children(|ui| {
+                            if ui.button(format_args!("Learn {} → {}", cand.from, cand.to)).small().clicked() {
+                                promote_cand = Some(cand.clone());
+                            }
+                            if ui.button("Dismiss").ghost().small().clicked() {
+                                dismiss_cand = Some(cand.clone());
+                            }
+                        });
+                    }
+                    if ui.button("Done").ghost().small().clicked() {
+                        cancel_learn = true;
+                    }
+                }
+
                 ui.row().w_fill().gap(4).items_center().children(|ui| {
                     let mut meta = format!("{}, {}", format_timestamp_ms(entry.created_at_ms), engine_name(entry.effective_engine()));
                     if let Some(code) = entry.effective_language() {
@@ -1016,6 +1044,11 @@ fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>) {
                     ui.text(meta).muted().text_sm().truncate().w(Sizing::FILL);
                     if app.retranscribing_id.as_deref() == Some(id.as_str()) {
                         ui.text("Trying again…").text_color(t.accent).text_sm();
+                    }
+                    if app.settings.dictionary && !text.is_empty() && !app.tools.learn.is_editing(&id)
+                        && ui.button("Learn").small().clicked()
+                    {
+                        start_learn = true;
                     }
                     if ui.button(if copied { "Copied" } else { "Copy" }).small().clicked() {
                         ui.copy_text(text);
@@ -1033,10 +1066,25 @@ fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>) {
                         }
                     }
                     if icon_button(ui, IconName::Trash, "Delete", true) {
+                        if app.tools.learn.is_editing(&id) {
+                            app.tools.learn.cancel();
+                        }
                         app.delete_history_entry(&id);
                     }
                 });
             }));
+            if start_learn {
+                app.tools.learn.start(&id, text);
+            }
+            if let Some(cand) = promote_cand {
+                app.promote_learned_candidate(&cand);
+            }
+            if let Some(cand) = dismiss_cand {
+                app.tools.learn.dismiss(&cand);
+            }
+            if cancel_learn {
+                app.tools.learn.cancel();
+            }
         }
     });
 }

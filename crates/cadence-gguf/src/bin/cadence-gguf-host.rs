@@ -215,6 +215,8 @@ fn transcribe_with(
         return Ok(transcript(String::new(), 0.0, vec![]));
     }
     // Hints() default is "clean", as in the MLX host.
+    // hints.vocabulary is accepted on the wire for protocol parity, but transcribe-cpp 0.6.0
+    // ignores it for cohere_v2, so we intentionally do not report "vocabulary" in hints_used.
     let style = match header["hints"]["transcript_mode"].as_str().unwrap_or("clean") {
         "verbatim" => TranscriptStyle::Verbatim,
         _ => TranscriptStyle::Clean,
@@ -455,6 +457,19 @@ mod tests {
         .unwrap();
         assert!(called);
         assert_eq!(res["text"], "hello");
+        assert_eq!(res["hints_used"], json!(["transcript_mode"]));
+    }
+
+    #[test]
+    fn vocabulary_hints_accepted_without_claiming_support() {
+        let header = json!({
+            "op": "transcribe",
+            "language": "en",
+            "hints": {"transcript_mode": "clean", "vocabulary": ["Siobhan", "cadence.dev"]}
+        });
+        let payload = 0.001_f32.to_le_bytes().repeat(320);
+        let res = transcribe_with("gguf-test", &header, &payload, |_, _| Ok("Siobhan".into())).unwrap();
+        assert_eq!(res["text"], "Siobhan");
         assert_eq!(res["hints_used"], json!(["transcript_mode"]));
     }
 
