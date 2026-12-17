@@ -14,6 +14,7 @@ pub(super) struct Tools {
     pub status: String,
     pub save_path: String,
     pub active: Option<Arc<AtomicBool>>,
+    pub learn: learn::LearnState,
 }
 
 impl Tools {
@@ -69,6 +70,21 @@ impl Tools {
 }
 
 impl Cadence {
+    pub(super) fn promote_learned_candidate(&mut self, candidate: &learn::LearnCandidate) -> bool {
+        self.save_error = None;
+        self.dictionary.reload_if_changed();
+        if !self.tools.learn.promote(&mut self.dictionary, candidate) {
+            self.save_error = Some("A replacement already uses this phrase. Review Dictionary.".into());
+            return false;
+        }
+        if let Err(e) = self.dictionary.save() {
+            self.dictionary.remove_replacement(self.dictionary.replacements().len() - 1);
+            self.save_error = Some(format!("couldn't save dictionary: {e}"));
+            return false;
+        }
+        true
+    }
+
     pub(super) fn start_tool(&mut self, rewrite: bool) {
         if self.tools.active.is_some() {
             return;
