@@ -9,7 +9,7 @@ Use a clean clone with Git, Rust 1.95.0, CMake, Python 3.12 and uv 0.11.8. Run c
 - **Linux x64** uses x86_64-unknown-linux-gnu. The packaging job targets Ubuntu 24.04 with GCC 13, dpkg and the following dependencies.
 
 ```sh
-sudo apt-get install build-essential cmake pkg-config libgtk-3-dev libayatana-appindicator3-dev \
+sudo apt-get install build-essential cmake pkg-config \
   libxdo-dev libasound2-dev libx11-dev libxkbcommon-dev libssl-dev
 ```
 

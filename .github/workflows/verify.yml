@@ -57,7 +57,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libasound2-dev libx11-dev libxkbcommon-dev libssl-dev
+          sudo apt-get install -y libxdo-dev libasound2-dev libx11-dev libxkbcommon-dev libssl-dev \
+            xvfb xdotool dbus libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
       - name: Build portable targets and test IPC and manual delivery
         shell: bash
         run: |
@@ -65,3 +66,9 @@ jobs:
           cargo test --locked -p cadence-mcp
           cargo test --locked -p cadence-desktop --lib insert::tests
           cargo test --locked -p cadence-desktop --lib settings::tests
+      - name: Open the Linux window
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run dbus-run-session -- bash -c '
+            target/debug/cadence-desktop & app=$!
+            timeout 60 xdotool search --sync --onlyvisible --name "^Cadence$" && sleep 5 && kill $app'
