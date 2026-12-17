@@ -1,4 +1,5 @@
 import { useRouter } from 'next/router'
+import { Analytics } from '@vercel/analytics/next'
 import { Host_Grotesk } from 'next/font/google'
 import '../shared/base.css'
 
@@ -6,5 +7,5 @@ import '../shared/base.css'
 const font = Host_Grotesk({ subsets: ['latin'], variable: '--font', display: 'swap' })
 export default function App({ Component, pageProps }) {
   const { pathname } = useRouter()
-  return <div className={font.variable}><Component key={pathname} {...pageProps} /></div>
+  return <div className={font.variable}><Component key={pathname} {...pageProps} />{process.env.ON_VERCEL && <Analytics />}</div>
 }
