@@ -103,7 +103,7 @@ export default function Threshold() {
         <div>
           {d.phone && <SendLink className={css.primary} />}
           <ul>{d.list.map((b) => <li key={b.name} data-mine={b.mine || undefined}><a href={b.href}><b>{b.name}</b><span>{b.note}</span><span>{b.size}</span></a></li>)}</ul>
-          <p>Both Mac options are the same app, made for Apple silicon. You choose the speech in Settings, under Engine. Apple’s may also ask macOS to fetch a language.</p>
+          <p>Both Mac options are the same app, made for Apple silicon. You choose the speech on the app’s home screen, under Speech engine. Apple’s may also ask macOS to fetch a language.</p>
           <p>An early release, most thoroughly tested on the Mac. Your computer may ask you to confirm the first time you open it. On Windows and Linux, you copy your text across yourself.</p>
         </div>
       </section>

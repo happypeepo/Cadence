@@ -76,14 +76,19 @@ function build(gl) {
     const s = gl.createShader(type)
     gl.shaderSource(s, src)
     gl.compileShader(s)
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) console.error(gl.getShaderInfoLog(s))
     return s
   }
   const p = gl.createProgram()
   gl.attachShader(p, make(gl.VERTEX_SHADER, VERT))
   gl.attachShader(p, make(gl.FRAGMENT_SHADER, FRAG))
   gl.linkProgram(p)
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) return null
+  return p
+}
+function ready(gl, p) {
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    if (!gl.isContextLost()) gl.getAttachedShaders(p).forEach((s) => console.error(gl.getShaderInfoLog(s)))
+    return null
+  }
   gl.useProgram(p)
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
@@ -95,17 +100,28 @@ function build(gl) {
 }
 // level() is 0 to 1. The newest sound is the middle slot, and older sound walks outwards. rise (0 to 1) sets the resting slot's height.
 export default function Wall({ level, rise = () => 1, idle = () => true, dolly = null, ground = 0.34, groundPhone = ground, className = '' }) {
-  const ref = useRef(), get = useRef(), [broken, fail] = useState(false)
+  const ref = useRef(), get = useRef(), [broken, fail] = useState(false), [near, come] = useState(false)
   get.current = { level, rise, idle, dolly }
+  // Nothing is built until the wall is close to the window.
   useEffect(() => {
-    const c = ref.current, gl = c.getContext('webgl', { antialias: false, alpha: false, powerPreference: 'low-power' }), at = gl && build(gl)
-    if (!at) return fail(true)
+    const io = new IntersectionObserver(([x]) => { if (x.isIntersecting) { come(true); io.disconnect() } }, { rootMargin: '90% 0px' })
+    io.observe(ref.current)
+    return () => io.disconnect()
+  }, [])
+  useEffect(() => { if (broken) window.lit?.(3) }, [broken])
+  useEffect(() => {
+    if (!near) return
+    const c = ref.current, gl = c.getContext('webgl', { antialias: false, alpha: false, powerPreference: 'low-power' })
+    if (!gl) return fail(true)
+    // The shader compiles on another thread where the browser can, so the page stays responsive meanwhile.
+    const program = build(gl), side = gl.getExtension('KHR_parallel_shader_compile')
+    let at, max = MAX, slow = 0
     const q = { get matches() { return isStill() } }, past = new Float32Array(MID + 1), tall = new Float32Array(N), lit = new Float32Array(N)
     let raf, last = 0, clock = 0, base = 0.2, now = 0, look = 0, aim = 0, w = 0, h = 0, seen = false, n = 0, time = 0, px = 0, py = 0.6, hx = 0, hy = 0.6, held = 0, on = 0, pulse = 0, went = 0
     const size = () => {
       w = c.clientWidth
       h = c.clientHeight
-      const s = Math.min(devicePixelRatio || 1, 1.5, Math.sqrt(MAX / Math.max(1, w * h)))
+      const s = Math.min(devicePixelRatio || 1, 1.5, Math.sqrt(max / Math.max(1, w * h)))
       c.width = Math.max(2, w * s)
       c.height = Math.max(2, h * s)
       gl.viewport(0, 0, c.width, c.height)
@@ -160,7 +176,16 @@ export default function Wall({ level, rise = () => 1, idle = () => true, dolly =
     const loop = (t) => {
       raf = requestAnimationFrame(loop)
       n++
-      if ((engine.working && n % 4) || (q.matches && n % 12 > 1) || !w) return
+      if ((engine.working && n % 4) || (q.matches && n % 12 > 1) || !w || (last && t - last < 12)) return
+      if (!at) {
+        if (side && !gl.getProgramParameter(program, side.COMPLETION_STATUS_KHR)) return
+        at = ready(gl, program)
+        if (!at) { cancelAnimationFrame(raf); return fail(true) }
+        document.fonts.ready.then(() => window.lit?.(3))
+      }
+      // A graphics chip that can't keep up gets fewer pixels, not fewer frames.
+      slow = last && !engine.working && !q.matches && t - last > 26 ? slow + 1 : Math.max(0, slow - 1)
+      if (slow > 24 && max > 2e5) { max *= 0.6; slow = 0; size() }
       const dt = last ? Math.min(0.06, (t - last) / 1000) : 0.016
       last = t
       draw(dt)
@@ -174,7 +199,7 @@ export default function Wall({ level, rise = () => 1, idle = () => true, dolly =
       on = py > 0 && py < 1 && Math.abs(px) < w / h / 2 ? 1 : 0
     }
     const tap = (e) => { if (seen && !e.target.closest?.('a, button, input, textarea, select, label')) pulse = 1 }
-    const resize = new ResizeObserver(() => { size(); draw(0) })
+    const resize = new ResizeObserver(() => { size(); if (at) draw(0) })
     resize.observe(c)
     const view = new IntersectionObserver(([x]) => {
       if (x.isIntersecting === seen) return
@@ -196,6 +221,6 @@ export default function Wall({ level, rise = () => 1, idle = () => true, dolly =
       removeEventListener('pointermove', move)
       removeEventListener('pointerdown', tap)
     }
-  }, [])
+  }, [near])
   return <div className={css.wall + ' ' + className} aria-hidden="true" data-plain={broken || undefined}><canvas ref={ref} /></div>
 }
