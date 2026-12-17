@@ -59,7 +59,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libasound2-dev \
+          sudo apt-get install -y libxdo-dev libasound2-dev \
             libx11-dev libxkbcommon-dev libssl-dev
       - name: Build and package
         shell: bash
