@@ -926,6 +926,48 @@ fn advanced_settings(app: &mut Cadence, ui: &mut Ui<'_>, next: &mut crate::Setti
             });
         }
     });
+    card(ui, "Updates", |ui| {
+        let ver = env!("CARGO_PKG_VERSION");
+        let status_text = match &app.update_state {
+            crate::updater::UpdateState::Idle => format!("Version {ver}. Checks only on request or if opted in."),
+            crate::updater::UpdateState::Checking => "Checking GitHub Releases…".into(),
+            crate::updater::UpdateState::UpToDate(latest) => format!("Up to date (v{ver}, latest v{latest})."),
+            crate::updater::UpdateState::Available(info) => {
+                format!("Update {} available ({:.1} MB, SHA-256 verified).", info.tag, info.asset.size as f64 / 1_000_000.0)
+            }
+            crate::updater::UpdateState::Downloading(pct) => {
+                format!("Downloading verified installer… {:.0}%", pct * 100.0)
+            }
+            crate::updater::UpdateState::Downloaded(path) => {
+                format!("Verified & saved to {}", path.file_name().and_then(|s| s.to_str()).unwrap_or("installer"))
+            }
+            crate::updater::UpdateState::Error(e) => format!("Update check failed: {e}"),
+        };
+        setting(ui, "Cadence updates", &status_text, |ui| match &app.update_state {
+            crate::updater::UpdateState::Available(_) => {
+                if ui.button("Download & install").small().clicked() {
+                    app.install_update();
+                }
+            }
+            crate::updater::UpdateState::Downloaded(_) => {
+                if ui.button("Open installer").small().clicked() {
+                    app.open_downloaded_update();
+                }
+            }
+            crate::updater::UpdateState::Checking | crate::updater::UpdateState::Downloading(_) => {}
+            _ => {
+                if ui.button("Check now").small().clicked() {
+                    app.check_for_updates();
+                }
+            }
+        });
+        toggle(
+            ui,
+            "Check automatically on launch",
+            "Off by default so Cadence stays offline until you opt in.",
+            &mut next.auto_check_updates,
+        );
+    });
     card(ui, "Other apps and agents", |ui| {
         toggle(ui, "Let other apps control Cadence", "Applies to every app and agent running under your account.", &mut next.ipc_enabled);
         if next.ipc_enabled {

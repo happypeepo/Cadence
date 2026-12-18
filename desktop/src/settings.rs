@@ -69,6 +69,7 @@ pub struct Settings {
     pub privacy_blacklist_enabled: bool,
     pub privacy_block_private_windows: bool,
     pub privacy_blacklist: Vec<String>,
+    pub auto_check_updates: bool,
 }
 
 impl Default for Settings {
@@ -128,6 +129,7 @@ impl Default for Settings {
             privacy_blacklist_enabled: true,
             privacy_block_private_windows: true,
             privacy_blacklist: Vec::new(),
+            auto_check_updates: false,
         }
     }
 }
@@ -387,6 +389,7 @@ mod tests {
         assert_eq!(defaults.wake_phrase, "hey cadence");
         assert!(defaults.privacy_blacklist_enabled && defaults.privacy_block_private_windows);
         assert!(defaults.privacy_blacklist.is_empty());
+        assert!(!defaults.auto_check_updates);
         assert_eq!(defaults.draw_hotkey, "Control+Alt+KeyD");
         assert!(defaults.notetaker_auto_screenshots);
         assert!(defaults.dictionary && defaults.sound_cues);

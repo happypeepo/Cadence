@@ -18,6 +18,9 @@ enum CliCmd {
     Transcribe { input: String, engine: String, language: Option<String>, format: String },
     Help,
     Version,
+    CheckUpdate {
+        json: bool,
+    },
     Control(IpcMethod),
     Status {
         json: bool,
@@ -61,6 +64,16 @@ fn parse_args(args: &[String]) -> Result<CliCmd, String> {
                 return Err("unexpected extra arguments after --version".into());
             }
             Ok(CliCmd::Version)
+        }
+        "--check-update" => {
+            let mut json = false;
+            for &arg in &filtered[1..] {
+                match arg {
+                    "--json" => json = true,
+                    other => return Err(format!("unknown flag for --check-update: {other}")),
+                }
+            }
+            Ok(CliCmd::CheckUpdate { json })
         }
         "--toggle" => expect_no_extra(&filtered[1..], CliCmd::Control(IpcMethod::Toggle)),
         "--start" => expect_no_extra(&filtered[1..], CliCmd::Control(IpcMethod::Start)),
@@ -212,6 +225,7 @@ fn print_help() {
          \t--last                            Print the most recent saved text\n\
          \t--history [N] [--json]            Show recent N dictation entries (default 20)\n\
          \t--notes [N] [--json]              Show recent N Notetaker sessions (default 20)\n\
+         \t--check-update [--json]           Check GitHub Releases for a verified update\n\
          \t--dictate [--no-paste] [--lang CODE] [--timeout SECS]\n\
          \t                                  Record one utterance with external mic permission\n\
          \t-h, --help                        Print this help\n\
@@ -281,6 +295,31 @@ fn run_cli(cmd: CliCmd) -> u8 {
         CliCmd::Version => {
             println!("cadence-desktop {}", env!("CARGO_PKG_VERSION"));
             EXIT_OK
+        }
+        CliCmd::CheckUpdate { json } => {
+            let cur = env!("CARGO_PKG_VERSION");
+            match cadence_desktop_lib::updater::check_latest_release(cur) {
+                Ok(cadence_desktop_lib::updater::UpdateCheck::UpToDate { current, latest }) => {
+                    if json {
+                        println!("{}", serde_json::json!({ "status": "up_to_date", "current": current, "latest": latest }));
+                    } else {
+                        println!("Cadence {current} is up to date (latest: {latest}).");
+                    }
+                    EXIT_OK
+                }
+                Ok(cadence_desktop_lib::updater::UpdateCheck::Available(info)) => {
+                    if json {
+                        println!("{}", serde_json::json!({ "status": "available", "current": cur, "release": info }));
+                    } else {
+                        println!("Update available: {} (current: {}) -> {}", info.tag, cur, info.asset.url);
+                    }
+                    EXIT_OK
+                }
+                Err(e) => {
+                    eprintln!("cadence: {e:#}");
+                    EXIT_ERR
+                }
+            }
         }
         CliCmd::Control(method) => match client.call(&method) {
             Ok(_) => EXIT_OK,
@@ -434,6 +473,8 @@ mod tests {
         assert_eq!(parse_args(&s(&["-psn_0_12345"])), Ok(CliCmd::RunGui));
         assert_eq!(parse_args(&s(&["--help"])), Ok(CliCmd::Help));
         assert_eq!(parse_args(&s(&["--version"])), Ok(CliCmd::Version));
+        assert_eq!(parse_args(&s(&["--check-update"])), Ok(CliCmd::CheckUpdate { json: false }));
+        assert_eq!(parse_args(&s(&["--check-update", "--json"])), Ok(CliCmd::CheckUpdate { json: true }));
         assert!(parse_args(&s(&["--mcp"])).is_err());
         assert_eq!(
             parse_args(&s(&["--toggle"])),

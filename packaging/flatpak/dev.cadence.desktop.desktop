@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Cadence
+Comment=100% local offline voice dictation, Draw screen annotation, and meeting Notetaker
+Exec=cadence-desktop
+Icon=dev.cadence.desktop
+Terminal=false
+Type=Application
+Categories=Utility;AudioVideo;
+StartupWMClass=cadence-desktop

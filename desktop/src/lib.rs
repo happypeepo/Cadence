@@ -34,6 +34,7 @@ pub mod privacy;
 pub mod system_audio;
 pub mod screen;
 pub mod segment;
+pub mod updater;
 pub mod vad;
 pub mod visual_diff;
 pub mod wakeword;
@@ -285,6 +286,9 @@ pub(crate) enum Msg {
     NoteShotError(u64, String),
     NoteFinished(u64, Result<f64, String>),
     NoteSummaryDone(String, Result<String, String>),
+    UpdateChecked(u64, Result<updater::UpdateCheck, String>),
+    UpdateProgress(u64, f32),
+    UpdateDownloaded(u64, Result<PathBuf, String>),
 }
 
 enum DeadlineJob {
@@ -653,6 +657,8 @@ pub struct Cadence {
     pub privacy_paused_app: Option<String>,
     privacy_paused_standby: bool,
     privacy_paused_notetaker: bool,
+    pub update_state: updater::UpdateState,
+    update_gen: u64,
     pub draw_active: bool,
     pub draw_color: draw::DrawColor,
     pub draw_session: draw::DrawSession,
@@ -810,6 +816,8 @@ impl Cadence {
             privacy_paused_app: None,
             privacy_paused_standby: false,
             privacy_paused_notetaker: false,
+            update_state: updater::UpdateState::Idle,
+            update_gen: 0,
             draw_active: false,
             draw_color: draw::DrawColor::Amber,
             draw_session: draw::DrawSession::new(),
@@ -966,6 +974,9 @@ impl Cadence {
         self.start_engine();
         if self.settings.wake_word {
             self.start_standby();
+        }
+        if self.settings.auto_check_updates {
+            self.check_for_updates();
         }
         app.open_window(Window::MAIN, window_options());
     }
@@ -1926,6 +1937,52 @@ impl Cadence {
             .map_err(|e| format!("{e:#}"));
             send(Msg::NoteSummaryDone(note_id, res));
         });
+    }
+
+    pub fn check_for_updates(&mut self) {
+        if matches!(
+            self.update_state,
+            updater::UpdateState::Checking | updater::UpdateState::Downloading(_)
+        ) {
+            return;
+        }
+        self.update_gen += 1;
+        let gen = self.update_gen;
+        self.update_state = updater::UpdateState::Checking;
+        let send = self.send();
+        let cur = env!("CARGO_PKG_VERSION");
+        std::thread::spawn(move || {
+            let res = updater::check_latest_release(cur).map_err(|e| format!("{e:#}"));
+            send(Msg::UpdateChecked(gen, res));
+        });
+    }
+
+    pub fn install_update(&mut self) {
+        let info = match &self.update_state {
+            updater::UpdateState::Available(info) => info.clone(),
+            _ => return,
+        };
+        self.update_gen += 1;
+        let gen = self.update_gen;
+        self.update_state = updater::UpdateState::Downloading(0.0);
+        let send = self.send();
+        let dest = config_dir().join("updates");
+        std::thread::spawn(move || {
+            let send_p = send.clone();
+            let res = updater::download_verified_update(&info, &dest, |pct| {
+                send_p(Msg::UpdateProgress(gen, pct));
+            })
+            .map_err(|e| format!("{e:#}"));
+            send(Msg::UpdateDownloaded(gen, res));
+        });
+    }
+
+    pub fn open_downloaded_update(&mut self) {
+        if let updater::UpdateState::Downloaded(path) = &self.update_state {
+            if let Err(e) = updater::open_installer(path) {
+                self.update_state = updater::UpdateState::Error(format!("{e:#}"));
+            }
+        }
     }
 
     pub fn cached_thumb(
@@ -3128,6 +3185,39 @@ impl Cadence {
                         self.note_status = Some(e);
                     }
                 }
+            }
+            Msg::UpdateChecked(gen, res) => {
+                if gen != self.update_gen {
+                    return;
+                }
+                self.update_state = match res {
+                    Ok(updater::UpdateCheck::UpToDate { latest, .. }) => {
+                        updater::UpdateState::UpToDate(latest)
+                    }
+                    Ok(updater::UpdateCheck::Available(info)) => {
+                        updater::UpdateState::Available(info)
+                    }
+                    Err(e) => updater::UpdateState::Error(e),
+                };
+            }
+            Msg::UpdateProgress(gen, pct) => {
+                if gen == self.update_gen
+                    && matches!(self.update_state, updater::UpdateState::Downloading(_))
+                {
+                    self.update_state = updater::UpdateState::Downloading(pct);
+                }
+            }
+            Msg::UpdateDownloaded(gen, res) => {
+                if gen != self.update_gen {
+                    return;
+                }
+                self.update_state = match res {
+                    Ok(path) => {
+                        let _ = updater::open_installer(&path);
+                        updater::UpdateState::Downloaded(path)
+                    }
+                    Err(e) => updater::UpdateState::Error(e),
+                };
             }
         }
     }

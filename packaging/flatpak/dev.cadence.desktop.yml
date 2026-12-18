@@ -1,0 +1,34 @@
+app-id: dev.cadence.desktop
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: cadence-desktop
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --filesystem=xdg-config/dev.cadence.desktop:create
+modules:
+  - name: cadence
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 cadence-desktop /app/bin/cadence-desktop
+      - install -Dm755 cadence-gguf-host /app/bin/cadence-gguf-host
+      - install -Dm644 models.toml /app/lib/cadence-desktop/models.toml
+      - install -Dm644 LICENSE /app/lib/cadence-desktop/LICENSE
+      - install -Dm644 OFL.txt /app/lib/cadence-desktop/OFL.txt
+      - if [ -f hey_cadence.onnx ]; then install -Dm644 hey_cadence.onnx /app/lib/cadence-desktop/hey_cadence.onnx; fi
+      - install -Dm644 dev.cadence.desktop.desktop /app/share/applications/dev.cadence.desktop.desktop
+      - install -Dm644 dev.cadence.desktop.metainfo.xml /app/share/metainfo/dev.cadence.desktop.metainfo.xml
+    sources:
+      - type: archive
+        url: https://github.com/happypeepo/Cadence/releases/download/v0.3.0/Cadence_0.3.0_x86_64-linux.tar.gz
+        sha256: 0000000000000000000000000000000000000000000000000000000000000000
+      - type: file
+        path: dev.cadence.desktop.desktop
+      - type: file
+        path: dev.cadence.desktop.metainfo.xml
