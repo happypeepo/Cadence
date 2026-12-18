@@ -65,7 +65,10 @@ impl CaptureState {
                 .map(|frame| frame.iter().sum::<f32>() / self.channels as f32)
                 .collect()
         };
-        let _ = self.resampler.push_into(&mono, &mut self.pcm_16k);
+        // push_into clears its output, so append instead of resampling straight into pcm_16k.
+        if let Ok(out) = self.resampler.push(&mono) {
+            self.pcm_16k.extend_from_slice(&out);
+        }
     }
 }
 
@@ -186,16 +189,22 @@ fn device_label(d: &cpal::Device) -> Option<String> {
 fn start_macos() -> Result<SystemAudioCapture> {
     let host = cpal::default_host();
     // 1. Prefer native macOS 14.2+ CoreAudio Process Tap (works on headphones, zero setup).
-    if let Ok(guard) = macos_tap::TapGuard::create() {
-        if let Ok(devices) = host.input_devices() {
-            for dev in devices {
-                if device_label(&dev).as_deref() == Some(guard.device_name()) {
-                    if let Ok(cap) = open_cpal_input(&dev, "System Audio (CoreAudio Tap)".into(), Some(guard)) {
-                        return Ok(cap);
-                    }
-                    break;
+    // The tap's aggregate device needs a real output device as its clock, or it delivers no audio.
+    let output_uid = host.default_output_device().and_then(|d| d.id().ok()).map(|id| id.id().to_string());
+    if let Some(guard) = output_uid.and_then(|uid| macos_tap::TapGuard::create(&uid).ok()) {
+        // A new aggregate device takes a moment to show up in the device list.
+        for _ in 0..20 {
+            let found = host.input_devices().ok().and_then(|mut devices| {
+                devices.find(|d| d.id().is_ok_and(|id| id.id() == guard.device_uid()))
+            });
+            if let Some(dev) = found {
+                match open_cpal_input(&dev, "System Audio (CoreAudio Tap)".into(), Some(guard)) {
+                    Ok(cap) => return Ok(cap),
+                    Err(e) => eprintln!("cadence: system audio tap: {e:#}"),
                 }
+                break;
             }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
     // 2. Fallback to any installed virtual loopback device (e.g. BlackHole 2ch, Loopback Audio).
@@ -269,15 +278,15 @@ mod macos_tap {
     pub(super) struct TapGuard {
         tap_id: AudioObjectID,
         agg_id: AudioObjectID,
-        name: String,
+        uid: String,
     }
 
     impl TapGuard {
-        pub(super) fn device_name(&self) -> &str {
-            &self.name
+        pub(super) fn device_uid(&self) -> &str {
+            &self.uid
         }
 
-        pub(super) fn create() -> Result<Self> {
+        pub(super) fn create(output_uid: &str) -> Result<Self> {
             let Some(cls) = AnyClass::get(c"CATapDescription") else {
                 bail!("CATapDescription unavailable (requires macOS 14.2+)");
             };
@@ -320,6 +329,14 @@ mod macos_tap {
                 let k_tap_list = NSString::from_str("taps");
                 let k_tap_auto = NSString::from_str("tapautostart");
                 let k_drift = NSString::from_str("drift");
+                let k_main = NSString::from_str("master");
+                let k_subdevices = NSString::from_str("subdevices");
+                let out_uid = NSString::from_str(output_uid);
+                let sub_entry = NSDictionary::<NSString, AnyObject>::from_slices(
+                    &[&*k_uid],
+                    &[(&*out_uid as &NSString) as *const NSString as *const AnyObject].map(|p| &*p),
+                );
+                let subdevices = NSArray::from_slice(&[&*sub_entry as &AnyObject]);
 
                 let tap_entry = NSDictionary::<NSString, AnyObject>::from_slices(
                     &[&*k_uid, &*k_drift],
@@ -333,13 +350,15 @@ mod macos_tap {
                 let agg_uid = NSString::from_str(&uid);
                 let yes = NSNumber::new_bool(true);
                 let agg_desc = NSDictionary::<NSString, AnyObject>::from_slices(
-                    &[&*k_uid, &*k_name, &*k_private, &*k_tap_auto, &*k_tap_list],
+                    &[&*k_uid, &*k_name, &*k_private, &*k_tap_auto, &*k_tap_list, &*k_main, &*k_subdevices],
                     &[
                         (&*agg_uid as &NSString) as *const NSString as *const AnyObject,
                         (&*ns_name as &NSString) as *const NSString as *const AnyObject,
                         (&*yes as &NSNumber) as *const NSNumber as *const AnyObject,
                         (&*yes as &NSNumber) as *const NSNumber as *const AnyObject,
                         (&*taps as &NSArray<AnyObject>) as *const NSArray<AnyObject> as *const AnyObject,
+                        (&*out_uid as &NSString) as *const NSString as *const AnyObject,
+                        (&*subdevices as &NSArray<AnyObject>) as *const NSArray<AnyObject> as *const AnyObject,
                     ]
                     .map(|p| &*p),
                 );
@@ -353,7 +372,7 @@ mod macos_tap {
                     AudioHardwareDestroyProcessTap(tap_id);
                     bail!("AudioHardwareCreateAggregateDevice failed (OSStatus {st2})");
                 }
-                Ok(Self { tap_id, agg_id, name })
+                Ok(Self { tap_id, agg_id, uid })
             }
         }
     }
