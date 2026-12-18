@@ -412,6 +412,7 @@ fn main() {
                 end_s: step as f64 * 2.0 + 5.0,
                 text: "Discussed Q3 signups and architecture decisions.".into(),
                 raw_text: "Discussed Q3 signups and architecture decisions.".into(),
+                speaker: None,
             });
         }
         store.save(note.clone()).unwrap();

@@ -1,6 +1,6 @@
 [package]
 name = "cadence-desktop"
-version = "0.2.2"
+version = "0.3.0"
 description = "Cadence: local dictation"
 edition = "2021"
 
@@ -49,3 +49,5 @@ signal-hook = "0.3"
 [target.'cfg(target_os = "linux")'.dependencies]
 atspi-common = { version = "0.13", default-features = false }
 zbus = "5.19"
+# PulseAudio (also served by PipeWire) lists the ".monitor" sources system audio is captured from; ALSA has none.
+cpal = { version = "0.18.2", features = ["pulseaudio"] }

@@ -708,6 +708,9 @@ fn run_notetaker_audio(
     let mut sys_segmenter = Segmenter::new();
     let mut sys_streamed = Vec::new();
     let mut sys_consumed = 0usize;
+    // The last 30 s of system audio, so the bleed check compares the same stretch of time as a mic segment.
+    let mut sys_recent: Vec<f32> = Vec::new();
+    const SYS_RECENT: usize = 30 * capture::SR as usize;
 
     let mut seg_id = 1u64;
 
@@ -718,7 +721,11 @@ fn run_notetaker_audio(
                 if rec.is_finished() {
                     break;
                 }
-                let sys_rms_now = sys_cap.as_ref().map(|s| s.recent_rms()).unwrap_or(0.0);
+                let schunk = sys_cap.as_ref().map(|s| s.drain_16k()).unwrap_or_default();
+                sys_recent.extend_from_slice(&schunk);
+                if sys_recent.len() > SYS_RECENT {
+                    sys_recent.drain(..sys_recent.len() - SYS_RECENT);
+                }
 
                 // 1. Microphone stream (labeled `Me` when dual capture is active).
                 let chunk = rec.drain_16k();
@@ -732,7 +739,9 @@ fn run_notetaker_audio(
                         let bleed = dual
                             && crate::system_audio::should_suppress_mic_bleed(
                                 crate::system_audio::rms(slice),
-                                sys_rms_now,
+                                crate::system_audio::rms(
+                                    &sys_recent[sys_recent.len().saturating_sub(local_cut)..],
+                                ),
                             );
                         if bleed {
                             streamed.drain(..local_cut);
@@ -772,8 +781,7 @@ fn run_notetaker_audio(
                 }
 
                 // 2. System / meeting audio stream (labeled `Remote`).
-                if let Some(sys) = &sys_cap {
-                    let schunk = sys.drain_16k();
+                if sys_cap.is_some() {
                     if !schunk.is_empty() {
                         sys_streamed.extend_from_slice(&schunk);
                         for cut in sys_segmenter.push(&schunk) {

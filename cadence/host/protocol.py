@@ -40,7 +40,11 @@ def hints_to_dict(h: Hints | None) -> dict | None:
 
 
 def hints_from_dict(d: dict | None) -> Hints | None:
-    return None if d is None else Hints(tuple(d["hotwords"]), d["transcript_mode"], d["prompt"])
+    if d is None:
+        return None
+    # The desktop app sends {"vocabulary": [...]}; Python clients send the full Hints fields.
+    words = d.get("hotwords", d.get("vocabulary", ()))
+    return Hints(tuple(words), d.get("transcript_mode", "clean"), d.get("prompt"))
 
 
 def transcript_to_dict(t: Transcript) -> dict:

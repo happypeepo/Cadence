@@ -245,6 +245,12 @@ impl Dictionary {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        // Never replace a file we couldn't read: our in-memory copy would be empty, so saving would wipe it.
+        if let Ok(raw) = std::fs::read_to_string(&self.path) {
+            if let Err(err) = toml::from_str::<DictionaryConfig>(&raw) {
+                anyhow::bail!("{} has an error, fix it first: {}", self.path.display(), err.message());
+            }
+        }
         let body = toml::to_string_pretty(&self.config)?;
         let tmp = self.path.with_extension("toml.tmp");
         std::fs::write(&tmp, body)?;
@@ -585,6 +591,11 @@ mod tests {
         let corrupt = Dictionary::load(&path);
         assert!(corrupt.replacements().is_empty());
         assert!(corrupt.snippets().is_empty());
+        // Learning a correction must not overwrite the file the user still has to fix.
+        let mut corrupt = corrupt;
+        corrupt.add_replacement(vec!["x".into()], "y".into(), false);
+        assert!(corrupt.save().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacements = [broken toml");
 
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }

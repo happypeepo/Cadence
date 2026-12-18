@@ -9,7 +9,6 @@
 //! All platforms downmix to mono and resample to 16 kHz f32 via `StreamResampler`, matching
 //! `capture::Recording::drain_16k()`.
 
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{bail, Context, Result};
@@ -54,7 +53,7 @@ struct CaptureState {
 }
 
 impl CaptureState {
-    fn push_interleaved(&mut self, samples: &[f32], rms_bits: &AtomicU32) {
+    fn push_interleaved(&mut self, samples: &[f32]) {
         if samples.is_empty() || self.channels == 0 {
             return;
         }
@@ -66,8 +65,6 @@ impl CaptureState {
                 .map(|frame| frame.iter().sum::<f32>() / self.channels as f32)
                 .collect()
         };
-        let level = rms(&mono);
-        rms_bits.store(level.to_bits(), Ordering::Relaxed);
         let _ = self.resampler.push_into(&mono, &mut self.pcm_16k);
     }
 }
@@ -78,7 +75,6 @@ pub struct SystemAudioCapture {
     #[cfg(target_os = "macos")]
     _tap_guard: Option<macos_tap::TapGuard>,
     state: Arc<Mutex<CaptureState>>,
-    rms_bits: Arc<AtomicU32>,
     source: String,
 }
 
@@ -113,11 +109,6 @@ impl SystemAudioCapture {
         std::mem::take(&mut g.pcm_16k)
     }
 
-    /// Most recent mono RMS level from the system audio stream.
-    pub fn recent_rms(&self) -> f32 {
-        f32::from_bits(self.rms_bits.load(Ordering::Relaxed))
-    }
-
     /// Stops capture and returns any remaining 16 kHz mono samples.
     pub fn finish(self) -> Vec<f32> {
         drop(self._stream);
@@ -135,6 +126,8 @@ fn open_cpal_input(
 ) -> Result<SystemAudioCapture> {
     let config = device
         .default_input_config()
+        // A Windows output device has no input config; cpal opens its input stream as WASAPI loopback.
+        .or_else(|_| device.default_output_config())
         .context("Failed to read system audio input config")?;
     let rate = config.sample_rate();
     let channels = config.channels() as usize;
@@ -143,16 +136,14 @@ fn open_cpal_input(
         pcm_16k: Vec::new(),
         channels,
     }));
-    let rms_bits = Arc::new(AtomicU32::new(0f32.to_bits()));
     let st = state.clone();
-    let rb = rms_bits.clone();
     let err_fn = |err| eprintln!("cadence: system audio stream error: {err}");
     let stream_cfg: cpal::StreamConfig = config.clone().into();
 
     let stream = match config.sample_format() {
         cpal::SampleFormat::F32 => device.build_input_stream(
             stream_cfg,
-            move |data: &[f32], _| st.lock().unwrap().push_interleaved(data, &rb),
+            move |data: &[f32], _| st.lock().unwrap().push_interleaved(data),
             err_fn,
             None,
         )?,
@@ -160,7 +151,7 @@ fn open_cpal_input(
             stream_cfg,
             move |data: &[i16], _| {
                 let f: Vec<f32> = data.iter().map(|&s| s as f32 / 32768.0).collect();
-                st.lock().unwrap().push_interleaved(&f, &rb);
+                st.lock().unwrap().push_interleaved(&f);
             },
             err_fn,
             None,
@@ -169,7 +160,7 @@ fn open_cpal_input(
             stream_cfg,
             move |data: &[u16], _| {
                 let f: Vec<f32> = data.iter().map(|&s| (s as f32 - 32768.0) / 32768.0).collect();
-                st.lock().unwrap().push_interleaved(&f, &rb);
+                st.lock().unwrap().push_interleaved(&f);
             },
             err_fn,
             None,
@@ -182,13 +173,13 @@ fn open_cpal_input(
         #[cfg(target_os = "macos")]
         _tap_guard: tap_guard,
         state,
-        rms_bits,
         source,
     })
 }
 
 fn device_label(d: &cpal::Device) -> Option<String> {
-    d.description().ok().map(|desc| desc.to_string())
+    // The bare name: Display appends manufacturer and driver, which never matches a device name.
+    d.description().ok().map(|desc| desc.name().to_string())
 }
 
 #[cfg(target_os = "macos")]
