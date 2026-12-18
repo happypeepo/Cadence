@@ -361,6 +361,7 @@ mod mac {
         fn CGPreflightScreenCaptureAccess() -> bool;
         fn CGRequestScreenCaptureAccess() -> bool;
         fn CGMainDisplayID() -> u32;
+        fn CGGetDisplaysWithPoint(point: CGPoint, max: u32, displays: *mut u32, count: *mut u32) -> i32;
         fn CGDisplayBounds(display: u32) -> CGRect;
         fn CGWindowListCreateImage(
             screen_bounds: CGRect,
@@ -408,6 +409,14 @@ mod mac {
     pub fn main_display_bounds() -> ScreenRect {
         let r = unsafe { CGDisplayBounds(CGMainDisplayID()) };
         ScreenRect::new(r.origin.x, r.origin.y, r.size.width.max(1.0), r.size.height.max(1.0))
+    }
+
+    /// The display under the centre of `rect` (global coordinates), else the main display.
+    fn display_at(rect: ScreenRect) -> u32 {
+        let centre = CGPoint { x: rect.x + rect.w / 2.0, y: rect.y + rect.h / 2.0 };
+        let (mut id, mut count) = (0u32, 0u32);
+        let found = unsafe { CGGetDisplaysWithPoint(centre, 1, &mut id, &mut count) } == 0 && count > 0;
+        if found { id } else { unsafe { CGMainDisplayID() } }
     }
 
     struct OwnedImage(CGImageRef);
@@ -506,7 +515,10 @@ mod mac {
         if !has_permission() {
             return Err(CaptureError::PermissionDenied);
         }
-        let bounds = main_display_bounds();
+        // Draw can run on any display; clamping to the main one cropped the wrong screen.
+        let display = display_at(rect);
+        let b = unsafe { CGDisplayBounds(display) };
+        let bounds = ScreenRect::new(b.origin.x, b.origin.y, b.size.width.max(1.0), b.size.height.max(1.0));
         let clamped = rect.clamp_to(bounds);
         let cg_rect = CGRect {
             origin: CGPoint {
@@ -539,7 +551,7 @@ mod mac {
                 },
                 size: cg_rect.size,
             };
-            img = OwnedImage(unsafe { CGDisplayCreateImageForRect(CGMainDisplayID(), local_rect) });
+            img = OwnedImage(unsafe { CGDisplayCreateImageForRect(display, local_rect) });
         }
         if img.0.is_null() {
             return screencapture_fallback(Some(clamped));

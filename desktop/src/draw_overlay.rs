@@ -449,6 +449,8 @@ mod mac {
                 false,
             );
             panel.setLevel(NSScreenSaverWindowLevel - 1);
+            // A clear window passes clicks on its transparent pixels to the app below, so strokes never reached us.
+            panel.setIgnoresMouseEvents(false);
             panel.setCollectionBehavior(
                 NSWindowCollectionBehavior::CanJoinAllSpaces
                     | NSWindowCollectionBehavior::Stationary
@@ -852,7 +854,7 @@ mod mac {
             let header_h = 28.0;
             let cols = items.len().min(4) as f64;
             let rows = ((items.len() + 3) / 4) as f64;
-            let w = (pad * 2.0 + cols * tile_w + (cols - 1.0).max(0.0) * gap).max(220.0);
+            let w = (pad * 2.0 + cols * tile_w + (cols - 1.0).max(0.0) * gap).max(300.0); // room for the title beside Copy all and Done
             let h = pad * 2.0 + header_h + rows * tile_h + (rows - 1.0).max(0.0) * gap;
 
             self.panel.setFrame_display(
@@ -876,7 +878,7 @@ mod mac {
                 0.96, 0.94, 0.92, 1.0,
             )));
             lbl.setFont(Some(&NSFont::systemFontOfSize(11.5)));
-            lbl.setFrame(rect(pad, h - pad - 20.0, w - 122.0, 18.0));
+            lbl.setFrame(rect(pad, h - pad - 20.0, w - 2.0 * pad - 124.0, 18.0));
             self.content.addSubview(&lbl);
 
             let copy_btn = unsafe {
@@ -888,7 +890,7 @@ mod mac {
                 )
             };
             copy_btn.setRefusesFirstResponder(true);
-            copy_btn.setFrame(rect(w - pad - 108.0, h - pad - 24.0, 58.0, 22.0));
+            copy_btn.setFrame(rect(w - pad - 120.0, h - pad - 24.0, 70.0, 22.0));
             self.content.addSubview(&copy_btn);
 
             let done_btn = unsafe {
