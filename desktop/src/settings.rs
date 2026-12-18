@@ -65,6 +65,9 @@ pub struct Settings {
     pub notetaker_system_audio: bool,
     pub notetaker_sensitivity: crate::visual_diff::CaptureSensitivity,
     pub allow_notes_read: bool,
+    pub privacy_blacklist_enabled: bool,
+    pub privacy_block_private_windows: bool,
+    pub privacy_blacklist: Vec<String>,
 }
 
 impl Default for Settings {
@@ -120,6 +123,9 @@ impl Default for Settings {
             notetaker_system_audio: false,
             notetaker_sensitivity: crate::visual_diff::CaptureSensitivity::Balanced,
             allow_notes_read: false,
+            privacy_blacklist_enabled: true,
+            privacy_block_private_windows: true,
+            privacy_blacklist: Vec::new(),
         }
     }
 }
@@ -376,6 +382,8 @@ mod tests {
         assert!(!defaults.allow_clipboard_snippets && !defaults.allow_history_read && !defaults.notetaker_system_audio);
         assert!(!defaults.allow_vocabulary_read && !defaults.allow_vocabulary_write);
         assert!(!defaults.draw_enabled && !defaults.notetaker_enabled && !defaults.allow_notes_read);
+        assert!(defaults.privacy_blacklist_enabled && defaults.privacy_block_private_windows);
+        assert!(defaults.privacy_blacklist.is_empty());
         assert_eq!(defaults.draw_hotkey, "Control+Alt+KeyD");
         assert!(defaults.notetaker_auto_screenshots);
         assert!(defaults.dictionary && defaults.sound_cues);

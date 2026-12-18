@@ -7,6 +7,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -538,6 +539,7 @@ pub struct ShotSignal {
 struct ShotControlState {
     stop: bool,
     auto_enabled: bool,
+    privacy_paused: bool,
     sensitivity: CaptureSensitivity,
     manual_pending: bool,
 }
@@ -548,10 +550,22 @@ impl ShotSignal {
             state: Mutex::new(ShotControlState {
                 stop: false,
                 auto_enabled,
+                privacy_paused: false,
                 sensitivity,
                 manual_pending: false,
             }),
             cvar: Condvar::new(),
+        }
+    }
+
+    pub fn set_privacy_paused(&self, paused: bool) {
+        let mut st = self.state.lock().unwrap();
+        if st.privacy_paused != paused {
+            st.privacy_paused = paused;
+            if paused {
+                st.manual_pending = false;
+            }
+            self.cvar.notify_all();
         }
     }
 
@@ -584,11 +598,17 @@ pub struct NotetakerWorkers {
     pub control: capture::CaptureControl,
     pub stop_audio: Sender<()>,
     pub shot_signal: Arc<ShotSignal>,
+    pub privacy_paused: Arc<AtomicBool>,
     audio_thread: Option<JoinHandle<()>>,
     shot_thread: Option<JoinHandle<()>>,
 }
 
 impl NotetakerWorkers {
+    pub fn set_privacy_paused(&self, paused: bool) {
+        self.privacy_paused.store(paused, Ordering::Release);
+        self.shot_signal.set_privacy_paused(paused);
+    }
+
     pub fn stop(&mut self) {
         self.control.stop();
         let _ = self.stop_audio.send(());
@@ -630,10 +650,12 @@ pub(crate) fn start_notetaker_workers(
     let control = capture::CaptureControl::default();
     let (stop_audio, stop_rx) = channel();
     let shot_signal = Arc::new(ShotSignal::new(auto_screenshots, sensitivity));
+    let privacy_paused = Arc::new(AtomicBool::new(false));
     let started_at = Instant::now();
 
     let ctrl_audio = control.clone();
     let send_audio = send.clone();
+    let paused_audio = privacy_paused.clone();
     let audio_thread = std::thread::spawn(move || {
         let rec = match capture::start_controlled(mic.as_deref(), ctrl_audio, || {}) {
             Ok(r) => r,
@@ -668,6 +690,7 @@ pub(crate) fn start_notetaker_workers(
             rec,
             sys_cap,
             stop_rx,
+            paused_audio,
             language,
             started_at,
             manager,
@@ -684,6 +707,7 @@ pub(crate) fn start_notetaker_workers(
         control,
         stop_audio,
         shot_signal,
+        privacy_paused,
         audio_thread: Some(audio_thread),
         shot_thread: Some(shot_thread),
     }
@@ -695,6 +719,7 @@ fn run_notetaker_audio(
     rec: capture::Recording,
     sys_cap: Option<crate::system_audio::SystemAudioCapture>,
     stop_rx: Receiver<()>,
+    privacy_paused: Arc<AtomicBool>,
     language: Option<String>,
     started_at: Instant,
     manager: Arc<EngineManager>,
@@ -722,13 +747,24 @@ fn run_notetaker_audio(
                     break;
                 }
                 let schunk = sys_cap.as_ref().map(|s| s.drain_16k()).unwrap_or_default();
+                let chunk = rec.drain_16k();
+                if privacy_paused.load(Ordering::Acquire) {
+                    if !streamed.is_empty() {
+                        streamed.clear();
+                        segmenter = Segmenter::new();
+                    }
+                    if !sys_streamed.is_empty() {
+                        sys_streamed.clear();
+                        sys_segmenter = Segmenter::new();
+                    }
+                    continue;
+                }
                 sys_recent.extend_from_slice(&schunk);
                 if sys_recent.len() > SYS_RECENT {
                     sys_recent.drain(..sys_recent.len() - SYS_RECENT);
                 }
 
                 // 1. Microphone stream (labeled `Me` when dual capture is active).
-                let chunk = rec.drain_16k();
                 if !chunk.is_empty() {
                     streamed.extend_from_slice(&chunk);
                     for cut in segmenter.push(&chunk) {
@@ -897,12 +933,12 @@ fn run_notetaker_shots(
     let mut first_auto = true;
 
     loop {
-        let (manual, auto_on, sens, stop) = {
+        let (manual, auto_on, paused, sens, stop) = {
             let mut st = signal.state.lock().unwrap();
             if st.stop {
                 break;
             }
-            if !st.manual_pending && !st.auto_enabled {
+            if st.privacy_paused || (!st.manual_pending && !st.auto_enabled) {
                 st = signal.cvar.wait(st).unwrap();
             } else if !st.manual_pending && !(first_auto && st.auto_enabled) {
                 let wait_ms = if detector.is_waiting_to_settle() {
@@ -917,11 +953,14 @@ fn run_notetaker_shots(
                 st = guard;
             }
             first_auto = false;
-            let manual = std::mem::take(&mut st.manual_pending);
-            (manual, st.auto_enabled, st.sensitivity, st.stop)
+            let manual = !st.privacy_paused && std::mem::take(&mut st.manual_pending);
+            (manual, st.auto_enabled, st.privacy_paused, st.sensitivity, st.stop)
         };
         if stop {
             break;
+        }
+        if paused {
+            continue;
         }
         detector.set_sensitivity(sens);
 

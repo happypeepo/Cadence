@@ -634,6 +634,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "ort",
+ "png",
  "rubato",
  "rustfft",
  "serde",
@@ -645,6 +646,7 @@ dependencies = [
  "ureq",
  "windows 0.62.2",
  "windows-sys 0.61.2",
+ "x11rb",
  "zbus",
 ]
 

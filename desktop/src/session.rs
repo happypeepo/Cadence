@@ -83,7 +83,10 @@ impl Cadence {
     fn admit(&mut self, source: UtteranceSource, language: Option<String>, output: Output) -> u64 {
         self.dictate_gen += 1;
         let id = self.dictate_gen;
-        let retain = self.settings.history_enabled && !matches!(output, Output::Practice | Output::Instruction);
+        let privacy_hit = privacy::check_focused_app(&self.settings);
+        let retain = self.settings.history_enabled
+            && privacy_hit.is_none()
+            && !matches!(output, Output::Practice | Output::Instruction);
         let style = self.settings.style;
         #[cfg(target_os = "macos")]
         let style = if !self.settings.profiles.is_empty()
@@ -110,7 +113,9 @@ impl Cadence {
             stop: None,
         });
         self.words.clear();
-        self.note = self.hotkey_error.clone();
+        self.note = privacy_hit
+            .map(|m| format!("Privacy mode ({}): history skipped.", m.app_label))
+            .or_else(|| self.hotkey_error.clone());
         self.esc_enabled.store(true, Ordering::Relaxed);
         self.close_draw_overlay();
         self.draw_session.clear();
@@ -294,9 +299,7 @@ impl Cadence {
         self.reader = None;
         self.media_guard = None;
         self.hide_indicator();
-        if let Some(standby) = &self.standby {
-            standby.set_paused(false);
-        }
+        self.refresh_privacy_state();
         Some(s)
     }
 
@@ -503,7 +506,8 @@ impl Cadence {
                 "engine_ms": last.engine_ms, "stop_to_text_ms": last.stop_to_text_ms, "outcome": self.outcome
             })));
         }
-        if !empty && s.retain {
+        let completion_privacy = privacy::check_focused_app(&self.settings);
+        if !empty && s.retain && completion_privacy.is_none() {
             self.record_history(
                 &last,
                 &s,
@@ -511,6 +515,10 @@ impl Cadence {
                 audio.filter(|_| s.audio),
                 &draw_pngs,
             );
+        } else if !empty {
+            if let Some(m) = completion_privacy {
+                self.note = Some(format!("Privacy mode ({}): history not saved.", m.app_label));
+            }
         }
         if !draw_captures.is_empty() {
             self.last_draw_captures = draw_captures;

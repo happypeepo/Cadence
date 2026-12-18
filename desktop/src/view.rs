@@ -171,6 +171,7 @@ fn header(app: &Cadence, ui: &mut Ui<'_>) {
         (EngineState::Failed(_), ..) => (t.danger, "Speech engine stopped"),
         (EngineState::Starting, ..) => (t.muted_foreground, "Starting"),
         _ if app.draw_active => (t.accent, "Listening · Drawing"),
+        _ if app.privacy_paused_app.is_some() => (t.muted_foreground, "Paused (private app)"),
         _ if app.active_note.as_ref().is_some_and(|n| !n.stopping) => (t.accent, "Taking notes"),
         (_, true, _) => (t.accent, "Listening"),
         (_, _, true) => (t.accent, "Writing it down"),
@@ -845,6 +846,49 @@ fn advanced_settings(app: &mut Cadence, ui: &mut Ui<'_>, next: &mut crate::Setti
             (0, "Never"), (120, "2 minutes"), (300, "5 minutes"), (900, "15 minutes")]);
         if next.engine == "nano-q3" {
             toggle(ui, "Boost quiet speech", "Experimental. May also make background noise louder.", &mut next.quiet_gain);
+        }
+    });
+    card(ui, "Privacy blacklist", |ui| {
+        toggle(
+            ui,
+            "Pause automatically in private apps",
+            "Skips history & notes logging, pauses “hey Cadence”, and blocks AI/BYOK rewrites in password managers and blacklisted apps.",
+            &mut next.privacy_blacklist_enabled,
+        );
+        if next.privacy_blacklist_enabled {
+            toggle(
+                ui,
+                "Detect private browser windows",
+                "Also matches Incognito, Private Browsing, and InPrivate window titles.",
+                &mut next.privacy_block_private_windows,
+            );
+            if let Some(ref paused_app) = app.privacy_paused_app {
+                ui.text(format_args!("Privacy pause active for {paused_app}."))
+                    .muted()
+                    .text_sm();
+            }
+            next.privacy_blacklist.retain(|entry| {
+                let mut keep = true;
+                ui.key(entry, |ui| setting(ui, entry, "Custom rule", |ui| {
+                    keep = !icon_button(ui, IconName::Close, &format!("Remove {entry} from privacy blacklist"), true);
+                }));
+                keep
+            });
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.text_input(&mut app.privacy_input)
+                    .placeholder("App name, bundle ID, or window keyword (e.g. Bitwarden)")
+                    .w_fill();
+                let entry = app.privacy_input.trim();
+                let duplicate = next.privacy_blacklist.iter().any(|x| x.eq_ignore_ascii_case(entry));
+                if ui.button("Add")
+                    .aria_label("Add app to privacy blacklist")
+                    .disabled(entry.is_empty() || duplicate || entry.len() > 120)
+                    .clicked()
+                {
+                    next.privacy_blacklist.push(entry.to_string());
+                    app.privacy_input.clear();
+                }
+            });
         }
     });
     card(ui, "Other apps and agents", |ui| {

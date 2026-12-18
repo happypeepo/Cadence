@@ -104,6 +104,15 @@ impl Cadence {
         if self.tools.active.is_some() {
             return;
         }
+        if rewrite {
+            if let Some(m) = privacy::is_ai_blocked(&self.settings) {
+                self.tools.status = format!(
+                    "Privacy mode ({}): AI/BYOK rewrites are blocked.",
+                    m.app_label
+                );
+                return;
+            }
+        }
         let path = self.tools.path.trim().to_owned();
         if !rewrite
             && (!std::path::Path::new(&path).is_absolute()
