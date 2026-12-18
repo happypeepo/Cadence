@@ -546,7 +546,7 @@ mod linux {
                     | EventMask::KEY_PRESS;
                 if xproto::create_window(
                     &conn,
-                    x11rb::COPY_FROM_PARENT,
+                    x11rb::COPY_DEPTH_FROM_PARENT,
                     wid,
                     screen.root,
                     0,
