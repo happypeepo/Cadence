@@ -361,6 +361,9 @@ mod mac {
         fn CGPreflightScreenCaptureAccess() -> bool;
         fn CGRequestScreenCaptureAccess() -> bool;
         fn CGMainDisplayID() -> u32;
+        fn CGEventCreate(source: *const c_void) -> *mut c_void;
+        fn CFRelease(cf: *const c_void);
+        fn CGEventGetLocation(event: *mut c_void) -> CGPoint;
         fn CGGetDisplaysWithPoint(point: CGPoint, max: u32, displays: *mut u32, count: *mut u32) -> i32;
         fn CGDisplayBounds(display: u32) -> CGRect;
         fn CGWindowListCreateImage(
@@ -417,6 +420,17 @@ mod mac {
         let (mut id, mut count) = (0u32, 0u32);
         let found = unsafe { CGGetDisplaysWithPoint(centre, 1, &mut id, &mut count) } == 0 && count > 0;
         if found { id } else { unsafe { CGMainDisplayID() } }
+    }
+
+    /// The display under the mouse pointer: the screen being worked on, which may not be the main one.
+    fn display_under_pointer() -> u32 {
+        let ev = unsafe { CGEventCreate(std::ptr::null()) };
+        if ev.is_null() {
+            return unsafe { CGMainDisplayID() };
+        }
+        let p = unsafe { CGEventGetLocation(ev) };
+        unsafe { CFRelease(ev as *const c_void) };
+        display_at(ScreenRect::new(p.x, p.y, 0.0, 0.0))
     }
 
     struct OwnedImage(CGImageRef);
@@ -566,17 +580,8 @@ mod mac {
         if !has_permission() {
             return Err(CaptureError::PermissionDenied);
         }
-        let bounds = main_display_bounds();
-        let cg_rect = CGRect {
-            origin: CGPoint {
-                x: bounds.x,
-                y: bounds.y,
-            },
-            size: CGSize {
-                width: bounds.w,
-                height: bounds.h,
-            },
-        };
+        let display = display_under_pointer();
+        let cg_rect = unsafe { CGDisplayBounds(display) };
         let mut img = OwnedImage(unsafe {
             CGWindowListCreateImage(
                 cg_rect,
@@ -586,7 +591,7 @@ mod mac {
             )
         });
         if img.0.is_null() {
-            img = OwnedImage(unsafe { CGDisplayCreateImage(CGMainDisplayID()) });
+            img = OwnedImage(unsafe { CGDisplayCreateImage(display) });
         }
         if img.0.is_null() {
             let full = screencapture_fallback(None)?;

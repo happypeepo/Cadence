@@ -139,6 +139,18 @@ mod mac {
         )
     }
 
+    /// The screen under the mouse pointer. `mainScreen` follows Cadence's own key window,
+    /// which a menu-bar app usually lacks, so it picked the wrong display.
+    fn pointer_screen(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
+        let p = NSEvent::mouseLocation();
+        let screens = NSScreen::screens(mtm);
+        let hit = screens.iter().find(|s| {
+            let f = s.frame();
+            p.x >= f.origin.x && p.x < f.origin.x + f.size.width && p.y >= f.origin.y && p.y < f.origin.y + f.size.height
+        });
+        hit.or_else(|| NSScreen::mainScreen(mtm))
+    }
+
     fn primary_screen_height(mtm: MainThreadMarker) -> f64 {
         let screens = NSScreen::screens(mtm);
         if screens.count() > 0 {
@@ -430,7 +442,7 @@ mod mac {
             on_event: Arc<dyn Fn(OverlayEvent) + Send + Sync>,
         ) -> Option<Self> {
             let mtm = MainThreadMarker::new()?;
-            let screen = NSScreen::mainScreen(mtm)?;
+            let screen = pointer_screen(mtm)?;
             let frame = screen.frame();
             let primary_h = primary_screen_height(mtm);
             let bounds = appkit_to_cg_rect(
@@ -796,7 +808,8 @@ mod mac {
                 NSBackingStoreType::Buffered,
                 false,
             );
-            panel.setLevel(NSScreenSaverWindowLevel - 2);
+            // Above the Draw overlay (which takes every click while open), so Copy all and Done stay usable.
+            panel.setLevel(NSScreenSaverWindowLevel);
             panel.setCollectionBehavior(
                 NSWindowCollectionBehavior::CanJoinAllSpaces
                     | NSWindowCollectionBehavior::Stationary
@@ -838,7 +851,7 @@ mod mac {
                 self.hide();
                 return;
             }
-            let Some(screen) = NSScreen::mainScreen(self.mtm) else {
+            let Some(screen) = pointer_screen(self.mtm) else {
                 return;
             };
             let vis = screen.visibleFrame();
