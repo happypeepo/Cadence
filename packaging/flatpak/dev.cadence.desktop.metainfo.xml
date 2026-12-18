@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.cadence.desktop</id>
+  <name>Cadence</name>
+  <summary>100% local offline voice dictation, Draw screen annotation, and meeting Notetaker</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-PolyForm-Noncommercial-1.0.0</project_license>
+  <url type="homepage">https://heycadence.xyz</url>
+  <launchable type="desktop-id">dev.cadence.desktop.desktop</launchable>
+</component>

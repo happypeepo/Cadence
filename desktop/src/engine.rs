@@ -200,6 +200,9 @@ pub struct PipelinePaths {
     pub wake_word: Option<PathBuf>,
 }
 
+const HEY_CADENCE_SHA256: &str =
+    "f56a17dbf05dc61db9bc227d11150787158de6df8b0b600c8c2ceeda90e0161d";
+
 const PIPELINE_FILES: [(&str, &str, &str); 4] = [
     (
         "silero_vad.onnx",
@@ -257,11 +260,28 @@ pub fn ensure_pipeline_models(
     }
 
     let local_ww = dir.join("hey_cadence.onnx");
+    let bundled_ww = resource_dir.and_then(|res| {
+        [
+            res.join("assets/hey_cadence.onnx"),
+            res.join("models/pipeline/hey_cadence.onnx"),
+            res.join("hey_cadence.onnx"),
+        ]
+        .into_iter()
+        .find(|p| p.exists())
+    });
     let wake_word = if local_ww.exists() {
         Some(local_ww)
-    } else if let Some(res) = resource_dir {
-        let bundled = [res.join("models/pipeline/hey_cadence.onnx"), res.join("hey_cadence.onnx")];
-        bundled.into_iter().find(|p| p.exists())
+    } else if let Some(ref b) = bundled_ww {
+        if verify_file(b, HEY_CADENCE_SHA256).is_ok() {
+            // Also mirror into models/pipeline for consistent offline access if writable.
+            if !local_ww.exists() {
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::copy(b, &local_ww);
+            }
+            Some(if local_ww.exists() { local_ww } else { b.clone() })
+        } else {
+            None
+        }
     } else {
         None
     };

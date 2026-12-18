@@ -1,0 +1,22 @@
+pkgbase = cadence-bin
+	pkgdesc = 100% local offline voice dictation, Draw screen annotation, and meeting Notetaker
+	pkgver = 0.3.0
+	pkgrel = 1
+	url = https://heycadence.xyz
+	arch = x86_64
+	license = custom:PolyForm-Noncommercial-1.0.0
+	depends = alsa-lib
+	depends = xdotool
+	depends = libx11
+	depends = libxcb
+	depends = libxkbcommon
+	depends = libxkbcommon-x11
+	depends = wayland
+	depends = fontconfig
+	depends = openssl
+	provides = cadence
+	conflicts = cadence
+	source = https://github.com/happypeepo/Cadence/releases/download/v0.3.0/Cadence_0.3.0_x86_64-linux.tar.gz
+	sha256sums = 0000000000000000000000000000000000000000000000000000000000000000
+
+pkgname = cadence-bin

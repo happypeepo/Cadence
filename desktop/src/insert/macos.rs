@@ -181,15 +181,59 @@ pub fn request_accessibility() -> bool {
     })
 }
 
+fn nsstring_to_string(s: &AnyObject) -> Option<String> {
+    unsafe {
+        let ptr: *const c_char = msg_send![s, UTF8String];
+        (!ptr.is_null())
+            .then(|| CStr::from_ptr(ptr).to_str().ok().map(str::to_owned))
+            .flatten()
+    }
+}
+
 pub(crate) fn bundle_id() -> Option<String> {
     autoreleasepool(|_| unsafe {
         let workspace: Retained<AnyObject> = msg_send![AnyClass::get(c"NSWorkspace")?, sharedWorkspace];
         let app: Option<Retained<AnyObject>> = msg_send![&*workspace, frontmostApplication];
         let id: Option<Retained<AnyObject>> = msg_send![&*app?, bundleIdentifier];
         let id = id?;
-        let ptr: *const c_char = msg_send![&*id, UTF8String];
-        if ptr.is_null() { return None; }
-        Some(CStr::from_ptr(ptr).to_str().ok()?.to_owned())
+        nsstring_to_string(&id)
+    })
+}
+
+#[allow(dead_code)]
+pub(crate) fn frontmost_app_metadata() -> Option<(Option<String>, Option<String>, Option<String>)> {
+    autoreleasepool(|_| unsafe {
+        let workspace: Retained<AnyObject> = msg_send![AnyClass::get(c"NSWorkspace")?, sharedWorkspace];
+        let app: Option<Retained<AnyObject>> = msg_send![&*workspace, frontmostApplication];
+        let app = app?;
+        let pid: i32 = msg_send![&*app, processIdentifier];
+        if pid <= 0 || pid as u32 == std::process::id() {
+            return None;
+        }
+        let bid: Option<Retained<AnyObject>> = msg_send![&*app, bundleIdentifier];
+        let name: Option<Retained<AnyObject>> = msg_send![&*app, localizedName];
+        let bundle = bid.as_deref().and_then(nsstring_to_string);
+        let localized = name.as_deref().and_then(nsstring_to_string);
+
+        let title = if accessibility_trusted() {
+            Element::for_pid(Owned::new(AXUIElementCreateApplication(pid))?, pid)
+                .and_then(|ax_app| Element::for_pid(ax_app.attr("AXFocusedWindow").ok()?, pid))
+                .and_then(|win| win.attr("AXTitle").ok())
+                .and_then(|v| {
+                    let len = CFStringGetLength(v.0);
+                    if len <= 0 || CFGetTypeID(v.0) != CFStringGetTypeID() {
+                        return None;
+                    }
+                    let mut buf = [0_u8; 1024];
+                    if CFStringGetCString(v.0, buf.as_mut_ptr().cast(), buf.len() as isize, CF_UTF8) == 0 {
+                        return None;
+                    }
+                    CStr::from_bytes_until_nul(&buf).ok()?.to_str().ok().map(str::to_owned)
+                })
+        } else {
+            None
+        };
+        Some((bundle, localized, title))
     })
 }
 

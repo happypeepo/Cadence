@@ -10,7 +10,7 @@ icons = ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"]
 binaries = [{ path = "cadence-desktop", main = true }]
 # Beside the executable on Windows, Contents/Resources on macOS, usr/lib/cadence-desktop on Linux; lib.rs
 # looks in all three. Download models on request.
-resources = ["../models.toml", "../LICENSE", "fonts/OFL.txt"]
+resources = ["../models.toml", "../LICENSE", "fonts/OFL.txt", "assets/hey_cadence.onnx"]
 
 [macos]
 minimum-system-version = "13.0"

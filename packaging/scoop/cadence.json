@@ -1,0 +1,39 @@
+{
+  "version": "0.3.0",
+  "description": "100% local offline voice dictation, Draw screen annotation, and meeting Notetaker.",
+  "homepage": "https://heycadence.xyz",
+  "license": {
+    "identifier": "PolyForm-Noncommercial-1.0.0",
+    "url": "https://github.com/happypeepo/Cadence/blob/main/LICENSE"
+  },
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/happypeepo/Cadence/releases/download/v0.3.0/cadence-desktop_0.3.0_x64-setup.exe",
+      "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "installer": {
+    "args": [
+      "/S"
+    ]
+  },
+  "uninstaller": {
+    "file": "uninstall.exe",
+    "args": [
+      "/S"
+    ]
+  },
+  "bin": [
+    "cadence-desktop.exe"
+  ],
+  "checkver": {
+    "github": "https://github.com/happypeepo/Cadence"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/happypeepo/Cadence/releases/download/v$version/cadence-desktop_$version_x64-setup.exe"
+      }
+    }
+  }
+}

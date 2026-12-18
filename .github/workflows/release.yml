@@ -80,18 +80,27 @@ jobs:
       contents: write
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
-      - name: Verify final assets and create a new draft
+      - name: Verify final assets, render package manifests, and create a new draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          cd dist
-          checksums=(*.sha256)
-          [[ ${#checksums[@]} == 3 ]]
-          sha256sum -c "${checksums[@]}"
+          (
+            cd dist
+            checksums=(*.sha256)
+            [[ ${#checksums[@]} == 3 ]]
+            sha256sum -c "${checksums[@]}"
+          )
+          python3 desktop/scripts/gen_manifests.py --version "${GITHUB_REF_NAME#v}" --sha-dir dist --out-dir dist/packaging
+          cp -r packaging/flatpak/dev.cadence.desktop.desktop packaging/flatpak/dev.cadence.desktop.metainfo.xml dist/packaging/flatpak/
+          tar -czf "dist/cadence-package-manifests-${GITHUB_REF_NAME}.tar.gz" -C dist packaging
+          rm -rf dist/packaging
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "$GITHUB_REF_NAME" --notes "Preview candidate. Review packaging and signing evidence before publication." ./*
+            --title "$GITHUB_REF_NAME" --notes "Preview candidate. Review packaging and signing evidence before publication." dist/*

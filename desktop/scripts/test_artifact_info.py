@@ -20,6 +20,7 @@ class ReleaseTests(unittest.TestCase):
             resources.mkdir(parents=True)
             for name in ("models.toml", "LICENSE"):
                 (resources / name).write_bytes((ROOT / name).read_bytes())
+            (resources / "hey_cadence.onnx").write_bytes((ROOT / "desktop/assets/hey_cadence.onnx").read_bytes())
             for name in ("cadence-desktop", "cadence-gguf-host"):
                 (binaries / name).write_bytes(b"fixture")
             check_bundle(root, ROOT / "models.toml", "linux")
@@ -42,6 +43,7 @@ class ReleaseTests(unittest.TestCase):
                 suffix = ".exe" if platform == "windows" else ""
                 (resources / "models.toml").write_text("source")
                 (resources / "LICENSE").write_bytes((ROOT / "LICENSE").read_bytes())
+                (resources / "hey_cadence.onnx").write_bytes((ROOT / "desktop/assets/hey_cadence.onnx").read_bytes())
                 (binaries / ("cadence-desktop" + suffix)).write_text("desktop")
                 if mac:
                     (binaries / "cadence-apple-host").write_text("apple")

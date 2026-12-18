@@ -30,9 +30,11 @@ pub mod hotkey;
 pub mod media;
 pub mod modkey;
 pub mod notetaker;
+pub mod privacy;
 pub mod system_audio;
 pub mod screen;
 pub mod segment;
+pub mod updater;
 pub mod vad;
 pub mod visual_diff;
 pub mod wakeword;
@@ -124,8 +126,10 @@ pub struct ActiveNotetaker {
 pub enum CalibrationState {
     Idle,
     Preparing,
-    Listening { done: usize, total: usize, hint: String },
+    Listening { phrase: String, done: usize, total: usize, hint: String },
+    NegativeSpeech { remaining_s: u64, hint: String },
     Saving,
+    Verifying { phrase: String, score: Option<f32>, passed: bool },
 }
 
 pub const LANGUAGES: [&str; 14] = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"];
@@ -265,6 +269,7 @@ pub(crate) enum Msg {
     Signal(SignalAction),
     DictateTimeout(u64),
     PruneAudio,
+    PrivacyPoll,
     HideNotchMessage(u64),
     DrawToggle(Option<bool>),
     DrawStrokeFinished(draw::Stroke, screen::ScreenRect, Option<u32>),
@@ -281,12 +286,16 @@ pub(crate) enum Msg {
     NoteShotError(u64, String),
     NoteFinished(u64, Result<f64, String>),
     NoteSummaryDone(String, Result<String, String>),
+    UpdateChecked(u64, Result<updater::UpdateCheck, String>),
+    UpdateProgress(u64, f32),
+    UpdateDownloaded(u64, Result<PathBuf, String>),
 }
 
 enum DeadlineJob {
     HideNotchMessage { gen: u64 },
     DictateTimeout { gen: u64 },
     PruneAudio,
+    PrivacyPoll,
 }
 
 struct DeadlineState {
@@ -356,6 +365,7 @@ impl DeadlineWorker {
                         DeadlineJob::HideNotchMessage { gen } => Msg::HideNotchMessage(gen),
                         DeadlineJob::DictateTimeout { gen } => Msg::DictateTimeout(gen),
                         DeadlineJob::PruneAudio => Msg::PruneAudio,
+                        DeadlineJob::PrivacyPoll => Msg::PrivacyPoll,
                     };
                     let _ = tx.send(msg);
                 }
@@ -404,6 +414,23 @@ impl DeadlineWorker {
             st.jobs.push((Instant::now() + Duration::from_secs(86_400), DeadlineJob::PruneAudio));
             cvar.notify_one();
         }
+    }
+
+    fn schedule_privacy_poll(&mut self) {
+        self.ensure_started();
+        let (lock, cvar) = &*self.state;
+        let mut st = lock.lock().unwrap();
+        if !st.stop {
+            st.jobs.retain(|(_, j)| !matches!(j, DeadlineJob::PrivacyPoll));
+            st.jobs.push((Instant::now() + Duration::from_millis(500), DeadlineJob::PrivacyPoll));
+            cvar.notify_one();
+        }
+    }
+
+    fn clear_privacy_poll(&mut self) {
+        let (lock, _) = &*self.state;
+        let mut st = lock.lock().unwrap();
+        st.jobs.retain(|(_, j)| !matches!(j, DeadlineJob::PrivacyPoll));
     }
 
     fn flush_and_stop(&mut self) {
@@ -626,6 +653,12 @@ pub struct Cadence {
     pub note_edit_id: Option<String>,
     pub note_edit_title: String,
     pub note_edit_thoughts: String,
+    pub privacy_input: String,
+    pub privacy_paused_app: Option<String>,
+    privacy_paused_standby: bool,
+    privacy_paused_notetaker: bool,
+    pub update_state: updater::UpdateState,
+    update_gen: u64,
     pub draw_active: bool,
     pub draw_color: draw::DrawColor,
     pub draw_session: draw::DrawSession,
@@ -634,7 +667,6 @@ pub struct Cadence {
     pub capturing_draw_hotkey: bool,
     pub draw_hotkey_error: Option<String>,
     draw_hotkey: Option<HotKey>,
-    #[cfg(target_os = "macos")]
     draw_overlay: Option<draw_overlay::DrawOverlay>,
     #[cfg(target_os = "macos")]
     draw_dock: Option<draw_overlay::DrawDock>,
@@ -780,6 +812,12 @@ impl Cadence {
             note_edit_id: None,
             note_edit_title: String::new(),
             note_edit_thoughts: String::new(),
+            privacy_input: String::new(),
+            privacy_paused_app: None,
+            privacy_paused_standby: false,
+            privacy_paused_notetaker: false,
+            update_state: updater::UpdateState::Idle,
+            update_gen: 0,
             draw_active: false,
             draw_color: draw::DrawColor::Amber,
             draw_session: draw::DrawSession::new(),
@@ -788,7 +826,6 @@ impl Cadence {
             capturing_draw_hotkey: false,
             draw_hotkey_error: None,
             draw_hotkey: None,
-            #[cfg(target_os = "macos")]
             draw_overlay: None,
             #[cfg(target_os = "macos")]
             draw_dock: None,
@@ -937,6 +974,9 @@ impl Cadence {
         self.start_engine();
         if self.settings.wake_word {
             self.start_standby();
+        }
+        if self.settings.auto_check_updates {
+            self.check_for_updates();
         }
         app.open_window(Window::MAIN, window_options());
     }
@@ -1193,6 +1233,7 @@ impl Cadence {
         if let Some(stop) = self.standby_stop.take() { stop.store(true, Ordering::Release); }
         self.standby_starting = false;
         self.standby_gen += 1;
+        self.privacy_paused_standby = false;
         if let Some(h) = self.standby.take() {
             // Drop on a worker thread so joining AudioBus backoff never stalls the UI thread.
             std::thread::spawn(move || drop(h));
@@ -1200,6 +1241,52 @@ impl Cadence {
         if self.session.as_ref().is_some_and(|s| s.source == UtteranceSource::WakeWord) {
             self.cancel_dictation();
         }
+        self.refresh_privacy_state();
+    }
+
+    pub(crate) fn refresh_privacy_state(&mut self) {
+        let should_poll = (self.standby.is_some() || self.active_note.is_some())
+            && self.settings.privacy_blacklist_enabled;
+        let matched = if should_poll {
+            privacy::check_focused_app(&self.settings)
+        } else {
+            None
+        };
+        self.apply_privacy_match(matched);
+        if should_poll {
+            self.deadline.schedule_privacy_poll();
+        } else {
+            self.deadline.clear_privacy_poll();
+        }
+    }
+
+    pub(crate) fn apply_privacy_match(&mut self, matched: Option<privacy::PrivacyMatch>) {
+        let label = matched.as_ref().map(|m| m.app_label.clone());
+        let was_paused_standby = self.privacy_paused_standby;
+        let was_paused_note = self.privacy_paused_notetaker;
+        let prev_app = self.privacy_paused_app.clone();
+        self.privacy_paused_app = label.clone();
+
+        let other_busy = self.listening() || self.transcribing() || self.calibration != CalibrationState::Idle;
+        self.privacy_paused_standby = matched.is_some() && self.standby.is_some();
+        if let Some(s) = &self.standby {
+            s.set_paused(other_busy || matched.is_some());
+        }
+
+        self.privacy_paused_notetaker = matched.is_some() && self.active_note.is_some();
+        if let Some(active) = &self.active_note {
+            if let Some(w) = &active.workers {
+                w.set_privacy_paused(matched.is_some());
+            }
+            if let Some(ref app_name) = label {
+                if prev_app.as_ref() != Some(app_name) || !was_paused_note {
+                    self.note_status = Some(format!("Privacy pause ({app_name}): mic & screenshots paused."));
+                }
+            } else if was_paused_note {
+                self.note_status = Some("Privacy pause ended: Notetaker resumed.".into());
+            }
+        }
+        let _ = was_paused_standby;
     }
 
     pub fn start_calibration(&mut self) {
@@ -1215,6 +1302,14 @@ impl Cadence {
         self.calibration = CalibrationState::Preparing;
 
         let mic = self.settings.microphone.clone();
+        let phrase = {
+            let trimmed = self.settings.wake_phrase.trim();
+            if trimmed.is_empty() {
+                "hey cadence".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
         let send = self.send();
 
         std::thread::spawn(move || {
@@ -1235,9 +1330,10 @@ impl Cadence {
                 let rec = capture::start(mic.as_deref())?;
 
                 let mut takes: Vec<Vec<f32>> = Vec::with_capacity(ENROLL_TAKES);
-                let mut hint = "say \"hey cadence\" clearly…".to_string();
+                let mut hint = format!("Say “{phrase}” clearly…");
                 while takes.len() < ENROLL_TAKES && !stop.load(Ordering::Relaxed) {
                     send(Msg::CalibrationProgress(gen, CalibrationState::Listening {
+                        phrase: phrase.clone(),
                         done: takes.len(),
                         total: ENROLL_TAKES,
                         hint: hint.clone(),
@@ -1245,17 +1341,62 @@ impl Cadence {
                     let _ = rec.drain_16k();
                     if let Some(take) = capture_calibration_take(&rec, &mut vad, &stop)? {
                         takes.push(take);
-                        hint = "nice — say \"hey cadence\" again…".to_string();
+                        hint = format!("Nice — say “{phrase}” again…");
                     } else {
-                        hint = "didn't catch that — say \"hey cadence\" again…".to_string();
+                        hint = format!("Didn't catch that — say “{phrase}” again…");
                     }
                 }
+
+                // Stage 2: capture 5 seconds of normal speech / room noise for negative calibration.
+                let mut neg_audio = Vec::with_capacity(16_000 * 5);
+                for sec in (1..=5u64).rev() {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    send(Msg::CalibrationProgress(gen, CalibrationState::NegativeSpeech {
+                        remaining_s: sec,
+                        hint: "Speak a normal sentence or pause quietly for room calibration…".into(),
+                    }));
+                    let end = Instant::now() + Duration::from_secs(1);
+                    while Instant::now() < end && !stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(40));
+                        neg_audio.extend_from_slice(&rec.drain_16k());
+                    }
+                }
+
                 let _ = rec.finish();
                 if stop.load(Ordering::Relaxed) {
                     anyhow::bail!("cancelled");
                 }
                 send(Msg::CalibrationProgress(gen, CalibrationState::Saving));
-                extractor.enroll_from_takes("hey cadence", &takes)
+                let profile = extractor.enroll_few_shot(&phrase, &takes, &neg_audio)?;
+
+                // Stage 3: brief live 1-shot confirmation test (non-blocking if silent).
+                if let Ok(verify_rec) = capture::start(mic.as_deref()) {
+                    send(Msg::CalibrationProgress(gen, CalibrationState::Verifying {
+                        phrase: phrase.clone(),
+                        score: None,
+                        passed: false,
+                    }));
+                    let _ = verify_rec.drain_16k();
+                    if let Ok(Some(test_take)) = capture_calibration_take(&verify_rec, &mut vad, &stop) {
+                        if let Ok(Some(win)) = extractor.extract_take_window(&test_take) {
+                            let sc = profile.score(&win);
+                            let passed = sc >= profile.threshold;
+                            send(Msg::CalibrationProgress(gen, CalibrationState::Verifying {
+                                phrase: phrase.clone(),
+                                score: Some(sc),
+                                passed,
+                            }));
+                            if passed {
+                                std::thread::sleep(Duration::from_millis(700));
+                            }
+                        }
+                    }
+                    let _ = verify_rec.finish();
+                }
+
+                Ok(profile)
             })();
             send(Msg::CalibrationDone(gen, res.map_err(|e| format!("{e:#}"))));
         });
@@ -1396,6 +1537,7 @@ impl Cadence {
                 w.shot_signal.set_sensitivity(self.settings.notetaker_sensitivity);
             }
         }
+        self.refresh_privacy_state();
         if new_retention != old_retention && new_retention != AudioRetention::Off {
             let shortened = match (old_retention.duration(), new_retention.duration()) {
                 (None, Some(_)) => true,
@@ -1472,47 +1614,45 @@ impl Cadence {
             self.notch_message("Allow Screen Recording");
             return;
         }
-        self.draw_active = true;
-        #[cfg(target_os = "macos")]
-        {
-            let send = self.send();
-            let cb: Arc<dyn Fn(draw_overlay::OverlayEvent) + Send + Sync> =
-                Arc::new(move |ev| {
-                    let msg = match ev {
-                        draw_overlay::OverlayEvent::StrokeFinished {
-                            stroke,
-                            screen_bounds,
-                            exclude_window_id,
-                        } => Msg::DrawStrokeFinished(stroke, screen_bounds, exclude_window_id),
-                        draw_overlay::OverlayEvent::ColorChanged(c) => Msg::DrawColorChanged(c),
-                        draw_overlay::OverlayEvent::RequestUndo => Msg::DrawUndo,
-                        draw_overlay::OverlayEvent::RequestClose => Msg::DrawToggle(Some(false)),
-                        draw_overlay::OverlayEvent::DockCopy(id) => Msg::DrawCopy(id),
-                        draw_overlay::OverlayEvent::DockCopyAll => Msg::DrawCopyAll,
-                        draw_overlay::OverlayEvent::DockRemove(id) => Msg::DrawRemove(id),
-                        draw_overlay::OverlayEvent::DockDone => Msg::DrawDismiss,
-                    };
-                    send(msg);
-                });
-            if let Some(overlay) = &mut self.draw_overlay {
-                overlay.set_state(self.draw_color, self.draw_session.len());
-            } else {
-                self.draw_overlay =
-                    draw_overlay::DrawOverlay::open(self.draw_color, self.draw_session.len(), cb);
-            }
+        let send = self.send();
+        let cb: Arc<dyn Fn(draw_overlay::OverlayEvent) + Send + Sync> =
+            Arc::new(move |ev| {
+                let msg = match ev {
+                    draw_overlay::OverlayEvent::StrokeFinished {
+                        stroke,
+                        screen_bounds,
+                        exclude_window_id,
+                    } => Msg::DrawStrokeFinished(stroke, screen_bounds, exclude_window_id),
+                    draw_overlay::OverlayEvent::ColorChanged(c) => Msg::DrawColorChanged(c),
+                    draw_overlay::OverlayEvent::RequestUndo => Msg::DrawUndo,
+                    draw_overlay::OverlayEvent::RequestClose => Msg::DrawToggle(Some(false)),
+                    draw_overlay::OverlayEvent::DockCopy(id) => Msg::DrawCopy(id),
+                    draw_overlay::OverlayEvent::DockCopyAll => Msg::DrawCopyAll,
+                    draw_overlay::OverlayEvent::DockRemove(id) => Msg::DrawRemove(id),
+                    draw_overlay::OverlayEvent::DockDone => Msg::DrawDismiss,
+                };
+                send(msg);
+            });
+        if let Some(overlay) = &mut self.draw_overlay {
+            overlay.set_state(self.draw_color, self.draw_session.len());
+        } else {
+            self.draw_overlay =
+                draw_overlay::DrawOverlay::open(self.draw_color, self.draw_session.len(), cb);
+        }
+        self.draw_active = self.draw_overlay.is_some();
+        if !self.draw_active {
+            self.note = Some("Draw overlay unavailable on this display session.".into());
         }
     }
 
     pub fn close_draw_overlay(&mut self) {
         self.draw_active = false;
-        #[cfg(target_os = "macos")]
         if let Some(mut overlay) = self.draw_overlay.take() {
             overlay.close();
         }
     }
 
     fn sync_draw_overlay_state(&mut self) {
-        #[cfg(target_os = "macos")]
         if let Some(overlay) = &mut self.draw_overlay {
             overlay.set_state(self.draw_color, self.draw_session.len());
         }
@@ -1638,6 +1778,7 @@ impl Cadence {
             MediaGuard::engage(self.settings.media_action, self.settings.duck_volume);
         self.show_indicator(Phase::Recording);
         self.play_cue(SoundCue::Start);
+        self.refresh_privacy_state();
     }
 
     pub fn stop_notetaker(&mut self) {
@@ -1678,9 +1819,8 @@ impl Cadence {
         self.reader = None;
         self.media_guard = None;
         self.hide_indicator();
-        if let Some(standby) = &self.standby {
-            standby.set_paused(false);
-        }
+        self.privacy_paused_notetaker = false;
+        self.refresh_privacy_state();
         self.play_cue(SoundCue::Cancel);
     }
 
@@ -1762,6 +1902,13 @@ impl Cadence {
     }
 
     pub fn summarize_note_locally(&mut self, note: &notetaker::NoteSession) {
+        if let Some(m) = privacy::is_ai_blocked(&self.settings) {
+            self.note_status = Some(format!(
+                "Privacy mode ({}): AI/BYOK summary blocked.",
+                m.app_label
+            ));
+            return;
+        }
         if self.note_summarizing.is_some() {
             return;
         }
@@ -1790,6 +1937,52 @@ impl Cadence {
             .map_err(|e| format!("{e:#}"));
             send(Msg::NoteSummaryDone(note_id, res));
         });
+    }
+
+    pub fn check_for_updates(&mut self) {
+        if matches!(
+            self.update_state,
+            updater::UpdateState::Checking | updater::UpdateState::Downloading(_)
+        ) {
+            return;
+        }
+        self.update_gen += 1;
+        let gen = self.update_gen;
+        self.update_state = updater::UpdateState::Checking;
+        let send = self.send();
+        let cur = env!("CARGO_PKG_VERSION");
+        std::thread::spawn(move || {
+            let res = updater::check_latest_release(cur).map_err(|e| format!("{e:#}"));
+            send(Msg::UpdateChecked(gen, res));
+        });
+    }
+
+    pub fn install_update(&mut self) {
+        let info = match &self.update_state {
+            updater::UpdateState::Available(info) => info.clone(),
+            _ => return,
+        };
+        self.update_gen += 1;
+        let gen = self.update_gen;
+        self.update_state = updater::UpdateState::Downloading(0.0);
+        let send = self.send();
+        let dest = config_dir().join("updates");
+        std::thread::spawn(move || {
+            let send_p = send.clone();
+            let res = updater::download_verified_update(&info, &dest, |pct| {
+                send_p(Msg::UpdateProgress(gen, pct));
+            })
+            .map_err(|e| format!("{e:#}"));
+            send(Msg::UpdateDownloaded(gen, res));
+        });
+    }
+
+    pub fn open_downloaded_update(&mut self) {
+        if let updater::UpdateState::Downloaded(path) = &self.update_state {
+            if let Err(e) = updater::open_installer(path) {
+                self.update_state = updater::UpdateState::Error(format!("{e:#}"));
+            }
+        }
     }
 
     pub fn cached_thumb(
@@ -2590,6 +2783,7 @@ impl Cadence {
                 self.spawn_prune_audio(self.settings.retention_for_pruning());
                 self.deadline.schedule_daily_prune();
             }
+            Msg::PrivacyPoll => self.refresh_privacy_state(),
             Msg::ClipSaved(result) => {
                 if let Err(e) = result { self.note = Some(e); }
                 self.refresh_clip_usage();
@@ -2651,6 +2845,7 @@ impl Cadence {
                         }
                         *h.language.lock().unwrap() = self.settings.language.clone();
                         self.standby = Some(h);
+                        self.refresh_privacy_state();
                     }
                     Err(e) => {
                         self.note = Some(format!("wake word unavailable: {e}"));
@@ -2940,9 +3135,8 @@ impl Cadence {
                 self.reader = None;
                 self.media_guard = None;
                 self.hide_indicator();
-                if let Some(standby) = &self.standby {
-                    standby.set_paused(false);
-                }
+                self.privacy_paused_notetaker = false;
+                self.refresh_privacy_state();
                 match result {
                     Ok(duration_s) => {
                         active.note.duration_s = duration_s;
@@ -2991,6 +3185,39 @@ impl Cadence {
                         self.note_status = Some(e);
                     }
                 }
+            }
+            Msg::UpdateChecked(gen, res) => {
+                if gen != self.update_gen {
+                    return;
+                }
+                self.update_state = match res {
+                    Ok(updater::UpdateCheck::UpToDate { latest, .. }) => {
+                        updater::UpdateState::UpToDate(latest)
+                    }
+                    Ok(updater::UpdateCheck::Available(info)) => {
+                        updater::UpdateState::Available(info)
+                    }
+                    Err(e) => updater::UpdateState::Error(e),
+                };
+            }
+            Msg::UpdateProgress(gen, pct) => {
+                if gen == self.update_gen
+                    && matches!(self.update_state, updater::UpdateState::Downloading(_))
+                {
+                    self.update_state = updater::UpdateState::Downloading(pct);
+                }
+            }
+            Msg::UpdateDownloaded(gen, res) => {
+                if gen != self.update_gen {
+                    return;
+                }
+                self.update_state = match res {
+                    Ok(path) => {
+                        let _ = updater::open_installer(&path);
+                        updater::UpdateState::Downloaded(path)
+                    }
+                    Err(e) => updater::UpdateState::Error(e),
+                };
             }
         }
     }
@@ -4041,7 +4268,15 @@ mod tests {
         assert_eq!(app.calibration, CalibrationState::Idle);
         assert_eq!(app.calibration_gen, 2);
 
-        app.handle_state(Msg::CalibrationDone(1, Ok(WakeWordProfile { phrase: "old".into(), threshold: 0.5, prototypes: vec![] })));
+        app.handle_state(Msg::CalibrationDone(
+            1,
+            Ok(WakeWordProfile {
+                phrase: "old".into(),
+                threshold: 0.5,
+                prototypes: vec![],
+                ..Default::default()
+            }),
+        ));
         assert!(!app.wake_calibrated);
     }
 
@@ -4432,5 +4667,33 @@ mod tests {
         assert!(store.delete("h-1").unwrap());
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn privacy_blacklist_pauses_and_resumes_active_notetaker() {
+        let mut app = Cadence::new();
+        app.note_gen = 9;
+        app.active_note = Some(ActiveNotetaker {
+            session_id: 9,
+            started: Instant::now(),
+            stopping: false,
+            note: notetaker::NoteSession {
+                id: "note-9".into(),
+                ..Default::default()
+            },
+            workers: None,
+        });
+        app.apply_privacy_match(Some(privacy::PrivacyMatch {
+            app_label: "1Password".into(),
+            reason: "password manager".into(),
+        }));
+        assert_eq!(app.privacy_paused_app.as_deref(), Some("1Password"));
+        assert!(app.privacy_paused_notetaker);
+        assert!(app.note_status.as_deref().unwrap_or("").contains("Privacy pause"));
+
+        app.apply_privacy_match(None);
+        assert!(app.privacy_paused_app.is_none());
+        assert!(!app.privacy_paused_notetaker);
+        assert!(app.note_status.as_deref().unwrap_or("").contains("resumed"));
     }
 }
