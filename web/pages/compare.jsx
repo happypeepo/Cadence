@@ -61,7 +61,7 @@ const study = [
       macOS 14 or later. Cadence’s optional MCP server can request dictation and sync workspace terms.
       BetterWispr documents read-only meeting access for MCP clients.
     </>,
-    'BetterWispr supports Intel Macs and adds meeting transcripts, speaker labels and calendar integration. Its Apache 2.0 license is more permissive. Cadence’s Windows and Linux previews still need live native testing.',
+    'BetterWispr supports Intel Macs and adds calendar integration. Its Apache 2.0 license is more permissive. Cadence’s Windows and Linux previews still need live native testing.',
     [
       ['BetterWispr features', 'https://github.com/opennookorg/betterwispr'],
       ['BetterWispr releases', 'https://github.com/opennookorg/betterwispr/releases'],

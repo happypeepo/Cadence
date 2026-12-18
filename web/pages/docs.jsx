@@ -44,8 +44,8 @@ const chapters = [
         14 languages.
       </p>
       <p>
-        Windows and Linux x64 portable builds include the 228 MB Q3_K_M text-only GGUF. Standard installers use
-        the 335 MB Q4_K_M CPU model. Keep portable launch at login off. Use Download or repair for a failed
+        Windows and Linux x64 installers use the 335 MB Q4_K_M CPU model. The v0.2.2 portable builds include
+        the 228 MB Q3_K_M text-only GGUF. Keep portable launch at login off. Use Download or repair for a failed
         model check.
       </p>
       <p>
@@ -221,7 +221,7 @@ export default function Docs() {
   return (
     <div className="wrap docs">
       <Intro title="Documentation" label="docs">
-        From a first dictation to a local integration. Desktop instructions cover the v0.2.1 public preview.
+        From a first dictation to a local integration. Desktop instructions cover the v0.3 public preview.
       </Intro>
       <div className="panel block">
         <h3>How a recording becomes text</h3>

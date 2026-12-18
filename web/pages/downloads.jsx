@@ -6,11 +6,11 @@ const install = [
   ],
   [
     'Windows x64',
-    'Extract the entire Q3 archive to a private writable directory and open Start Cadence Q3.cmd. Leave launch at login off for the portable profile. The standalone setup installer downloads Q4 separately.',
+    'Run the setup installer. Windows SmartScreen may warn because the preview is unsigned. Cadence downloads its 335 MB speech model the first time it starts.',
   ],
   [
     'Linux x64',
-    'Extract the portable archive to a private writable folder. Run ./start-cadence-q3.sh there and leave launch at login off. You need X11 or Wayland libraries, ALSA and libxdo. The Debian package installs dependencies and uses a separate Q4 download.',
+    'Install the Debian package, or extract the tar.gz on other distributions. The tar.gz needs X11 or Wayland libraries, ALSA and libxdo. Cadence downloads its 335 MB speech model the first time it starts.',
   ],
 ]
 export default function Downloads({ release, releases, fresh }) {
@@ -23,7 +23,7 @@ export default function Downloads({ release, releases, fresh }) {
         {fresh ? 'GitHub releases' : 'Bundled release snapshot'}. Check the architecture before installing.
       </Intro>
       <div className="outline">
-        The v0.2.1 public preview has wider testing on Apple Silicon. Windows and Linux packages are unsigned.
+        This public preview has the most testing on Apple Silicon. Windows and Linux packages are unsigned.
         Native microphone and delivery tests are still pending there.
       </div>
       {platforms.map((p, i) => (
