@@ -200,6 +200,9 @@ pub struct PipelinePaths {
     pub wake_word: Option<PathBuf>,
 }
 
+const HEY_CADENCE_SHA256: &str =
+    "f56a17dbf05dc61db9bc227d11150787158de6df8b0b600c8c2ceeda90e0161d";
+
 const PIPELINE_FILES: [(&str, &str, &str); 4] = [
     (
         "silero_vad.onnx",
@@ -257,11 +260,28 @@ pub fn ensure_pipeline_models(
     }
 
     let local_ww = dir.join("hey_cadence.onnx");
+    let bundled_ww = resource_dir.and_then(|res| {
+        [
+            res.join("assets/hey_cadence.onnx"),
+            res.join("models/pipeline/hey_cadence.onnx"),
+            res.join("hey_cadence.onnx"),
+        ]
+        .into_iter()
+        .find(|p| p.exists())
+    });
     let wake_word = if local_ww.exists() {
         Some(local_ww)
-    } else if let Some(res) = resource_dir {
-        let bundled = [res.join("models/pipeline/hey_cadence.onnx"), res.join("hey_cadence.onnx")];
-        bundled.into_iter().find(|p| p.exists())
+    } else if let Some(ref b) = bundled_ww {
+        if verify_file(b, HEY_CADENCE_SHA256).is_ok() {
+            // Also mirror into models/pipeline for consistent offline access if writable.
+            if !local_ww.exists() {
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::copy(b, &local_ww);
+            }
+            Some(if local_ww.exists() { local_ww } else { b.clone() })
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -663,8 +683,23 @@ impl EngineHost {
 
     /// Transcribes mono 16 kHz audio; returns the Transcript JSON (text, latency_s, ...).
     pub fn transcribe(&mut self, audio: &[f32], language: Option<&str>) -> std::result::Result<Value, EngineError> {
+        self.transcribe_with_hints(audio, language, &[])
+    }
+
+    /// Transcribes mono 16 kHz audio with optional vocabulary bias hints.
+    pub fn transcribe_with_hints(
+        &mut self,
+        audio: &[f32],
+        language: Option<&str>,
+        vocabulary: &[String],
+    ) -> std::result::Result<Value, EngineError> {
         let payload: Vec<u8> = audio.iter().flat_map(|x| x.to_le_bytes()).collect();
-        let (h, _) = self.request(json!({"op": "transcribe", "language": language, "hints": null}), &payload)?;
+        let hints = if vocabulary.is_empty() {
+            Value::Null
+        } else {
+            json!({"vocabulary": vocabulary})
+        };
+        let (h, _) = self.request(json!({"op": "transcribe", "language": language, "hints": hints}), &payload)?;
         h.get("transcript").cloned().ok_or_else(|| EngineError::Other(anyhow!("transcribe reply without transcript")))
     }
 }
@@ -754,6 +789,7 @@ pub struct ManagerState {
     last_spec: Mutex<Option<HostSpec>>,
     retiring: Mutex<Vec<JoinHandle<()>>>,
     quiet_gain: AtomicBool,
+    vocabulary_hints: Mutex<Vec<String>>,
     sleeping: AtomicBool,
     last_used: Mutex<Instant>,
     idle_timeout: Mutex<Option<Duration>>,
@@ -822,6 +858,7 @@ impl EngineManager {
             last_spec: Mutex::new(None),
             retiring: Mutex::new(Vec::new()),
             quiet_gain: AtomicBool::new(false),
+            vocabulary_hints: Mutex::new(Vec::new()),
             sleeping: AtomicBool::new(false),
             last_used: Mutex::new(Instant::now()),
             idle_timeout: Mutex::new(None),
@@ -847,6 +884,14 @@ impl EngineManager {
 }
 
 impl ManagerState {
+    pub fn set_vocabulary_hints(&self, terms: Vec<String>) {
+        *self.vocabulary_hints.lock().unwrap() = terms;
+    }
+
+    pub fn vocabulary_hints(&self) -> Vec<String> {
+        self.vocabulary_hints.lock().unwrap().clone()
+    }
+
     pub fn set_idle_timeout(&self, timeout: Option<Duration>) {
         *self.idle_timeout.lock().unwrap() = timeout;
         self.watchdog_stop.1.notify_all();
@@ -1067,7 +1112,8 @@ impl ManagerState {
         let boosted = if slot.id == "nano-q3" && self.quiet_gain.load(Ordering::Relaxed) {
             quiet_boost(audio)
         } else { None };
-        let res = host.transcribe(boosted.as_deref().unwrap_or(audio), language);
+        let vocab = self.vocabulary_hints.lock().unwrap().clone();
+        let res = host.transcribe_with_hints(boosted.as_deref().unwrap_or(audio), language, &vocab);
         *self.last_used.lock().unwrap() = Instant::now();
         res
     }
@@ -1586,5 +1632,64 @@ srv.close()
         assert_eq!(h.join().unwrap()["engine_id"], "slow:0.25");
         std::thread::sleep(Duration::from_millis(25));
         assert!(mgr_arc.sleep_if_idle());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vocabulary_hints_sent_on_wire_when_nonempty_and_null_when_empty() {
+        let script = r#"
+import json, socket, struct, sys
+sock_path = sys.argv[sys.argv.index("--socket") + 1]
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+srv.listen(1)
+print("READY", flush=True)
+conn, _ = srv.accept()
+def recv_exact(n):
+    b = bytearray()
+    while len(b) < n:
+        c = conn.recv(n - len(b))
+        if not c: return None
+        b.extend(c)
+    return bytes(b)
+while True:
+    hdr_len = recv_exact(4)
+    if not hdr_len: break
+    hdr = json.loads(recv_exact(struct.unpack(">I", hdr_len)[0]))
+    _ = recv_exact(hdr.get("payload_bytes", 0))
+    op = hdr.get("op")
+    if op == "shutdown":
+        resp = {"ok": True, "payload_bytes": 0}
+    elif op == "transcribe":
+        resp = {"ok": True, "payload_bytes": 0, "transcript": {"text": "ok", "echo_hints": hdr.get("hints")}}
+    else:
+        resp = {"ok": True, "payload_bytes": 0}
+    raw = json.dumps(resp).encode()
+    conn.sendall(struct.pack(">I", len(raw)) + raw)
+    if op == "shutdown": break
+"#;
+        let mut cmd = Command::new("python3");
+        cmd.args(["-c", script]);
+        let host = EngineHost::start_command("fake-hints", &mut cmd, &root(), Duration::from_secs(5)).unwrap();
+        let mgr = EngineManager::new(None, Duration::from_secs(5));
+        let slot = Arc::new(HostSlot {
+            id: "fake-hints".into(),
+            host: Mutex::new(host),
+            inflight: Mutex::new(0),
+            idle: Condvar::new(),
+        });
+        *mgr.current.lock().unwrap() = Some(slot);
+
+        let r0 = mgr.transcribe(&[0.0; 160], Some("en")).unwrap();
+        assert_eq!(r0["echo_hints"], Value::Null);
+
+        mgr.set_vocabulary_hints(vec!["Siobhan".into(), "cadence.dev".into()]);
+        assert_eq!(mgr.vocabulary_hints(), vec!["Siobhan", "cadence.dev"]);
+        let r1 = mgr.transcribe(&[0.0; 160], Some("en")).unwrap();
+        assert_eq!(r1["echo_hints"], json!({"vocabulary": ["Siobhan", "cadence.dev"]}));
+
+        mgr.set_vocabulary_hints(Vec::new());
+        let r2 = mgr.transcribe(&[0.0; 160], Some("en")).unwrap();
+        assert_eq!(r2["echo_hints"], Value::Null);
     }
 }

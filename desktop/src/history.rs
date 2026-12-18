@@ -130,6 +130,14 @@ impl HistoryEntry {
             .map_or(self.language.as_deref(), |v| v.language.as_deref())
     }
 
+    pub fn learn_candidates(
+        &self,
+        edited: &str,
+        existing: &[crate::dictionary::ReplacementRule],
+    ) -> Vec<crate::learn::LearnCandidate> {
+        crate::learn::extract_candidates(self.effective_text(), edited, existing)
+    }
+
     fn detach_clip(&mut self) {
         self.clip_file = None;
         self.retained_samples = None;

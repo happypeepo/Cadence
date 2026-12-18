@@ -1,0 +1,14 @@
+PackageIdentifier: Cadence.Cadence
+PackageVersion: 0.3.0
+PackageLocale: en-US
+Publisher: Cadence
+PublisherUrl: https://heycadence.xyz
+PublisherSupportUrl: https://github.com/happypeepo/Cadence/issues
+PackageName: Cadence
+PackageUrl: https://heycadence.xyz
+License: PolyForm-Noncommercial-1.0.0
+LicenseUrl: https://github.com/happypeepo/Cadence/blob/main/LICENSE
+ShortDescription: 100% local offline voice dictation, Draw annotation, and meeting Notetaker.
+ReleaseNotesUrl: https://github.com/happypeepo/Cadence/releases/tag/v0.3.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

@@ -37,7 +37,9 @@ pub struct Settings {
     pub correct_times: bool,
     pub remove_fillers: bool,
     pub remove_restarts: bool,
+    pub dev_syntax: bool,
     pub wake_word: bool,
+    pub wake_phrase: String,
     pub dictionary: bool,
     pub sound_cues: bool,
     pub sound_volume: f32,
@@ -61,8 +63,13 @@ pub struct Settings {
     pub draw_hotkey: String,
     pub notetaker_enabled: bool,
     pub notetaker_auto_screenshots: bool,
+    pub notetaker_system_audio: bool,
     pub notetaker_sensitivity: crate::visual_diff::CaptureSensitivity,
     pub allow_notes_read: bool,
+    pub privacy_blacklist_enabled: bool,
+    pub privacy_block_private_windows: bool,
+    pub privacy_blacklist: Vec<String>,
+    pub auto_check_updates: bool,
 }
 
 impl Default for Settings {
@@ -91,7 +98,9 @@ impl Default for Settings {
             correct_times: false,
             remove_fillers: false,
             remove_restarts: false,
+            dev_syntax: false,
             wake_word: false,
+            wake_phrase: "hey cadence".into(),
             dictionary: true,
             sound_cues: true,
             sound_volume: 0.35,
@@ -114,8 +123,13 @@ impl Default for Settings {
             draw_hotkey: "Control+Alt+KeyD".into(),
             notetaker_enabled: false,
             notetaker_auto_screenshots: true,
+            notetaker_system_audio: false,
             notetaker_sensitivity: crate::visual_diff::CaptureSensitivity::Balanced,
             allow_notes_read: false,
+            privacy_blacklist_enabled: true,
+            privacy_block_private_windows: true,
+            privacy_blacklist: Vec::new(),
+            auto_check_updates: false,
         }
     }
 }
@@ -244,6 +258,7 @@ impl Settings {
         safe.allow_clipboard_snippets &= self.allow_clipboard_snippets;
         safe.draw_enabled &= self.draw_enabled;
         safe.notetaker_enabled &= self.notetaker_enabled;
+        safe.notetaker_system_audio &= self.notetaker_system_audio;
         safe.allow_notes_read &= self.allow_notes_read;
         if self.audio_retention.duration() < old.audio_retention.duration() {
             safe.audio_retention = self.audio_retention;
@@ -363,13 +378,18 @@ mod tests {
             !defaults.history_enabled
                 && !defaults.commands
                 && !defaults.wake_word
+                && !defaults.dev_syntax
                 && !defaults.setup_complete
         );
         assert_eq!(defaults.audio_retention, AudioRetention::Off);
         assert!(!defaults.ipc_enabled && !defaults.allow_agent_mic_trigger);
-        assert!(!defaults.allow_clipboard_snippets && !defaults.allow_history_read);
+        assert!(!defaults.allow_clipboard_snippets && !defaults.allow_history_read && !defaults.notetaker_system_audio);
         assert!(!defaults.allow_vocabulary_read && !defaults.allow_vocabulary_write);
         assert!(!defaults.draw_enabled && !defaults.notetaker_enabled && !defaults.allow_notes_read);
+        assert_eq!(defaults.wake_phrase, "hey cadence");
+        assert!(defaults.privacy_blacklist_enabled && defaults.privacy_block_private_windows);
+        assert!(defaults.privacy_blacklist.is_empty());
+        assert!(!defaults.auto_check_updates);
         assert_eq!(defaults.draw_hotkey, "Control+Alt+KeyD");
         assert!(defaults.notetaker_auto_screenshots);
         assert!(defaults.dictionary && defaults.sound_cues);

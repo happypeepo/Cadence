@@ -7,6 +7,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -27,6 +28,22 @@ use crate::{transcribe_with_restart, Msg};
 pub const MAX_NOTE_SCREENSHOTS: usize = 120;
 pub const MAX_NOTES_COUNT: usize = 200;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Speaker {
+    Me,
+    Remote,
+}
+
+impl Speaker {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Speaker::Me => "Me",
+            Speaker::Remote => "Remote",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NoteSegment {
@@ -35,6 +52,7 @@ pub struct NoteSegment {
     pub end_s: f64,
     pub text: String,
     pub raw_text: String,
+    pub speaker: Option<Speaker>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,11 +208,19 @@ pub fn to_markdown(note: &NoteSession, image_prefix: Option<&str>) -> String {
                 ));
             }
             TimelineItem::Segment(seg, shots) => {
-                out.push_str(&format!(
-                    "**[{}]** {}\n\n",
-                    format_offset(seg.offset_s),
-                    seg.text.trim()
-                ));
+                match seg.speaker {
+                    Some(sp) => out.push_str(&format!(
+                        "**[{}] {}:** {}\n\n",
+                        format_offset(seg.offset_s),
+                        sp.label(),
+                        seg.text.trim()
+                    )),
+                    None => out.push_str(&format!(
+                        "**[{}]** {}\n\n",
+                        format_offset(seg.offset_s),
+                        seg.text.trim()
+                    )),
+                }
                 for shot in shots {
                     let path = match image_prefix {
                         Some(prefix) => format!("{prefix}/{}", Path::new(&shot.file).file_name().and_then(|n| n.to_str()).unwrap_or(&shot.file)),
@@ -513,6 +539,7 @@ pub struct ShotSignal {
 struct ShotControlState {
     stop: bool,
     auto_enabled: bool,
+    privacy_paused: bool,
     sensitivity: CaptureSensitivity,
     manual_pending: bool,
 }
@@ -523,10 +550,22 @@ impl ShotSignal {
             state: Mutex::new(ShotControlState {
                 stop: false,
                 auto_enabled,
+                privacy_paused: false,
                 sensitivity,
                 manual_pending: false,
             }),
             cvar: Condvar::new(),
+        }
+    }
+
+    pub fn set_privacy_paused(&self, paused: bool) {
+        let mut st = self.state.lock().unwrap();
+        if st.privacy_paused != paused {
+            st.privacy_paused = paused;
+            if paused {
+                st.manual_pending = false;
+            }
+            self.cvar.notify_all();
         }
     }
 
@@ -559,11 +598,17 @@ pub struct NotetakerWorkers {
     pub control: capture::CaptureControl,
     pub stop_audio: Sender<()>,
     pub shot_signal: Arc<ShotSignal>,
+    pub privacy_paused: Arc<AtomicBool>,
     audio_thread: Option<JoinHandle<()>>,
     shot_thread: Option<JoinHandle<()>>,
 }
 
 impl NotetakerWorkers {
+    pub fn set_privacy_paused(&self, paused: bool) {
+        self.privacy_paused.store(paused, Ordering::Release);
+        self.shot_signal.set_privacy_paused(paused);
+    }
+
     pub fn stop(&mut self) {
         self.control.stop();
         let _ = self.stop_audio.send(());
@@ -596,6 +641,7 @@ pub(crate) fn start_notetaker_workers(
     mic: Option<String>,
     language: Option<String>,
     auto_screenshots: bool,
+    system_audio: bool,
     sensitivity: CaptureSensitivity,
     manager: Arc<EngineManager>,
     capturer: Arc<dyn ScreenCapturer>,
@@ -604,10 +650,12 @@ pub(crate) fn start_notetaker_workers(
     let control = capture::CaptureControl::default();
     let (stop_audio, stop_rx) = channel();
     let shot_signal = Arc::new(ShotSignal::new(auto_screenshots, sensitivity));
+    let privacy_paused = Arc::new(AtomicBool::new(false));
     let started_at = Instant::now();
 
     let ctrl_audio = control.clone();
     let send_audio = send.clone();
+    let paused_audio = privacy_paused.clone();
     let audio_thread = std::thread::spawn(move || {
         let rec = match capture::start_controlled(mic.as_deref(), ctrl_audio, || {}) {
             Ok(r) => r,
@@ -617,10 +665,32 @@ pub(crate) fn start_notetaker_workers(
             }
         };
         send_audio(Msg::NoteOpened(session_id, rec.reader(), rec.device.clone()));
+        let sys_cap = if system_audio {
+            match crate::system_audio::SystemAudioCapture::start() {
+                Ok(cap) => {
+                    send_audio(Msg::NoteSystemAudioStatus(
+                        session_id,
+                        format!("Recording Mic + {} (local only — inform participants).", cap.source_name()),
+                    ));
+                    Some(cap)
+                }
+                Err(e) => {
+                    send_audio(Msg::NoteSystemAudioStatus(
+                        session_id,
+                        format!("Recording mic only ({e:#})."),
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         run_notetaker_audio(
             session_id,
             rec,
+            sys_cap,
             stop_rx,
+            paused_audio,
             language,
             started_at,
             manager,
@@ -637,23 +707,36 @@ pub(crate) fn start_notetaker_workers(
         control,
         stop_audio,
         shot_signal,
+        privacy_paused,
         audio_thread: Some(audio_thread),
         shot_thread: Some(shot_thread),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_notetaker_audio(
     session_id: u64,
     rec: capture::Recording,
+    sys_cap: Option<crate::system_audio::SystemAudioCapture>,
     stop_rx: Receiver<()>,
+    privacy_paused: Arc<AtomicBool>,
     language: Option<String>,
     started_at: Instant,
     manager: Arc<EngineManager>,
     send: &dyn Fn(Msg),
 ) {
+    let dual = sys_cap.is_some();
     let mut segmenter = Segmenter::new();
     let mut streamed = Vec::new();
     let mut consumed = 0usize;
+
+    let mut sys_segmenter = Segmenter::new();
+    let mut sys_streamed = Vec::new();
+    let mut sys_consumed = 0usize;
+    // The last 30 s of system audio, so the bleed check compares the same stretch of time as a mic segment.
+    let mut sys_recent: Vec<f32> = Vec::new();
+    const SYS_RECENT: usize = 30 * capture::SR as usize;
+
     let mut seg_id = 1u64;
 
     loop {
@@ -663,44 +746,139 @@ fn run_notetaker_audio(
                 if rec.is_finished() {
                     break;
                 }
+                let schunk = sys_cap.as_ref().map(|s| s.drain_16k()).unwrap_or_default();
                 let chunk = rec.drain_16k();
-                if chunk.is_empty() {
+                if privacy_paused.load(Ordering::Acquire) {
+                    if !streamed.is_empty() {
+                        streamed.clear();
+                        segmenter = Segmenter::new();
+                    }
+                    if !sys_streamed.is_empty() {
+                        sys_streamed.clear();
+                        sys_segmenter = Segmenter::new();
+                    }
                     continue;
                 }
-                streamed.extend_from_slice(&chunk);
-                for cut in segmenter.push(&chunk) {
-                    let local_cut = cut - consumed;
-                    let seg_start_s = consumed as f64 / capture::SR as f64;
-                    let seg_end_s = cut as f64 / capture::SR as f64;
-                    match transcribe_with_restart(
-                        &manager,
-                        &streamed[..local_cut],
-                        language.as_deref(),
-                    ) {
-                        Ok(t) => {
-                            let text = t["text"].as_str().unwrap_or_default().trim().to_string();
+                sys_recent.extend_from_slice(&schunk);
+                if sys_recent.len() > SYS_RECENT {
+                    sys_recent.drain(..sys_recent.len() - SYS_RECENT);
+                }
+
+                // 1. Microphone stream (labeled `Me` when dual capture is active).
+                if !chunk.is_empty() {
+                    streamed.extend_from_slice(&chunk);
+                    for cut in segmenter.push(&chunk) {
+                        let local_cut = cut - consumed;
+                        let seg_start_s = consumed as f64 / capture::SR as f64;
+                        let seg_end_s = cut as f64 / capture::SR as f64;
+                        let slice = &streamed[..local_cut];
+                        let bleed = dual
+                            && crate::system_audio::should_suppress_mic_bleed(
+                                crate::system_audio::rms(slice),
+                                crate::system_audio::rms(
+                                    &sys_recent[sys_recent.len().saturating_sub(local_cut)..],
+                                ),
+                            );
+                        if bleed {
                             streamed.drain(..local_cut);
                             consumed = cut;
-                            if !text.is_empty() {
-                                send(Msg::NoteSegmentAdded(
-                                    session_id,
-                                    NoteSegment {
-                                        id: seg_id,
-                                        offset_s: seg_start_s,
-                                        end_s: seg_end_s,
-                                        raw_text: text.clone(),
-                                        text,
-                                    },
-                                ));
-                                seg_id += 1;
+                            continue;
+                        }
+                        match transcribe_with_restart(&manager, slice, language.as_deref()) {
+                            Ok(t) => {
+                                let text = t["text"].as_str().unwrap_or_default().trim().to_string();
+                                streamed.drain(..local_cut);
+                                consumed = cut;
+                                if !text.is_empty() {
+                                    send(Msg::NoteSegmentAdded(
+                                        session_id,
+                                        NoteSegment {
+                                            id: seg_id,
+                                            offset_s: seg_start_s,
+                                            end_s: seg_end_s,
+                                            raw_text: text.clone(),
+                                            text,
+                                            speaker: dual.then_some(Speaker::Me),
+                                        },
+                                    ));
+                                    seg_id += 1;
+                                }
+                            }
+                            Err(e) => {
+                                let _ = rec.finish();
+                                if let Some(s) = sys_cap {
+                                    let _ = s.finish();
+                                }
+                                send(Msg::NoteFinished(session_id, Err(format!("{e:#}"))));
+                                return;
                             }
                         }
-                        Err(e) => {
-                            let _ = rec.finish();
-                            send(Msg::NoteFinished(session_id, Err(format!("{e:#}"))));
-                            return;
+                    }
+                }
+
+                // 2. System / meeting audio stream (labeled `Remote`).
+                if sys_cap.is_some() {
+                    if !schunk.is_empty() {
+                        sys_streamed.extend_from_slice(&schunk);
+                        for cut in sys_segmenter.push(&schunk) {
+                            let local_cut = cut - sys_consumed;
+                            let seg_start_s = sys_consumed as f64 / capture::SR as f64;
+                            let seg_end_s = cut as f64 / capture::SR as f64;
+                            if let Ok(t) = transcribe_with_restart(
+                                &manager,
+                                &sys_streamed[..local_cut],
+                                language.as_deref(),
+                            ) {
+                                let text = t["text"].as_str().unwrap_or_default().trim().to_string();
+                                sys_streamed.drain(..local_cut);
+                                sys_consumed = cut;
+                                if !text.is_empty() {
+                                    send(Msg::NoteSegmentAdded(
+                                        session_id,
+                                        NoteSegment {
+                                            id: seg_id,
+                                            offset_s: seg_start_s,
+                                            end_s: seg_end_s,
+                                            raw_text: text.clone(),
+                                            text,
+                                            speaker: Some(Speaker::Remote),
+                                        },
+                                    ));
+                                    seg_id += 1;
+                                }
+                            } else {
+                                sys_streamed.drain(..local_cut);
+                                sys_consumed = cut;
+                            }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if let Some(sys) = sys_cap {
+        let tail = sys.finish();
+        if !sys_streamed.is_empty() || !tail.is_empty() {
+            sys_streamed.extend_from_slice(&tail);
+            let total_samples = sys_consumed + sys_streamed.len();
+            let seg_start_s = sys_consumed as f64 / capture::SR as f64;
+            let seg_end_s = total_samples as f64 / capture::SR as f64;
+            if let Ok(t) = transcribe_with_restart(&manager, &sys_streamed, language.as_deref()) {
+                let text = t["text"].as_str().unwrap_or_default().trim().to_string();
+                if !text.is_empty() {
+                    send(Msg::NoteSegmentAdded(
+                        session_id,
+                        NoteSegment {
+                            id: seg_id,
+                            offset_s: seg_start_s,
+                            end_s: seg_end_s,
+                            raw_text: text.clone(),
+                            text,
+                            speaker: Some(Speaker::Remote),
+                        },
+                    ));
+                    seg_id += 1;
                 }
             }
         }
@@ -724,6 +902,7 @@ fn run_notetaker_audio(
                                 end_s: seg_end_s,
                                 raw_text: text.clone(),
                                 text,
+                                speaker: dual.then_some(Speaker::Me),
                             },
                         ));
                     }
@@ -754,12 +933,12 @@ fn run_notetaker_shots(
     let mut first_auto = true;
 
     loop {
-        let (manual, auto_on, sens, stop) = {
+        let (manual, auto_on, paused, sens, stop) = {
             let mut st = signal.state.lock().unwrap();
             if st.stop {
                 break;
             }
-            if !st.manual_pending && !st.auto_enabled {
+            if st.privacy_paused || (!st.manual_pending && !st.auto_enabled) {
                 st = signal.cvar.wait(st).unwrap();
             } else if !st.manual_pending && !(first_auto && st.auto_enabled) {
                 let wait_ms = if detector.is_waiting_to_settle() {
@@ -774,11 +953,14 @@ fn run_notetaker_shots(
                 st = guard;
             }
             first_auto = false;
-            let manual = std::mem::take(&mut st.manual_pending);
-            (manual, st.auto_enabled, st.sensitivity, st.stop)
+            let manual = !st.privacy_paused && std::mem::take(&mut st.manual_pending);
+            (manual, st.auto_enabled, st.privacy_paused, st.sensitivity, st.stop)
         };
         if stop {
             break;
+        }
+        if paused {
+            continue;
         }
         detector.set_sensitivity(sens);
 
@@ -898,6 +1080,7 @@ mod tests {
                     end_s: 12.0,
                     text: "Weekly signups grew 32% in May.".into(),
                     raw_text: "Weekly signups grew 32% in May.".into(),
+                    speaker: Some(Speaker::Me),
                 },
                 NoteSegment {
                     id: 2,
@@ -905,6 +1088,7 @@ mod tests {
                     end_s: 28.0,
                     text: "Next week we ship onboarding.".into(),
                     raw_text: "Next week we ship onboarding.".into(),
+                    speaker: Some(Speaker::Remote),
                 },
             ],
             screenshots: vec![

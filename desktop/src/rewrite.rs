@@ -5,6 +5,13 @@ const TTL: Duration = Duration::from_secs(20);
 
 impl Cadence {
     pub(super) fn arm_rewrite(&mut self, replace: bool) {
+        if let Some(m) = privacy::is_ai_blocked(&self.settings) {
+            self.tools.status = format!(
+                "Privacy mode ({}): AI/BYOK rewrites are blocked.",
+                m.app_label
+            );
+            return;
+        }
         if self.session.is_some() || self.tools.active.is_some() || self.rewrite_key.is_some() {
             return;
         }
@@ -45,6 +52,13 @@ impl Cadence {
         self.disarm_rewrite();
         if started.elapsed() >= TTL || self.session.is_some() || self.tools.active.is_some() {
             self.tools.status = "Selection shortcut expired or Cadence is busy.".into();
+            return;
+        }
+        if let Some(m) = privacy::is_ai_blocked(&self.settings) {
+            self.tools.status = format!(
+                "Privacy mode ({}): selection capture/rewrite blocked.",
+                m.app_label
+            );
             return;
         }
         self.tab = Tab::Tools;

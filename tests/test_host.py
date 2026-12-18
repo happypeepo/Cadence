@@ -11,7 +11,7 @@ import pytest
 from cadence.asr.base import Hints
 from cadence.host.client import EngineDied, EngineError
 from cadence.host.manager import EngineManager, HealthCheck, StartFailed, SwapFailed
-from cadence.host.protocol import recv_msg, send_msg
+from cadence.host.protocol import hints_from_dict, hints_to_dict, recv_msg, send_msg
 
 ROOT = str(Path(__file__).resolve().parent.parent)
 FACTORY = "tests.fakes_host:build"
@@ -156,3 +156,10 @@ def test_rust_runtime_missing_binary_fails_start_cleanly(make, monkeypatch, tmp_
     with pytest.raises(StartFailed, match="not built"):
         m.start("r")
     assert m.engine_id is None  # the fixture also checks no /tmp/cad-* dir was left behind
+
+
+def test_hints_from_desktop_app_vocabulary():
+    # The desktop app sends only {"vocabulary": [...]}; this used to raise KeyError 'hotwords'.
+    assert hints_from_dict({"vocabulary": ["Cadence", "Kubernetes"]}) == Hints(("Cadence", "Kubernetes"))
+    h = Hints(("a",), "verbatim", "prior")
+    assert hints_from_dict(hints_to_dict(h)) == h

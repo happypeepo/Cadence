@@ -68,13 +68,19 @@ pub fn toolbar_status(count: usize, color: DrawColor) -> String {
 #[cfg(target_os = "macos")]
 pub use mac::{DrawDock, DrawOverlay};
 
+#[cfg(target_os = "windows")]
+pub use win::DrawOverlay;
+
+#[cfg(target_os = "linux")]
+pub use linux::DrawOverlay;
+
 #[cfg(not(target_os = "macos"))]
 use std::sync::Arc;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub struct DrawOverlay;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 impl DrawOverlay {
     pub fn open(
         _color: DrawColor,
@@ -100,6 +106,650 @@ impl DrawDock {
     }
     pub fn update(&mut self, _items: &[DockItem], _copied_id: Option<&str>) {}
     pub fn hide(&mut self) {}
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+fn color_from_digit(digit: u8) -> Option<DrawColor> {
+    match digit {
+        1 => Some(DrawColor::Amber),
+        2 => Some(DrawColor::Coral),
+        3 => Some(DrawColor::Mint),
+        4 => Some(DrawColor::Sky),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win {
+    use super::*;
+    use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicUsize, Ordering};
+    use std::sync::mpsc::channel;
+    use std::thread::JoinHandle;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use crate::draw::{StrokePoint, DEFAULT_STROKE_WIDTH_PT};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{
+        BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect,
+        LineTo, MoveToEx, SelectObject, SetBkMode, SetTextColor, TextOutW, PAINTSTRUCT, PS_SOLID,
+        TRANSPARENT,
+    };
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_ESCAPE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+        GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, PostMessageW, PostQuitMessage,
+        RegisterClassExW, SetLayeredWindowAttributes, SetWindowDisplayAffinity,
+        SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
+        IDC_CROSS, LWA_ALPHA, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNA, WDA_EXCLUDEFROMCAPTURE,
+        WM_APP, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+        WM_PAINT, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    };
+
+    const WM_SYNC_STATE: u32 = WM_APP + 1;
+
+    struct SharedState {
+        color: AtomicU8,
+        count: AtomicUsize,
+        closed: AtomicBool,
+        on_event: Arc<dyn Fn(OverlayEvent) + Send + Sync>,
+    }
+
+    struct WindowState {
+        shared: Arc<SharedState>,
+        points: Vec<StrokePoint>,
+        drawing: bool,
+        bounds: ScreenRect,
+    }
+
+    pub struct DrawOverlay {
+        hwnd: Arc<AtomicIsize>,
+        shared: Arc<SharedState>,
+        worker: Option<JoinHandle<()>>,
+    }
+
+    fn color_ref(c: DrawColor) -> u32 {
+        let [r, g, b, _] = c.rgba();
+        (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+    }
+
+    fn color_from_idx(idx: u8) -> DrawColor {
+        DrawColor::ALL
+            .get(idx as usize)
+            .copied()
+            .unwrap_or(DrawColor::Amber)
+    }
+
+    fn color_to_idx(c: DrawColor) -> u8 {
+        DrawColor::ALL.iter().position(|&x| x == c).unwrap_or(0) as u8
+    }
+
+    fn now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowState;
+        if msg == WM_DESTROY {
+            if !ptr.is_null() {
+                drop(Box::from_raw(ptr));
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            }
+            PostQuitMessage(0);
+            return 0;
+        }
+        if ptr.is_null() {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        let st = &mut *ptr;
+        let x = ((lparam as usize) & 0xFFFF) as i16 as f64;
+        let y = (((lparam as usize) >> 16) & 0xFFFF) as i16 as f64;
+
+        match msg {
+            WM_CLOSE => {
+                DestroyWindow(hwnd);
+                0
+            }
+            WM_SYNC_STATE => {
+                InvalidateRect(hwnd, null_mut(), 1);
+                0
+            }
+            WM_LBUTTONDOWN => {
+                SetCapture(hwnd);
+                st.drawing = true;
+                st.points.clear();
+                st.points.push(StrokePoint { x, y });
+                InvalidateRect(hwnd, null_mut(), 0);
+                0
+            }
+            WM_MOUSEMOVE if st.drawing => {
+                let last = st.points.last().copied();
+                let push = last.is_none_or(|p| (p.x - x).hypot(p.y - y) >= 2.0);
+                if push {
+                    st.points.push(StrokePoint { x, y });
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+                0
+            }
+            WM_LBUTTONUP if st.drawing => {
+                ReleaseCapture();
+                st.drawing = false;
+                st.points.push(StrokePoint { x, y });
+                let pts = std::mem::take(&mut st.points);
+                InvalidateRect(hwnd, null_mut(), 1);
+                if pts.len() >= 2 {
+                    let color = color_from_idx(st.shared.color.load(Ordering::Relaxed));
+                    (st.shared.on_event)(OverlayEvent::StrokeFinished {
+                        stroke: Stroke {
+                            points: pts,
+                            color,
+                            width_pt: DEFAULT_STROKE_WIDTH_PT,
+                            finished_at_ms: now_ms(),
+                        },
+                        screen_bounds: st.bounds,
+                        exclude_window_id: Some(hwnd as usize as u32),
+                    });
+                }
+                0
+            }
+            WM_KEYDOWN => {
+                let vk = wparam as u16;
+                if vk == VK_ESCAPE || vk == b'\r' as u16 {
+                    (st.shared.on_event)(OverlayEvent::RequestClose);
+                    DestroyWindow(hwnd);
+                    return 0;
+                }
+                let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+                if ctrl && vk == b'Z' as u16 {
+                    (st.shared.on_event)(OverlayEvent::RequestUndo);
+                    return 0;
+                }
+                if (b'1'..=b'4').contains(&(vk as u8)) {
+                    if let Some(c) = color_from_digit(vk as u8 - b'0') {
+                        st.shared.color.store(color_to_idx(c), Ordering::Relaxed);
+                        (st.shared.on_event)(OverlayEvent::ColorChanged(c));
+                        InvalidateRect(hwnd, null_mut(), 1);
+                    }
+                }
+                0
+            }
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = std::mem::zeroed();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let bg = CreateSolidBrush(0x000D0D0D);
+                let fill_rect = RECT {
+                    left: 0,
+                    top: 0,
+                    right: st.bounds.w as i32,
+                    bottom: st.bounds.h as i32,
+                };
+                FillRect(hdc, &fill_rect, bg);
+                DeleteObject(bg);
+
+                let color = color_from_idx(st.shared.color.load(Ordering::Relaxed));
+                let count = st.shared.count.load(Ordering::Relaxed);
+                let status: Vec<u16> = toolbar_status(count, color).encode_utf16().collect();
+                SetBkMode(hdc, TRANSPARENT as i32);
+                SetTextColor(hdc, 0x00EBF3FB);
+                TextOutW(hdc, 24, 20, status.as_ptr(), status.len() as i32);
+
+                if st.points.len() >= 2 {
+                    let pen = CreatePen(PS_SOLID, 4, color_ref(color));
+                    let old = SelectObject(hdc, pen);
+                    MoveToEx(
+                        hdc,
+                        st.points[0].x.round() as i32,
+                        st.points[0].y.round() as i32,
+                        null_mut(),
+                    );
+                    for p in &st.points[1..] {
+                        LineTo(hdc, p.x.round() as i32, p.y.round() as i32);
+                    }
+                    SelectObject(hdc, old);
+                    DeleteObject(pen);
+                }
+                EndPaint(hwnd, &ps);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    impl DrawOverlay {
+        pub fn open(
+            color: DrawColor,
+            count: usize,
+            on_event: Arc<dyn Fn(OverlayEvent) + Send + Sync>,
+        ) -> Option<Self> {
+            let shared = Arc::new(SharedState {
+                color: AtomicU8::new(color_to_idx(color)),
+                count: AtomicUsize::new(count),
+                closed: AtomicBool::new(false),
+                on_event,
+            });
+            let hwnd_cell = Arc::new(AtomicIsize::new(0));
+            let (ready_tx, ready_rx) = channel::<bool>();
+
+            let sh = shared.clone();
+            let hc = hwnd_cell.clone();
+            let worker = std::thread::spawn(move || unsafe {
+                let hinst = GetModuleHandleW(null_mut());
+                let cls: Vec<u16> = "CadenceDrawOverlayWin\0".encode_utf16().collect();
+                let wc = WNDCLASSEXW {
+                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                    style: CS_HREDRAW | CS_VREDRAW,
+                    lpfnWndProc: Some(wnd_proc),
+                    hInstance: hinst,
+                    hCursor: LoadCursorW(null_mut(), IDC_CROSS),
+                    lpszClassName: cls.as_ptr(),
+                    ..Default::default()
+                };
+                let _ = RegisterClassExW(&wc);
+
+                let w = GetSystemMetrics(SM_CXSCREEN).max(1);
+                let h = GetSystemMetrics(SM_CYSCREEN).max(1);
+                let title: Vec<u16> = "Cadence Draw\0".encode_utf16().collect();
+                let hwnd = CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+                    cls.as_ptr(),
+                    title.as_ptr(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    w,
+                    h,
+                    null_mut(),
+                    null_mut(),
+                    hinst,
+                    null_mut(),
+                );
+                if hwnd.is_null() {
+                    let _ = ready_tx.send(false);
+                    return;
+                }
+                SetLayeredWindowAttributes(hwnd, 0, 36, LWA_ALPHA);
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                let state = Box::new(WindowState {
+                    shared: sh.clone(),
+                    points: Vec::new(),
+                    drawing: false,
+                    bounds: ScreenRect::new(0.0, 0.0, w as f64, h as f64),
+                });
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+                hc.store(hwnd as isize, Ordering::Release);
+                ShowWindow(hwnd, SW_SHOWNA);
+                let _ = ready_tx.send(true);
+
+                let mut msg: MSG = std::mem::zeroed();
+                while !sh.closed.load(Ordering::Relaxed)
+                    && GetMessageW(&mut msg, null_mut(), 0, 0) > 0
+                {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                hc.store(0, Ordering::Release);
+            });
+
+            if ready_rx.recv().ok() != Some(true) {
+                let _ = worker.join();
+                return None;
+            }
+            Some(Self {
+                hwnd: hwnd_cell,
+                shared,
+                worker: Some(worker),
+            })
+        }
+
+        pub fn set_state(&mut self, color: DrawColor, count: usize) {
+            self.shared.color.store(color_to_idx(color), Ordering::Relaxed);
+            self.shared.count.store(count, Ordering::Relaxed);
+            let raw = self.hwnd.load(Ordering::Acquire);
+            if raw != 0 {
+                unsafe {
+                    PostMessageW(raw as HWND, WM_SYNC_STATE, 0, 0);
+                }
+            }
+        }
+
+        pub fn window_id(&self) -> u32 {
+            self.hwnd.load(Ordering::Acquire) as usize as u32
+        }
+
+        pub fn close(&mut self) {
+            self.shared.closed.store(true, Ordering::Release);
+            let raw = self.hwnd.swap(0, Ordering::AcqRel);
+            if raw != 0 {
+                unsafe {
+                    PostMessageW(raw as HWND, WM_CLOSE, 0, 0);
+                }
+            }
+            if let Some(h) = self.worker.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    impl Drop for DrawOverlay {
+        fn drop(&mut self) {
+            self.close();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
+    use std::sync::mpsc::channel;
+    use std::thread::JoinHandle;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use crate::draw::{StrokePoint, DEFAULT_STROKE_WIDTH_PT};
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{
+        self, CapStyle, CreateGCAux, CreateWindowAux, EventMask, GrabMode, JoinStyle, Segment,
+        WindowClass,
+    };
+    use x11rb::protocol::Event;
+
+    struct SharedState {
+        color: AtomicU8,
+        count: AtomicUsize,
+        closed: AtomicBool,
+        dirty: AtomicBool,
+        window_id: AtomicU32,
+        on_event: Arc<dyn Fn(OverlayEvent) + Send + Sync>,
+    }
+
+    pub struct DrawOverlay {
+        shared: Arc<SharedState>,
+        worker: Option<JoinHandle<()>>,
+    }
+
+    fn color_pixel(c: DrawColor) -> u32 {
+        let [r, g, b, _] = c.rgba();
+        ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+    }
+
+    fn color_from_idx(idx: u8) -> DrawColor {
+        DrawColor::ALL
+            .get(idx as usize)
+            .copied()
+            .unwrap_or(DrawColor::Amber)
+    }
+
+    fn color_to_idx(c: DrawColor) -> u8 {
+        DrawColor::ALL.iter().position(|&x| x == c).unwrap_or(0) as u8
+    }
+
+    fn now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    impl DrawOverlay {
+        pub fn open(
+            color: DrawColor,
+            count: usize,
+            on_event: Arc<dyn Fn(OverlayEvent) + Send + Sync>,
+        ) -> Option<Self> {
+            let shared = Arc::new(SharedState {
+                color: AtomicU8::new(color_to_idx(color)),
+                count: AtomicUsize::new(count),
+                closed: AtomicBool::new(false),
+                dirty: AtomicBool::new(false),
+                window_id: AtomicU32::new(0),
+                on_event,
+            });
+            let (ready_tx, ready_rx) = channel::<bool>();
+
+            let sh = shared.clone();
+            let worker = std::thread::spawn(move || {
+                let Ok((conn, screen_num)) = x11rb::connect(None) else {
+                    let _ = ready_tx.send(false);
+                    return;
+                };
+                let Some(screen) = conn.setup().roots.get(screen_num).cloned() else {
+                    let _ = ready_tx.send(false);
+                    return;
+                };
+                let (w, h) = (screen.width_in_pixels.max(1), screen.height_in_pixels.max(1));
+                let bounds = ScreenRect::new(0.0, 0.0, w as f64, h as f64);
+
+                let Ok(wid) = conn.generate_id() else {
+                    let _ = ready_tx.send(false);
+                    return;
+                };
+                let Ok(gc) = conn.generate_id() else {
+                    let _ = ready_tx.send(false);
+                    return;
+                };
+
+                let mask = EventMask::EXPOSURE
+                    | EventMask::BUTTON_PRESS
+                    | EventMask::BUTTON_RELEASE
+                    | EventMask::POINTER_MOTION
+                    | EventMask::KEY_PRESS;
+                if xproto::create_window(
+                    &conn,
+                    x11rb::COPY_DEPTH_FROM_PARENT,
+                    wid,
+                    screen.root,
+                    0,
+                    0,
+                    w,
+                    h,
+                    0,
+                    WindowClass::INPUT_OUTPUT,
+                    screen.root_visual,
+                    &CreateWindowAux::new()
+                        .background_pixel(screen.black_pixel)
+                        .override_redirect(1)
+                        .event_mask(mask),
+                )
+                .is_err()
+                {
+                    let _ = ready_tx.send(false);
+                    return;
+                }
+
+                let _ = xproto::create_gc(
+                    &conn,
+                    gc,
+                    wid,
+                    &CreateGCAux::new()
+                        .foreground(color_pixel(color))
+                        .line_width(4)
+                        .cap_style(CapStyle::ROUND)
+                        .join_style(JoinStyle::ROUND),
+                );
+                let _ = xproto::map_window(&conn, wid);
+                let _ = xproto::grab_pointer(
+                    &conn,
+                    false,
+                    wid,
+                    EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                    x11rb::NONE,
+                    x11rb::NONE,
+                    x11rb::CURRENT_TIME,
+                );
+                let _ = xproto::grab_keyboard(
+                    &conn,
+                    false,
+                    wid,
+                    x11rb::CURRENT_TIME,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                );
+                let _ = conn.flush();
+
+                sh.window_id.store(wid, Ordering::Release);
+                let _ = ready_tx.send(true);
+
+                let mut points: Vec<StrokePoint> = Vec::new();
+                let mut drawing = false;
+
+                while !sh.closed.load(Ordering::Relaxed) {
+                    if sh.dirty.swap(false, Ordering::AcqRel) {
+                        let c = color_from_idx(sh.color.load(Ordering::Relaxed));
+                        let _ = xproto::change_gc(
+                            &conn,
+                            gc,
+                            &xproto::ChangeGCAux::new().foreground(color_pixel(c)),
+                        );
+                        let _ = xproto::clear_area(&conn, true, wid, 0, 0, w, h);
+                        let _ = conn.flush();
+                    }
+                    match conn.poll_for_event() {
+                        Ok(Some(ev)) => match ev {
+                            Event::Expose(_) => {
+                                let c = color_from_idx(sh.color.load(Ordering::Relaxed));
+                                let status = toolbar_status(sh.count.load(Ordering::Relaxed), c);
+                                let _ = xproto::image_text8(&conn, wid, gc, 24, 30, status.as_bytes());
+                                if points.len() >= 2 {
+                                    let segs: Vec<Segment> = points
+                                        .windows(2)
+                                        .map(|pair| Segment {
+                                            x1: pair[0].x.round() as i16,
+                                            y1: pair[0].y.round() as i16,
+                                            x2: pair[1].x.round() as i16,
+                                            y2: pair[1].y.round() as i16,
+                                        })
+                                        .collect();
+                                    let _ = xproto::poly_segment(&conn, wid, gc, &segs);
+                                }
+                                let _ = conn.flush();
+                            }
+                            Event::ButtonPress(e) if e.detail == 1 => {
+                                drawing = true;
+                                points.clear();
+                                points.push(StrokePoint {
+                                    x: e.event_x as f64,
+                                    y: e.event_y as f64,
+                                });
+                            }
+                            Event::MotionNotify(e) if drawing => {
+                                let (x, y) = (e.event_x as f64, e.event_y as f64);
+                                if let Some(&prev) = points.last() {
+                                    if (prev.x - x).hypot(prev.y - y) >= 2.0 {
+                                        let seg = [Segment {
+                                            x1: prev.x.round() as i16,
+                                            y1: prev.y.round() as i16,
+                                            x2: x.round() as i16,
+                                            y2: y.round() as i16,
+                                        }];
+                                        let _ = xproto::poly_segment(&conn, wid, gc, &seg);
+                                        let _ = conn.flush();
+                                        points.push(StrokePoint { x, y });
+                                    }
+                                }
+                            }
+                            Event::ButtonRelease(e) if drawing && e.detail == 1 => {
+                                drawing = false;
+                                points.push(StrokePoint {
+                                    x: e.event_x as f64,
+                                    y: e.event_y as f64,
+                                });
+                                let pts = std::mem::take(&mut points);
+                                let _ = xproto::clear_area(&conn, true, wid, 0, 0, w, h);
+                                let _ = conn.flush();
+                                if pts.len() >= 2 {
+                                    let c = color_from_idx(sh.color.load(Ordering::Relaxed));
+                                    (sh.on_event)(OverlayEvent::StrokeFinished {
+                                        stroke: Stroke {
+                                            points: pts,
+                                            color: c,
+                                            width_pt: DEFAULT_STROKE_WIDTH_PT,
+                                            finished_at_ms: now_ms(),
+                                        },
+                                        screen_bounds: bounds,
+                                        exclude_window_id: Some(wid),
+                                    });
+                                }
+                            }
+                            Event::KeyPress(e) => {
+                                // Standard X11 keycodes on evdev: Escape=9, Return=36, 1..4=10..13, Z=52
+                                match e.detail {
+                                    9 | 36 => {
+                                        (sh.on_event)(OverlayEvent::RequestClose);
+                                        break;
+                                    }
+                                    10..=13 => {
+                                        if let Some(c) = color_from_digit(e.detail - 9) {
+                                            sh.color.store(color_to_idx(c), Ordering::Relaxed);
+                                            sh.dirty.store(true, Ordering::Release);
+                                            (sh.on_event)(OverlayEvent::ColorChanged(c));
+                                        }
+                                    }
+                                    52 if u16::from(e.state) & 0x4 != 0 => {
+                                        (sh.on_event)(OverlayEvent::RequestUndo);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            _ => {}
+                        },
+                        Ok(None) => std::thread::sleep(Duration::from_millis(12)),
+                        Err(_) => break,
+                    }
+                }
+
+                let _ = xproto::ungrab_keyboard(&conn, x11rb::CURRENT_TIME);
+                let _ = xproto::ungrab_pointer(&conn, x11rb::CURRENT_TIME);
+                let _ = xproto::destroy_window(&conn, wid);
+                let _ = conn.flush();
+                sh.window_id.store(0, Ordering::Release);
+            });
+
+            if ready_rx.recv().ok() != Some(true) {
+                let _ = worker.join();
+                return None;
+            }
+            Some(Self {
+                shared,
+                worker: Some(worker),
+            })
+        }
+
+        pub fn set_state(&mut self, color: DrawColor, count: usize) {
+            self.shared.color.store(color_to_idx(color), Ordering::Relaxed);
+            self.shared.count.store(count, Ordering::Relaxed);
+            self.shared.dirty.store(true, Ordering::Release);
+        }
+
+        pub fn window_id(&self) -> u32 {
+            self.shared.window_id.load(Ordering::Acquire)
+        }
+
+        pub fn close(&mut self) {
+            self.shared.closed.store(true, Ordering::Release);
+            if let Some(h) = self.worker.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    impl Drop for DrawOverlay {
+        fn drop(&mut self) {
+            self.close();
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -137,6 +787,18 @@ mod mac {
             b as f64 / 255.0,
             1.0,
         )
+    }
+
+    /// The screen under the mouse pointer. `mainScreen` follows Cadence's own key window,
+    /// which a menu-bar app usually lacks, so it picked the wrong display.
+    fn pointer_screen(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
+        let p = NSEvent::mouseLocation();
+        let screens = NSScreen::screens(mtm);
+        let hit = screens.iter().find(|s| {
+            let f = s.frame();
+            p.x >= f.origin.x && p.x < f.origin.x + f.size.width && p.y >= f.origin.y && p.y < f.origin.y + f.size.height
+        });
+        hit.or_else(|| NSScreen::mainScreen(mtm))
     }
 
     fn primary_screen_height(mtm: MainThreadMarker) -> f64 {
@@ -430,7 +1092,7 @@ mod mac {
             on_event: Arc<dyn Fn(OverlayEvent) + Send + Sync>,
         ) -> Option<Self> {
             let mtm = MainThreadMarker::new()?;
-            let screen = NSScreen::mainScreen(mtm)?;
+            let screen = pointer_screen(mtm)?;
             let frame = screen.frame();
             let primary_h = primary_screen_height(mtm);
             let bounds = appkit_to_cg_rect(
@@ -449,6 +1111,8 @@ mod mac {
                 false,
             );
             panel.setLevel(NSScreenSaverWindowLevel - 1);
+            // A clear window passes clicks on its transparent pixels to the app below, so strokes never reached us.
+            panel.setIgnoresMouseEvents(false);
             panel.setCollectionBehavior(
                 NSWindowCollectionBehavior::CanJoinAllSpaces
                     | NSWindowCollectionBehavior::Stationary
@@ -794,7 +1458,8 @@ mod mac {
                 NSBackingStoreType::Buffered,
                 false,
             );
-            panel.setLevel(NSScreenSaverWindowLevel - 2);
+            // Above the Draw overlay (which takes every click while open), so Copy all and Done stay usable.
+            panel.setLevel(NSScreenSaverWindowLevel);
             panel.setCollectionBehavior(
                 NSWindowCollectionBehavior::CanJoinAllSpaces
                     | NSWindowCollectionBehavior::Stationary
@@ -836,7 +1501,7 @@ mod mac {
                 self.hide();
                 return;
             }
-            let Some(screen) = NSScreen::mainScreen(self.mtm) else {
+            let Some(screen) = pointer_screen(self.mtm) else {
                 return;
             };
             let vis = screen.visibleFrame();
@@ -852,7 +1517,7 @@ mod mac {
             let header_h = 28.0;
             let cols = items.len().min(4) as f64;
             let rows = ((items.len() + 3) / 4) as f64;
-            let w = (pad * 2.0 + cols * tile_w + (cols - 1.0).max(0.0) * gap).max(220.0);
+            let w = (pad * 2.0 + cols * tile_w + (cols - 1.0).max(0.0) * gap).max(300.0); // room for the title beside Copy all and Done
             let h = pad * 2.0 + header_h + rows * tile_h + (rows - 1.0).max(0.0) * gap;
 
             self.panel.setFrame_display(
@@ -876,7 +1541,7 @@ mod mac {
                 0.96, 0.94, 0.92, 1.0,
             )));
             lbl.setFont(Some(&NSFont::systemFontOfSize(11.5)));
-            lbl.setFrame(rect(pad, h - pad - 20.0, w - 122.0, 18.0));
+            lbl.setFrame(rect(pad, h - pad - 20.0, w - 2.0 * pad - 124.0, 18.0));
             self.content.addSubview(&lbl);
 
             let copy_btn = unsafe {
@@ -888,7 +1553,7 @@ mod mac {
                 )
             };
             copy_btn.setRefusesFirstResponder(true);
-            copy_btn.setFrame(rect(w - pad - 108.0, h - pad - 24.0, 58.0, 22.0));
+            copy_btn.setFrame(rect(w - pad - 120.0, h - pad - 24.0, 70.0, 22.0));
             self.content.addSubview(&copy_btn);
 
             let done_btn = unsafe {
@@ -964,5 +1629,15 @@ mod tests {
     fn toolbar_status_formats_singular_and_plural() {
         assert!(toolbar_status(1, DrawColor::Amber).contains("1 shot · Amber"));
         assert!(toolbar_status(3, DrawColor::Mint).contains("3 shots · Mint"));
+    }
+
+    #[test]
+    fn color_digit_mapping_handles_valid_and_out_of_range() {
+        assert_eq!(color_from_digit(1), Some(DrawColor::Amber));
+        assert_eq!(color_from_digit(2), Some(DrawColor::Coral));
+        assert_eq!(color_from_digit(3), Some(DrawColor::Mint));
+        assert_eq!(color_from_digit(4), Some(DrawColor::Sky));
+        assert_eq!(color_from_digit(0), None);
+        assert_eq!(color_from_digit(5), None);
     }
 }

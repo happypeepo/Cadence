@@ -157,6 +157,29 @@ fn handle_warm(dtype: Dtype) -> std::result::Result<Value, EngineError> {
         .map_err(|e| EngineError("RuntimeError", format!("{e:#}")))
 }
 
+fn parse_vocabulary_hints(header: &Value) -> Vec<String> {
+    header["hints"]["vocabulary"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                .take(64)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn hints_used_list(vocab_used: bool) -> Vec<&'static str> {
+    if vocab_used {
+        vec!["transcript_mode", "vocabulary"]
+    } else {
+        vec!["transcript_mode"]
+    }
+}
+
 /// An engine error, reported with the Python exception name the client expects.
 struct EngineError(&'static str, String);
 
@@ -195,9 +218,13 @@ impl Engine {
             return Ok(transcript(String::new(), 0.0, vec![]));
         }
         let mode = header["hints"]["transcript_mode"].as_str().unwrap_or("clean"); // Hints() default
+        let vocab = parse_vocabulary_hints(header);
         let t = Instant::now();
-        let out = self.nano.transcribe(&audio, language, mode).map_err(|e| EngineError("RuntimeError", format!("{e:#}")))?;
-        Ok(transcript(out.text.trim().to_string(), t.elapsed().as_secs_f64(), vec!["transcript_mode"]))
+        let (out, vocab_used) = self
+            .nano
+            .transcribe_with_hints_checked(&audio, language, mode, &vocab)
+            .map_err(|e| EngineError("RuntimeError", format!("{e:#}")))?;
+        Ok(transcript(out.text.trim().to_string(), t.elapsed().as_secs_f64(), hints_used_list(vocab_used)))
     }
 
     fn handle(&self, header: &Value, payload: &[u8]) -> Value {
@@ -393,5 +420,21 @@ mod tests {
             }
             other => panic!("expected Frame, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn vocabulary_hints_parsing_and_hints_used_reporting() {
+        assert!(parse_vocabulary_hints(&json!({"op": "transcribe", "hints": null})).is_empty());
+        assert!(parse_vocabulary_hints(&json!({"op": "transcribe", "hints": {"vocabulary": []}})).is_empty());
+        assert!(parse_vocabulary_hints(&json!({"op": "transcribe", "hints": {"vocabulary": ["  ", "\n", 42]}})).is_empty());
+        assert_eq!(
+            parse_vocabulary_hints(&json!({
+                "op": "transcribe",
+                "hints": {"vocabulary": ["  Siobhan ", "cadence.dev", "", "bad\nterm"]}
+            })),
+            vec!["Siobhan", "cadence.dev"]
+        );
+        assert_eq!(hints_used_list(false), vec!["transcript_mode"]);
+        assert_eq!(hints_used_list(true), vec!["transcript_mode", "vocabulary"]);
     }
 }

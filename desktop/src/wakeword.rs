@@ -53,23 +53,44 @@ impl Default for WakeWordConfig {
     }
 }
 
-/// Enrolled personal wake-word profile stored as L2-normalized `[16 * 96]` embedding prototypes.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Normalized comparison against the shipped `"hey cadence"` ONNX wake-word model.
+pub fn is_default_wake_phrase(phrase: &str) -> bool {
+    phrase.trim().eq_ignore_ascii_case("hey cadence")
+}
+
+/// Enrolled personal wake-word profile stored as L2-normalized `[16 * 96]` embedding prototypes
+/// and optional few-shot linear classifier weights trained in-app over recorded positives & negatives.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WakeWordProfile {
     pub phrase: String,
     pub threshold: f32,
     pub prototypes: Vec<Vec<f32>>,
+    #[serde(default)]
+    pub linear_weights: Option<Vec<f32>>,
+    #[serde(default)]
+    pub linear_bias: Option<f32>,
+    #[serde(default)]
+    pub negative_count: usize,
+    #[serde(default)]
+    pub is_custom_phrase: bool,
 }
 
 impl WakeWordProfile {
     pub fn load(path: &Path) -> Result<Self> {
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        let profile: Self = serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?;
+        let mut profile: Self =
+            serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?;
         ensure!(!profile.prototypes.is_empty(), "wake-word profile has no prototypes");
         ensure!(
             profile.prototypes.iter().all(|p| p.len() == WINDOW_LEN),
             "wake-word prototype length mismatch"
         );
+        if !profile.is_custom_phrase
+            && !profile.phrase.trim().is_empty()
+            && !is_default_wake_phrase(&profile.phrase)
+        {
+            profile.is_custom_phrase = true;
+        }
         Ok(profile)
     }
 
@@ -85,13 +106,7 @@ impl WakeWordProfile {
 
     /// Builds a calibrated profile from `[16 * 96]` embedding windows recorded in the user's voice.
     pub fn from_windows(phrase: &str, windows: Vec<Vec<f32>>) -> Result<Self> {
-        let mut protos = Vec::with_capacity(windows.len());
-        for w in windows {
-            ensure!(w.len() == WINDOW_LEN, "expected {WINDOW_LEN} embedding floats, got {}", w.len());
-            if let Some(unit) = l2_normalize(&w) {
-                protos.push(unit);
-            }
-        }
+        let protos = normalize_windows(windows)?;
         ensure!(
             protos.len() >= MIN_ENROLL_TAKES,
             "need at least {MIN_ENROLL_TAKES} valid voice samples (got {})",
@@ -110,13 +125,97 @@ impl WakeWordProfile {
         let threshold = (mean_intra - 0.10).clamp(0.58, 0.82);
 
         Ok(Self {
-            phrase: phrase.to_string(),
+            phrase: phrase.trim().to_string(),
             threshold,
             prototypes: protos,
+            linear_weights: None,
+            linear_bias: None,
+            negative_count: 0,
+            is_custom_phrase: !is_default_wake_phrase(phrase),
         })
     }
 
-    /// Maximum cosine similarity across enrolled prototypes in `[-1, 1]` (`0.0` if input energy is near zero).
+    /// Pure-Rust few-shot trainer: fits an L2-regularized logistic classifier over
+    /// L2-normalized `[16 * 96]` speech embeddings alongside cosine prototypes,
+    /// calibrating the decision threshold against negative/ambient speech windows.
+    pub fn train_few_shot(
+        phrase: &str,
+        pos_windows: Vec<Vec<f32>>,
+        neg_windows: Vec<Vec<f32>>,
+    ) -> Result<Self> {
+        let pos = normalize_windows(pos_windows)?;
+        ensure!(
+            pos.len() >= MIN_ENROLL_TAKES,
+            "need at least {MIN_ENROLL_TAKES} valid voice samples (got {})",
+            pos.len()
+        );
+        let neg = normalize_windows(neg_windows)?;
+        if neg.is_empty() {
+            return Self::from_windows(phrase, pos);
+        }
+
+        let mut w = vec![0.0f32; WINDOW_LEN];
+        let mut b = 0.0f32;
+        let inv_pos = 1.0 / pos.len() as f32;
+        let inv_neg = 1.0 / neg.len() as f32;
+        let lambda = 0.02f32;
+        let lr = 0.85f32;
+
+        let mut dw = vec![0.0f32; WINDOW_LEN];
+        for _epoch in 0..160 {
+            dw.fill(0.0);
+            let mut db = 0.0f32;
+
+            for x in &pos {
+                let p = sigmoid(dot(&w, x) + b);
+                let g = (p - 1.0) * inv_pos;
+                for (dst, &xi) in dw.iter_mut().zip(x.iter()) {
+                    *dst += g * xi;
+                }
+                db += g;
+            }
+            for x in &neg {
+                let p = sigmoid(dot(&w, x) + b);
+                let g = p * inv_neg;
+                for (dst, &xi) in dw.iter_mut().zip(x.iter()) {
+                    *dst += g * xi;
+                }
+                db += g;
+            }
+
+            for i in 0..WINDOW_LEN {
+                w[i] -= lr * (dw[i] + lambda * w[i]);
+            }
+            b -= lr * db;
+        }
+
+        let mut protos = pos.clone();
+        protos.truncate(8);
+
+        let mut profile = Self {
+            phrase: phrase.trim().to_string(),
+            threshold: 0.65,
+            prototypes: protos,
+            linear_weights: Some(w),
+            linear_bias: Some(b),
+            negative_count: neg.len(),
+            is_custom_phrase: !is_default_wake_phrase(phrase),
+        };
+
+        let mut pos_scores: Vec<f32> = pos.iter().map(|x| profile.score(x)).collect();
+        pos_scores.sort_by(|a, b| a.total_cmp(b));
+        let min_pos = pos_scores.get(pos_scores.len() / 10).copied().unwrap_or(0.8);
+        let max_neg = neg
+            .iter()
+            .map(|x| profile.score(x))
+            .fold(0.0f32, f32::max);
+
+        let midpoint = 0.5 * (min_pos + max_neg) + 0.04;
+        profile.threshold = midpoint.max(max_neg + 0.12).clamp(0.55, 0.88);
+        Ok(profile)
+    }
+
+    /// Combined classifier + cosine prototype score in `[0, 1]` (`0.0` for near-silence).
     pub fn score(&self, flat_window: &[f32]) -> f32 {
         if flat_window.len() != WINDOW_LEN {
             return 0.0;
@@ -126,12 +225,37 @@ impl WakeWordProfile {
             return 0.0;
         }
         let inv_norm = norm_sq.sqrt().recip();
-        self.prototypes
+        let cos = self
+            .prototypes
             .iter()
             .map(|proto| dot(proto, flat_window) * inv_norm)
             .fold(f32::NEG_INFINITY, f32::max)
-            .max(0.0)
+            .max(0.0);
+
+        if let (Some(w), Some(b)) = (&self.linear_weights, self.linear_bias) {
+            if w.len() == WINDOW_LEN {
+                let z = dot(w, flat_window) * inv_norm + b;
+                let prob = sigmoid(z);
+                return (0.65 * prob + 0.35 * cos).clamp(0.0, 1.0);
+            }
+        }
+        cos
     }
+}
+
+fn sigmoid(z: f32) -> f32 {
+    1.0 / (1.0 + (-z.clamp(-20.0, 20.0)).exp())
+}
+
+fn normalize_windows(windows: Vec<Vec<f32>>) -> Result<Vec<Vec<f32>>> {
+    let mut protos = Vec::with_capacity(windows.len());
+    for w in windows {
+        ensure!(w.len() == WINDOW_LEN, "expected {WINDOW_LEN} embedding floats, got {}", w.len());
+        if let Some(unit) = l2_normalize(&w) {
+            protos.push(unit);
+        }
+    }
+    Ok(protos)
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
@@ -387,6 +511,73 @@ impl WakeWordDetector {
         WakeWordProfile::from_windows(phrase, windows)
     }
 
+    /// Extracts time/gain-augmented `[16 * 96]` windows from a single positive wake-phrase take.
+    pub fn extract_augmented_windows(&mut self, samples_16k: &[f32]) -> Result<Vec<Vec<f32>>> {
+        let mut windows = Vec::new();
+        if let Some(base) = self.extract_take_window(samples_16k)? {
+            windows.push(base);
+        }
+        let quiet: Vec<f32> = samples_16k.iter().map(|&x| x * 0.82).collect();
+        if quiet.len() > 640 {
+            if let Some(w) = self.extract_take_window(&quiet[320..])? {
+                windows.push(w);
+            }
+        }
+        let mut loud = Vec::with_capacity(samples_16k.len() + 640);
+        loud.extend(samples_16k.iter().map(|&x| (x * 1.18).clamp(-0.98, 0.98)));
+        loud.resize(loud.len() + 640, 0.0);
+        if let Some(w) = self.extract_take_window(&loud)? {
+            windows.push(w);
+        }
+        Ok(windows)
+    }
+
+    /// Extracts non-wake-word sliding `[16 * 96]` windows from ambient noise or normal speech.
+    pub fn extract_negative_windows(&mut self, samples_16k: &[f32]) -> Result<Vec<Vec<f32>>> {
+        self.reset();
+        let mut windows = Vec::new();
+        let mut step_idx = 0usize;
+        for chunk in samples_16k.chunks_exact(STEP_SAMPLES) {
+            let mut arr = [0.0f32; STEP_SAMPLES];
+            arr.copy_from_slice(chunk);
+            let _ = self.step_frame(&arr)?;
+            step_idx += 1;
+            if step_idx % 2 == 0 && self.gate.is_ready() {
+                if let Some(flat) = self.gate.window_flat() {
+                    let norm_sq: f32 = flat.iter().map(|&x| x * x).sum();
+                    if norm_sq >= 1e-6 {
+                        windows.push(flat);
+                        if windows.len() >= 64 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        self.reset();
+        Ok(windows)
+    }
+
+    /// 60-second few-shot enrollment: builds augmented positive windows + ambient/speech negative
+    /// windows and trains a calibrated linear + cosine wake-word classifier purely in Rust.
+    pub fn enroll_few_shot(
+        &mut self,
+        phrase: &str,
+        pos_takes: &[Vec<f32>],
+        neg_audio_16k: &[f32],
+    ) -> Result<WakeWordProfile> {
+        let mut pos_windows = Vec::with_capacity(pos_takes.len() * 3);
+        for take in pos_takes {
+            pos_windows.extend(self.extract_augmented_windows(take)?);
+        }
+        let neg_windows = if neg_audio_16k.len() >= STEP_SAMPLES * 20 {
+            self.extract_negative_windows(neg_audio_16k)?
+        } else {
+            Vec::new()
+        };
+        WakeWordProfile::train_few_shot(phrase, pos_windows, neg_windows)
+    }
+
     /// Feeds 16 kHz mono `f32` samples (arbitrary chunk size) and returns `Some(score)` on wake trigger.
     pub fn push(&mut self, samples_16k: &[f32]) -> Result<Option<f32>> {
         if samples_16k.is_empty() {
@@ -509,6 +700,9 @@ impl WakeWordDetector {
             if proto_score >= profile.threshold {
                 self.gate.start_cooldown();
                 return Ok(Some(proto_score));
+            }
+            if profile.is_custom_phrase {
+                return Ok(None);
             }
         }
 
@@ -686,6 +880,48 @@ mod tests {
         // Negated pattern should score <= 0 (clamped to 0.0).
         let neg: Vec<f32> = base.iter().map(|v| -v).collect();
         assert!(loaded.score(&neg) < loaded.threshold);
+
+        // Legacy profile JSON without new few-shot fields deserializes cleanly.
+        let legacy_json = br#"{"phrase":"hey jarvis","threshold":0.7,"prototypes":[]}"#;
+        let mut legacy_val: serde_json::Value = serde_json::from_slice(legacy_json).unwrap();
+        legacy_val["prototypes"] = serde_json::json!([base]);
+        let parsed: WakeWordProfile = serde_json::from_value(legacy_val).unwrap();
+        assert_eq!(parsed.phrase, "hey jarvis");
+        assert!(parsed.linear_weights.is_none());
+        assert!(parsed.is_custom_phrase || !is_default_wake_phrase(&parsed.phrase));
+    }
+
+    #[test]
+    fn few_shot_training_separates_custom_phrase_from_negative_speech() {
+        let pos1: Vec<f32> = (0..WINDOW_LEN)
+            .map(|i| if i % 4 == 0 { 1.0 } else { 0.05 })
+            .collect();
+        let pos2: Vec<f32> = (0..WINDOW_LEN)
+            .map(|i| if i % 4 == 0 { 0.95 } else { 0.08 })
+            .collect();
+        let pos3: Vec<f32> = (0..WINDOW_LEN)
+            .map(|i| if i % 4 == 0 { 1.05 } else { 0.02 })
+            .collect();
+        let neg1: Vec<f32> = (0..WINDOW_LEN)
+            .map(|i| if i % 4 == 1 { 1.0 } else { -0.1 })
+            .collect();
+        let neg2: Vec<f32> = (0..WINDOW_LEN)
+            .map(|i| if i % 4 == 2 { 1.0 } else { -0.05 })
+            .collect();
+
+        let profile = WakeWordProfile::train_few_shot(
+            "hey nova",
+            vec![pos1.clone(), pos2, pos3],
+            vec![neg1.clone(), neg2.clone()],
+        )
+        .unwrap();
+
+        assert!(profile.is_custom_phrase);
+        assert_eq!(profile.negative_count, 2);
+        assert!(profile.linear_weights.is_some());
+        assert!(profile.score(&pos1) >= profile.threshold);
+        assert!(profile.score(&neg1) < profile.threshold);
+        assert!(profile.score(&neg2) < profile.threshold);
     }
 
     fn wakeword_models_dir() -> Option<std::path::PathBuf> {

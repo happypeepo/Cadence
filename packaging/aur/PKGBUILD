@@ -1,0 +1,25 @@
+# Maintainer: Cadence <https://github.com/happypeepo/Cadence>
+pkgname=cadence-bin
+pkgver=0.3.0
+pkgrel=1
+pkgdesc="100% local offline voice dictation, Draw screen annotation, and meeting Notetaker"
+arch=('x86_64')
+url="https://heycadence.xyz"
+license=('custom:PolyForm-Noncommercial-1.0.0')
+depends=('alsa-lib' 'xdotool' 'libx11' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'fontconfig' 'openssl')
+provides=('cadence')
+conflicts=('cadence')
+source=("https://github.com/happypeepo/Cadence/releases/download/v${pkgver}/Cadence_${pkgver}_x86_64-linux.tar.gz")
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
+
+package() {
+  cd "$srcdir/Cadence_${pkgver}_x86_64-linux"
+  install -Dm755 cadence-desktop "$pkgdir/usr/bin/cadence-desktop"
+  install -Dm755 cadence-gguf-host "$pkgdir/usr/bin/cadence-gguf-host"
+  install -Dm644 models.toml "$pkgdir/usr/lib/cadence-desktop/models.toml"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 OFL.txt "$pkgdir/usr/lib/cadence-desktop/OFL.txt"
+  if [ -f hey_cadence.onnx ]; then
+    install -Dm644 hey_cadence.onnx "$pkgdir/usr/lib/cadence-desktop/hey_cadence.onnx"
+  fi
+}

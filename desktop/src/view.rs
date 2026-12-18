@@ -167,17 +167,23 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
 /// The C, the name, and what the app is doing.
 fn header(app: &Cadence, ui: &mut Ui<'_>) {
     let t = ui.theme();
-    let (colour, state) = match (&app.engine, app.listening(), app.transcribing()) {
+    let wake_label = {
+        let p = app.settings.wake_phrase.trim();
+        if p.is_empty() { "hey Cadence".to_string() } else { p.to_string() }
+    };
+    let ready_wake_text = format!("Ready, microphone open for “{wake_label}”");
+    let (colour, state): (Color, &str) = match (&app.engine, app.listening(), app.transcribing()) {
         (EngineState::Failed(_), ..) => (t.danger, "Speech engine stopped"),
         (EngineState::Starting, ..) => (t.muted_foreground, "Starting"),
         _ if app.draw_active => (t.accent, "Listening · Drawing"),
+        _ if app.privacy_paused_app.is_some() => (t.muted_foreground, "Paused (private app)"),
         _ if app.active_note.as_ref().is_some_and(|n| !n.stopping) => (t.accent, "Taking notes"),
         (_, true, _) => (t.accent, "Listening"),
         (_, _, true) => (t.accent, "Writing it down"),
         _ if app.switching => (t.muted_foreground, "Getting ready"),
         _ if app.calibration != CalibrationState::Idle => (t.accent, "Learning your voice"),
         _ if app.speech.check(app.settings.language.as_deref()).is_err() => (t.danger, "Language needed"),
-        (EngineState::Ready(_), ..) if app.settings.wake_word => (t.accent, "Ready, microphone open for “hey Cadence”"),
+        (EngineState::Ready(_), ..) if app.settings.wake_word => (t.accent, ready_wake_text.as_str()),
         (EngineState::Ready(_), ..) => (t.accent, "Ready"),
     };
     let bar = ui.title_bar_insets();
@@ -357,8 +363,17 @@ fn prompt(app: &Cadence, keys: &str) -> String {
     let hold = app.settings.mode == Mode::Hold;
     match (&app.engine, &app.calibration) {
         (_, CalibrationState::Preparing) => "Getting ready to learn your voice…".into(),
-        (_, CalibrationState::Listening { done, total, hint }) => format!("{hint} ({} of {total})", done + 1),
-        (_, CalibrationState::Saving) => "Saving your voice profile…".into(),
+        (_, CalibrationState::Listening { phrase, done, total, hint }) => {
+            format!("{hint} (“{phrase}” · {} of {total})", done + 1)
+        }
+        (_, CalibrationState::NegativeSpeech { remaining_s, hint }) => {
+            format!("{hint} ({remaining_s}s left)")
+        }
+        (_, CalibrationState::Saving) => "Training your wake-word profile locally…".into(),
+        (_, CalibrationState::Verifying { phrase, score, passed }) => match (passed, score) {
+            (true, Some(sc)) => format!("Verified “{phrase}” ({:.0}% match)!", sc * 100.0),
+            _ => format!("Say “{phrase}” once to verify…"),
+        },
         _ if app.listening() && hold => format!("Listening. Let go of {keys} to finish."),
         _ if app.listening() => format!("Listening. Press {keys} to finish."),
         _ if app.transcribing() => "Turning speech into text…".into(),
@@ -366,7 +381,13 @@ fn prompt(app: &Cadence, keys: &str) -> String {
         (EngineState::Starting, _) => app.note.as_deref().map_or_else(|| "Loading the speech model…".into(), capital),
         (EngineState::Failed(_), _) => "Dictation is off until the speech engine runs.".into(),
         _ => {
-            let wake = if app.settings.wake_word { "Say “hey Cadence”, or " } else { "" };
+            let p = app.settings.wake_phrase.trim();
+            let phrase = if p.is_empty() { "hey Cadence" } else { p };
+            let wake = if app.settings.wake_word {
+                format!("Say “{phrase}”, or ")
+            } else {
+                String::new()
+            };
             let text = format!("{wake}{} {keys} and talk.", if hold { "hold" } else { "press" });
             capital(&text)
         }
@@ -818,23 +839,38 @@ fn advanced_settings(app: &mut Cadence, ui: &mut Ui<'_>, next: &mut crate::Setti
         toggle(ui, "Clipboard in snippets", "Lets your snippets include what you last copied.", &mut next.allow_clipboard_snippets);
     });
     card(ui, "Hands-free", |ui| {
-        toggle(ui, "Listen for “hey Cadence”", "Keeps the microphone open.", &mut next.wake_word);
-        let (status, busy) = match &app.calibration {
-            CalibrationState::Idle if app.wake_calibrated => (format!("Learned from {ENROLL_TAKES} samples."), false),
-            CalibrationState::Idle => ("Not set up. Downloads voice files and saves a profile on this computer.".into(), false),
-            CalibrationState::Preparing => ("Getting the voice files ready…".into(), true),
-            CalibrationState::Listening { done, total, .. } => (format!("Sample {} of {total}…", done + 1), true),
-            CalibrationState::Saving => ("Saving…".into(), false),
+        let phrase = {
+            let p = next.wake_phrase.trim();
+            if p.is_empty() { "hey cadence" } else { p }
         };
-        setting(ui, "Your voice", &status, |ui| {
+        let listen_title = format!("Listen for “{phrase}”");
+        toggle(ui, &listen_title, "Keeps the microphone open (bundled ONNX default or your custom 60s enrolled phrase).", &mut next.wake_word);
+        setting(ui, "Custom wake phrase", "Set any phrase, then enroll your voice in 60s.", |ui| {
+            ui.text_input(&mut next.wake_phrase)
+                .placeholder("hey cadence")
+                .w(CONTROL_WIDTH);
+        });
+        let (status, busy) = match &app.calibration {
+            CalibrationState::Idle if app.wake_calibrated => (format!("Enrolled ({ENROLL_TAKES} takes + room calibration)."), false),
+            CalibrationState::Idle => ("Defaults to bundled “hey cadence”. Enroll in 60s for your voice or a custom phrase.".into(), false),
+            CalibrationState::Preparing => ("Getting the voice files ready…".into(), true),
+            CalibrationState::Listening { phrase, done, total, .. } => (format!("Step 1/3 · Say “{phrase}” ({} of {total})…", done + 1), true),
+            CalibrationState::NegativeSpeech { remaining_s, .. } => (format!("Step 2/3 · Speak normally / pause ({remaining_s}s left)…"), true),
+            CalibrationState::Saving => ("Training personal wake classifier locally…".into(), false),
+            CalibrationState::Verifying { phrase, passed, .. } => {
+                let s = if *passed { format!("Verified “{phrase}”!") } else { format!("Step 3/3 · Say “{phrase}” once to verify…") };
+                (s, true)
+            }
+        };
+        setting(ui, "60s voice enrollment", &status, |ui| {
             if busy {
                 if ui.button("Cancel").small().aria_label("Cancel voice setup").clicked() { app.cancel_calibration(); }
             } else if app.calibration == CalibrationState::Idle {
-                if ui.button(if app.wake_calibrated { "Redo" } else { "Set up" }).small().aria_label("Set up your voice").clicked() { app.start_calibration(); }
+                if ui.button(if app.wake_calibrated { "Redo (60s)" } else { "Enroll (60s)" }).small().aria_label("Enroll wake phrase in 60 seconds").clicked() { app.start_calibration(); }
                 if app.wake_calibrated && ui.button("Clear").ghost().small().aria_label("Clear your voice profile").clicked() { app.clear_calibration(); }
             }
         });
-        toggle(ui, "Voice commands", "Only switches language or turns off “hey Cadence”.", &mut next.commands);
+        toggle(ui, "Voice commands", "Only switches language or turns off wake listening.", &mut next.commands);
     });
     card(ui, "Sound and startup", |ui| {
         toggle(ui, "Sound cues", "", &mut next.sound_cues);
@@ -846,6 +882,91 @@ fn advanced_settings(app: &mut Cadence, ui: &mut Ui<'_>, next: &mut crate::Setti
         if next.engine == "nano-q3" {
             toggle(ui, "Boost quiet speech", "Experimental. May also make background noise louder.", &mut next.quiet_gain);
         }
+    });
+    card(ui, "Privacy blacklist", |ui| {
+        toggle(
+            ui,
+            "Pause automatically in private apps",
+            "Skips history & notes logging, pauses “hey Cadence”, and blocks AI/BYOK rewrites in password managers and blacklisted apps.",
+            &mut next.privacy_blacklist_enabled,
+        );
+        if next.privacy_blacklist_enabled {
+            toggle(
+                ui,
+                "Detect private browser windows",
+                "Also matches Incognito, Private Browsing, and InPrivate window titles.",
+                &mut next.privacy_block_private_windows,
+            );
+            if let Some(ref paused_app) = app.privacy_paused_app {
+                ui.text(format_args!("Privacy pause active for {paused_app}."))
+                    .muted()
+                    .text_sm();
+            }
+            next.privacy_blacklist.retain(|entry| {
+                let mut keep = true;
+                ui.key(entry, |ui| setting(ui, entry, "Custom rule", |ui| {
+                    keep = !icon_button(ui, IconName::Close, &format!("Remove {entry} from privacy blacklist"), true);
+                }));
+                keep
+            });
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.text_input(&mut app.privacy_input)
+                    .placeholder("App name, bundle ID, or window keyword (e.g. Bitwarden)")
+                    .w_fill();
+                let entry = app.privacy_input.trim();
+                let duplicate = next.privacy_blacklist.iter().any(|x| x.eq_ignore_ascii_case(entry));
+                if ui.button("Add")
+                    .aria_label("Add app to privacy blacklist")
+                    .disabled(entry.is_empty() || duplicate || entry.len() > 120)
+                    .clicked()
+                {
+                    next.privacy_blacklist.push(entry.to_string());
+                    app.privacy_input.clear();
+                }
+            });
+        }
+    });
+    card(ui, "Updates", |ui| {
+        let ver = env!("CARGO_PKG_VERSION");
+        let status_text = match &app.update_state {
+            crate::updater::UpdateState::Idle => format!("Version {ver}. Checks only on request or if opted in."),
+            crate::updater::UpdateState::Checking => "Checking GitHub Releases…".into(),
+            crate::updater::UpdateState::UpToDate(latest) => format!("Up to date (v{ver}, latest v{latest})."),
+            crate::updater::UpdateState::Available(info) => {
+                format!("Update {} available ({:.1} MB, SHA-256 verified).", info.tag, info.asset.size as f64 / 1_000_000.0)
+            }
+            crate::updater::UpdateState::Downloading(pct) => {
+                format!("Downloading verified installer… {:.0}%", pct * 100.0)
+            }
+            crate::updater::UpdateState::Downloaded(path) => {
+                format!("Verified & saved to {}", path.file_name().and_then(|s| s.to_str()).unwrap_or("installer"))
+            }
+            crate::updater::UpdateState::Error(e) => format!("Update check failed: {e}"),
+        };
+        setting(ui, "Cadence updates", &status_text, |ui| match &app.update_state {
+            crate::updater::UpdateState::Available(_) => {
+                if ui.button("Download & install").small().clicked() {
+                    app.install_update();
+                }
+            }
+            crate::updater::UpdateState::Downloaded(_) => {
+                if ui.button("Open installer").small().clicked() {
+                    app.open_downloaded_update();
+                }
+            }
+            crate::updater::UpdateState::Checking | crate::updater::UpdateState::Downloading(_) => {}
+            _ => {
+                if ui.button("Check now").small().clicked() {
+                    app.check_for_updates();
+                }
+            }
+        });
+        toggle(
+            ui,
+            "Check automatically on launch",
+            "Off by default so Cadence stays offline until you opt in.",
+            &mut next.auto_check_updates,
+        );
     });
     card(ui, "Other apps and agents", |ui| {
         toggle(ui, "Let other apps control Cadence", "Applies to every app and agent running under your account.", &mut next.ipc_enabled);
@@ -926,6 +1047,11 @@ fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>) {
                 .as_ref()
                 .is_some_and(|(cid, at)| cid == &id && at.elapsed() < Duration::from_millis(1500));
 
+            let mut start_learn = false;
+            let mut promote_cand: Option<crate::learn::LearnCandidate> = None;
+            let mut dismiss_cand: Option<crate::learn::LearnCandidate> = None;
+            let mut cancel_learn = false;
+
             ui.key(&id, |ui| card(ui, "", |ui| {
                 ui.text(if text.is_empty() { "No speech heard." } else { text }).line_height(21).selectable();
                 if entry.clip_file.is_some() && !entry.clip_complete() {
@@ -1001,6 +1127,29 @@ fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>) {
                     }
                 }
 
+                if app.tools.learn.is_editing(&id) {
+                    let existing: Vec<crate::dictionary::ReplacementRule> = app.dictionary.replacements().iter()
+                        .chain(app.dictionary.workspace_overlay())
+                        .cloned()
+                        .collect();
+                    ui.text("Edit words below, then confirm each spelling to add it to Dictionary.").text_sm().muted();
+                    ui.text_input(&mut app.tools.learn.draft).w_fill();
+                    let candidates = app.tools.learn.candidates(&existing);
+                    for cand in candidates {
+                        ui.row().gap(6).items_center().children(|ui| {
+                            if ui.button(format_args!("Learn {} → {}", cand.from, cand.to)).small().clicked() {
+                                promote_cand = Some(cand.clone());
+                            }
+                            if ui.button("Dismiss").ghost().small().clicked() {
+                                dismiss_cand = Some(cand.clone());
+                            }
+                        });
+                    }
+                    if ui.button("Done").ghost().small().clicked() {
+                        cancel_learn = true;
+                    }
+                }
+
                 ui.row().w_fill().gap(4).items_center().children(|ui| {
                     let mut meta = format!("{}, {}", format_timestamp_ms(entry.created_at_ms), engine_name(entry.effective_engine()));
                     if let Some(code) = entry.effective_language() {
@@ -1016,6 +1165,11 @@ fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>) {
                     ui.text(meta).muted().text_sm().truncate().w(Sizing::FILL);
                     if app.retranscribing_id.as_deref() == Some(id.as_str()) {
                         ui.text("Trying again…").text_color(t.accent).text_sm();
+                    }
+                    if app.settings.dictionary && !text.is_empty() && !app.tools.learn.is_editing(&id)
+                        && ui.button("Learn").small().clicked()
+                    {
+                        start_learn = true;
                     }
                     if ui.button(if copied { "Copied" } else { "Copy" }).small().clicked() {
                         ui.copy_text(text);
@@ -1033,10 +1187,25 @@ fn draw_history(app: &mut Cadence, ui: &mut Ui<'_>) {
                         }
                     }
                     if icon_button(ui, IconName::Trash, "Delete", true) {
+                        if app.tools.learn.is_editing(&id) {
+                            app.tools.learn.cancel();
+                        }
                         app.delete_history_entry(&id);
                     }
                 });
             }));
+            if start_learn {
+                app.tools.learn.start(&id, text);
+            }
+            if let Some(cand) = promote_cand {
+                app.promote_learned_candidate(&cand);
+            }
+            if let Some(cand) = dismiss_cand {
+                app.tools.learn.dismiss(&cand);
+            }
+            if cancel_learn {
+                app.tools.learn.cancel();
+            }
         }
     });
 }
@@ -1163,6 +1332,12 @@ fn screen_and_notes_settings(app: &mut Cadence, ui: &mut Ui<'_>, next: &mut crat
             &mut next.notetaker_enabled,
         );
         if next.notetaker_enabled {
+            toggle(
+                ui,
+                "Capture meeting / system audio",
+                "Also capture remote callers (Zoom, Google Meet, Teams) locally and label Me vs Remote. Inform participants before recording.",
+                &mut next.notetaker_system_audio,
+            );
             toggle(
                 ui,
                 "Auto-capture screenshots",
@@ -1314,6 +1489,12 @@ fn draw_notes(app: &mut Cadence, ui: &mut Ui<'_>) {
                     next.notetaker_auto_screenshots = auto;
                     app.apply(next);
                 }
+                let mut sys_audio = app.settings.notetaker_system_audio;
+                if ui.switch(&mut sys_audio, "System audio").clicked() {
+                    let mut next = app.settings.clone();
+                    next.notetaker_system_audio = sys_audio;
+                    app.apply(next);
+                }
                 ui.spacer();
                 let (n_count, s_count, bytes) = app.note_disk_usage;
                 if n_count > 0 {
@@ -1325,6 +1506,11 @@ fn draw_notes(app: &mut Cadence, ui: &mut Ui<'_>) {
                     }
                 }
             });
+            if app.settings.notetaker_system_audio {
+                ui.text("System audio capture is 100% local (Me vs Remote). Remind meeting participants before recording.")
+                    .muted()
+                    .text_sm();
+            }
             ui.text_input(&mut app.note_query)
                 .placeholder("Search notes, transcripts, and thoughts")
                 .icon(IconName::Search)
@@ -1587,6 +1773,9 @@ fn draw_note_detail(app: &mut Cadence, ui: &mut Ui<'_>, mut note: NoteSession) {
                                 card(ui, "", |ui| {
                                     ui.row().w_fill().gap(8).children(|ui| {
                                         ui.badge(format_offset(seg.offset_s)).primary();
+                                        if let Some(sp) = seg.speaker {
+                                            ui.badge(sp.label());
+                                        }
                                         ui.text(&seg.text).selectable().w(Sizing::FILL);
                                     });
                                     for sh in shots {
@@ -1912,6 +2101,7 @@ mod tests {
                 end_s: 12.0,
                 text: "Weekly signups grew 32% in May.".into(),
                 raw_text: "Weekly signups grew 32% in May.".into(),
+                speaker: Some(crate::notetaker::Speaker::Me),
             }],
             screenshots: vec![crate::notetaker::NoteShot {
                 id: "shot-1".into(),
