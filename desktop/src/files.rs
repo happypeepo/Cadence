@@ -206,7 +206,12 @@ fn decode_with_afconvert(path: &Path) -> Result<Box<dyn Read>> {
 }
 
 fn decode_with_ffmpeg(path: &Path) -> Result<Box<dyn Read>> {
-    let mut child = Command::new("ffmpeg")
+    // An app opened from Finder gets PATH=/usr/bin:/bin:/usr/sbin:/sbin, which misses Homebrew.
+    let ffmpeg = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
+        .into_iter()
+        .find(|p| cfg!(target_os = "macos") && Path::new(p).is_file())
+        .unwrap_or("ffmpeg");
+    let mut child = Command::new(ffmpeg)
         .args(["-v", "error", "-nostdin", "-i"])
         .arg(path)
         .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"])
