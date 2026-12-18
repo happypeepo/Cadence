@@ -1,0 +1,134 @@
+{
+  "engine": "best-q1 (cadence-engine-host MLX GPU)",
+  "model": "best-q1 (local weights)",
+  "target_n": 100,
+  "measured_at": "2026-12-13 17:10:53",
+  "datasets": {
+    "fleurs_en": {
+      "repo": "google/fleurs",
+      "config": "en_us",
+      "split": "test",
+      "stride": 1,
+      "n": 100,
+      "total_ref_words": 2072,
+      "total_errors": 299,
+      "wer_pct": 14.43,
+      "ci95": [
+        11.38,
+        17.7
+      ],
+      "median_latency_ms": 95.8,
+      "p95_latency_ms": 148.6,
+      "median_audio_s": 9.39,
+      "total_audio_s": 953.9,
+      "total_compute_s": 9.94,
+      "rtfx": 96.0,
+      "wall_s": 10.0
+    },
+    "librispeech_clean": {
+      "repo": "hf-audio/esb-datasets-test-only-sorted",
+      "config": "librispeech",
+      "split": "test.clean",
+      "stride": 3,
+      "n": 100,
+      "total_ref_words": 4403,
+      "total_errors": 143,
+      "wer_pct": 3.25,
+      "ci95": [
+        2.52,
+        4.15
+      ],
+      "median_latency_ms": 167.0,
+      "p95_latency_ms": 230.0,
+      "median_audio_s": 16.34,
+      "total_audio_s": 1714.3,
+      "total_compute_s": 17.36,
+      "rtfx": 98.8,
+      "wall_s": 17.5
+    },
+    "librispeech_other": {
+      "repo": "hf-audio/esb-datasets-test-only-sorted",
+      "config": "librispeech",
+      "split": "test.other",
+      "stride": 3,
+      "n": 100,
+      "total_ref_words": 4352,
+      "total_errors": 415,
+      "wer_pct": 9.54,
+      "ci95": [
+        8.05,
+        11.05
+      ],
+      "median_latency_ms": 164.3,
+      "p95_latency_ms": 230.2,
+      "median_audio_s": 15.34,
+      "total_audio_s": 1591.6,
+      "total_compute_s": 17.05,
+      "rtfx": 93.3,
+      "wall_s": 17.2
+    },
+    "common_voice_en": {
+      "repo": "hf-audio/esb-datasets-test-only-sorted",
+      "config": "common_voice",
+      "split": "test",
+      "stride": 3,
+      "n": 100,
+      "total_ref_words": 1265,
+      "total_errors": 328,
+      "wer_pct": 25.93,
+      "ci95": [
+        19.85,
+        32.18
+      ],
+      "median_latency_ms": 100.6,
+      "p95_latency_ms": 151.3,
+      "median_audio_s": 10.62,
+      "total_audio_s": 1215.8,
+      "total_compute_s": 10.64,
+      "rtfx": 114.3,
+      "wall_s": 10.7
+    },
+    "ami": {
+      "repo": "hf-audio/esb-datasets-test-only-sorted",
+      "config": "ami",
+      "split": "test",
+      "stride": 3,
+      "n": 100,
+      "total_ref_words": 2862,
+      "total_errors": 372,
+      "wer_pct": 13.0,
+      "ci95": [
+        10.7,
+        15.42
+      ],
+      "median_latency_ms": 123.0,
+      "p95_latency_ms": 181.8,
+      "median_audio_s": 10.82,
+      "total_audio_s": 1183.3,
+      "total_compute_s": 12.75,
+      "rtfx": 92.8,
+      "wall_s": 12.9
+    },
+    "earnings22": {
+      "repo": "hf-audio/esb-datasets-test-only-sorted",
+      "config": "earnings22",
+      "split": "test",
+      "stride": 3,
+      "n": 100,
+      "total_ref_words": 3909,
+      "total_errors": 721,
+      "wer_pct": 18.44,
+      "ci95": [
+        15.59,
+        21.14
+      ],
+      "median_latency_ms": 169.2,
+      "p95_latency_ms": 225.1,
+      "median_audio_s": 15.96,
+      "total_audio_s": 1679.6,
+      "total_compute_s": 17.33,
+      "rtfx": 96.9,
+      "wall_s": 17.5
+    }
+  }
+}

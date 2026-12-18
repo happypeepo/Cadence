@@ -109,7 +109,7 @@ Removing the weights used for timestamps reduced the GGUF model from `282.05 MB`
   <img alt="Pipeline Subsystems and Bundle Scorecard" src="docs/assets/charts/subsystems-light.svg" />
 </picture>
 
-- **Full tables & methodology:** [`docs/q3-700.csv`](docs/q3-700.csv) · [`results/public_bench.json`](results/public_bench.json) · [`results/step2_report.md`](results/step2_report.md) · [`results/apple_host_report.md`](results/apple_host_report.md) · [`docs/step1_analysis.md`](docs/step1_analysis.md) · [`CONTRIBUTING.md#measurements`](CONTRIBUTING.md#measurements)
+- **Full tables & methodology:** [`docs/quant_report.md`](docs/quant_report.md) · [`results/quant_holdout.json`](results/quant_holdout.json) · [`results/quant_experiments.jsonl`](results/quant_experiments.jsonl) · [`docs/q3-700.csv`](docs/q3-700.csv) · [`results/public_bench.json`](results/public_bench.json) · [`docs/v0.2.1.md`](docs/v0.2.1.md) · [`results/apple_host_report.md`](results/apple_host_report.md) · [`CONTRIBUTING.md#measurements`](CONTRIBUTING.md#measurements)
 
 </details>
 
