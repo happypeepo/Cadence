@@ -39,6 +39,7 @@ pub struct Settings {
     pub remove_restarts: bool,
     pub dev_syntax: bool,
     pub wake_word: bool,
+    pub wake_phrase: String,
     pub dictionary: bool,
     pub sound_cues: bool,
     pub sound_volume: f32,
@@ -98,6 +99,7 @@ impl Default for Settings {
             remove_restarts: false,
             dev_syntax: false,
             wake_word: false,
+            wake_phrase: "hey cadence".into(),
             dictionary: true,
             sound_cues: true,
             sound_volume: 0.35,
@@ -382,6 +384,7 @@ mod tests {
         assert!(!defaults.allow_clipboard_snippets && !defaults.allow_history_read && !defaults.notetaker_system_audio);
         assert!(!defaults.allow_vocabulary_read && !defaults.allow_vocabulary_write);
         assert!(!defaults.draw_enabled && !defaults.notetaker_enabled && !defaults.allow_notes_read);
+        assert_eq!(defaults.wake_phrase, "hey cadence");
         assert!(defaults.privacy_blacklist_enabled && defaults.privacy_block_private_windows);
         assert!(defaults.privacy_blacklist.is_empty());
         assert_eq!(defaults.draw_hotkey, "Control+Alt+KeyD");

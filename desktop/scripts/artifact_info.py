@@ -23,6 +23,7 @@ def sha256(path):
 def check_bundle(directory, manifest, platform):
     """Inspect unpacked contents, including all native hosts, before distributing."""
     expected = sha256(manifest)
+    expected_ww = sha256(ROOT / "desktop/assets/hey_cadence.onnx")
     if platform == "mac":
         binaries = directory / "Contents/MacOS"
         resources = directory / "Contents/Resources"
@@ -32,6 +33,9 @@ def check_bundle(directory, manifest, platform):
         if (binaries / "mlx.metallib").exists():
             raise ValueError("mlx.metallib must be in Resources only")
         actual = resources / "models.toml"
+        ww = next((p for p in (resources / "assets/hey_cadence.onnx", resources / "hey_cadence.onnx") if p.is_file()), None)
+        if ww is None:
+            raise ValueError(f"Missing hey_cadence.onnx in {resources}")
     elif platform in ("windows", "linux"):
         def find(name):
             files = [path for path in directory.rglob(name) if path.is_file()]
@@ -43,8 +47,11 @@ def check_bundle(directory, manifest, platform):
         for name in ("cadence-desktop", "cadence-gguf-host"):
             sha256(find(name + ext))
         actual = find("models.toml")
+        ww = find("hey_cadence.onnx")
     else:
         raise ValueError(f"Unknown platform {platform}")
+    if sha256(ww) != expected_ww:
+        raise ValueError("Packaged hey_cadence.onnx differs from desktop/assets/hey_cadence.onnx")
     if sha256(actual.with_name("LICENSE")) != sha256(ROOT / "LICENSE"):
         raise ValueError("Packaged license differs from the source")
     if sha256(actual) != expected:

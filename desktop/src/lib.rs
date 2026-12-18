@@ -125,8 +125,10 @@ pub struct ActiveNotetaker {
 pub enum CalibrationState {
     Idle,
     Preparing,
-    Listening { done: usize, total: usize, hint: String },
+    Listening { phrase: String, done: usize, total: usize, hint: String },
+    NegativeSpeech { remaining_s: u64, hint: String },
     Saving,
+    Verifying { phrase: String, score: Option<f32>, passed: bool },
 }
 
 pub const LANGUAGES: [&str; 14] = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"];
@@ -1291,6 +1293,14 @@ impl Cadence {
         self.calibration = CalibrationState::Preparing;
 
         let mic = self.settings.microphone.clone();
+        let phrase = {
+            let trimmed = self.settings.wake_phrase.trim();
+            if trimmed.is_empty() {
+                "hey cadence".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
         let send = self.send();
 
         std::thread::spawn(move || {
@@ -1311,9 +1321,10 @@ impl Cadence {
                 let rec = capture::start(mic.as_deref())?;
 
                 let mut takes: Vec<Vec<f32>> = Vec::with_capacity(ENROLL_TAKES);
-                let mut hint = "say \"hey cadence\" clearly…".to_string();
+                let mut hint = format!("Say “{phrase}” clearly…");
                 while takes.len() < ENROLL_TAKES && !stop.load(Ordering::Relaxed) {
                     send(Msg::CalibrationProgress(gen, CalibrationState::Listening {
+                        phrase: phrase.clone(),
                         done: takes.len(),
                         total: ENROLL_TAKES,
                         hint: hint.clone(),
@@ -1321,17 +1332,62 @@ impl Cadence {
                     let _ = rec.drain_16k();
                     if let Some(take) = capture_calibration_take(&rec, &mut vad, &stop)? {
                         takes.push(take);
-                        hint = "nice — say \"hey cadence\" again…".to_string();
+                        hint = format!("Nice — say “{phrase}” again…");
                     } else {
-                        hint = "didn't catch that — say \"hey cadence\" again…".to_string();
+                        hint = format!("Didn't catch that — say “{phrase}” again…");
                     }
                 }
+
+                // Stage 2: capture 5 seconds of normal speech / room noise for negative calibration.
+                let mut neg_audio = Vec::with_capacity(16_000 * 5);
+                for sec in (1..=5u64).rev() {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    send(Msg::CalibrationProgress(gen, CalibrationState::NegativeSpeech {
+                        remaining_s: sec,
+                        hint: "Speak a normal sentence or pause quietly for room calibration…".into(),
+                    }));
+                    let end = Instant::now() + Duration::from_secs(1);
+                    while Instant::now() < end && !stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(40));
+                        neg_audio.extend_from_slice(&rec.drain_16k());
+                    }
+                }
+
                 let _ = rec.finish();
                 if stop.load(Ordering::Relaxed) {
                     anyhow::bail!("cancelled");
                 }
                 send(Msg::CalibrationProgress(gen, CalibrationState::Saving));
-                extractor.enroll_from_takes("hey cadence", &takes)
+                let profile = extractor.enroll_few_shot(&phrase, &takes, &neg_audio)?;
+
+                // Stage 3: brief live 1-shot confirmation test (non-blocking if silent).
+                if let Ok(verify_rec) = capture::start(mic.as_deref()) {
+                    send(Msg::CalibrationProgress(gen, CalibrationState::Verifying {
+                        phrase: phrase.clone(),
+                        score: None,
+                        passed: false,
+                    }));
+                    let _ = verify_rec.drain_16k();
+                    if let Ok(Some(test_take)) = capture_calibration_take(&verify_rec, &mut vad, &stop) {
+                        if let Ok(Some(win)) = extractor.extract_take_window(&test_take) {
+                            let sc = profile.score(&win);
+                            let passed = sc >= profile.threshold;
+                            send(Msg::CalibrationProgress(gen, CalibrationState::Verifying {
+                                phrase: phrase.clone(),
+                                score: Some(sc),
+                                passed,
+                            }));
+                            if passed {
+                                std::thread::sleep(Duration::from_millis(700));
+                            }
+                        }
+                    }
+                    let _ = verify_rec.finish();
+                }
+
+                Ok(profile)
             })();
             send(Msg::CalibrationDone(gen, res.map_err(|e| format!("{e:#}"))));
         });
@@ -4126,7 +4182,15 @@ mod tests {
         assert_eq!(app.calibration, CalibrationState::Idle);
         assert_eq!(app.calibration_gen, 2);
 
-        app.handle_state(Msg::CalibrationDone(1, Ok(WakeWordProfile { phrase: "old".into(), threshold: 0.5, prototypes: vec![] })));
+        app.handle_state(Msg::CalibrationDone(
+            1,
+            Ok(WakeWordProfile {
+                phrase: "old".into(),
+                threshold: 0.5,
+                prototypes: vec![],
+                ..Default::default()
+            }),
+        ));
         assert!(!app.wake_calibrated);
     }
 

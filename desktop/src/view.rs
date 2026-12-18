@@ -167,7 +167,12 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
 /// The C, the name, and what the app is doing.
 fn header(app: &Cadence, ui: &mut Ui<'_>) {
     let t = ui.theme();
-    let (colour, state) = match (&app.engine, app.listening(), app.transcribing()) {
+    let wake_label = {
+        let p = app.settings.wake_phrase.trim();
+        if p.is_empty() { "hey Cadence".to_string() } else { p.to_string() }
+    };
+    let ready_wake_text = format!("Ready, microphone open for “{wake_label}”");
+    let (colour, state): (Color, &str) = match (&app.engine, app.listening(), app.transcribing()) {
         (EngineState::Failed(_), ..) => (t.danger, "Speech engine stopped"),
         (EngineState::Starting, ..) => (t.muted_foreground, "Starting"),
         _ if app.draw_active => (t.accent, "Listening · Drawing"),
@@ -178,7 +183,7 @@ fn header(app: &Cadence, ui: &mut Ui<'_>) {
         _ if app.switching => (t.muted_foreground, "Getting ready"),
         _ if app.calibration != CalibrationState::Idle => (t.accent, "Learning your voice"),
         _ if app.speech.check(app.settings.language.as_deref()).is_err() => (t.danger, "Language needed"),
-        (EngineState::Ready(_), ..) if app.settings.wake_word => (t.accent, "Ready, microphone open for “hey Cadence”"),
+        (EngineState::Ready(_), ..) if app.settings.wake_word => (t.accent, ready_wake_text.as_str()),
         (EngineState::Ready(_), ..) => (t.accent, "Ready"),
     };
     let bar = ui.title_bar_insets();
@@ -358,8 +363,17 @@ fn prompt(app: &Cadence, keys: &str) -> String {
     let hold = app.settings.mode == Mode::Hold;
     match (&app.engine, &app.calibration) {
         (_, CalibrationState::Preparing) => "Getting ready to learn your voice…".into(),
-        (_, CalibrationState::Listening { done, total, hint }) => format!("{hint} ({} of {total})", done + 1),
-        (_, CalibrationState::Saving) => "Saving your voice profile…".into(),
+        (_, CalibrationState::Listening { phrase, done, total, hint }) => {
+            format!("{hint} (“{phrase}” · {} of {total})", done + 1)
+        }
+        (_, CalibrationState::NegativeSpeech { remaining_s, hint }) => {
+            format!("{hint} ({remaining_s}s left)")
+        }
+        (_, CalibrationState::Saving) => "Training your wake-word profile locally…".into(),
+        (_, CalibrationState::Verifying { phrase, score, passed }) => match (passed, score) {
+            (true, Some(sc)) => format!("Verified “{phrase}” ({:.0}% match)!", sc * 100.0),
+            _ => format!("Say “{phrase}” once to verify…"),
+        },
         _ if app.listening() && hold => format!("Listening. Let go of {keys} to finish."),
         _ if app.listening() => format!("Listening. Press {keys} to finish."),
         _ if app.transcribing() => "Turning speech into text…".into(),
@@ -367,7 +381,13 @@ fn prompt(app: &Cadence, keys: &str) -> String {
         (EngineState::Starting, _) => app.note.as_deref().map_or_else(|| "Loading the speech model…".into(), capital),
         (EngineState::Failed(_), _) => "Dictation is off until the speech engine runs.".into(),
         _ => {
-            let wake = if app.settings.wake_word { "Say “hey Cadence”, or " } else { "" };
+            let p = app.settings.wake_phrase.trim();
+            let phrase = if p.is_empty() { "hey Cadence" } else { p };
+            let wake = if app.settings.wake_word {
+                format!("Say “{phrase}”, or ")
+            } else {
+                String::new()
+            };
             let text = format!("{wake}{} {keys} and talk.", if hold { "hold" } else { "press" });
             capital(&text)
         }
@@ -819,23 +839,38 @@ fn advanced_settings(app: &mut Cadence, ui: &mut Ui<'_>, next: &mut crate::Setti
         toggle(ui, "Clipboard in snippets", "Lets your snippets include what you last copied.", &mut next.allow_clipboard_snippets);
     });
     card(ui, "Hands-free", |ui| {
-        toggle(ui, "Listen for “hey Cadence”", "Keeps the microphone open.", &mut next.wake_word);
-        let (status, busy) = match &app.calibration {
-            CalibrationState::Idle if app.wake_calibrated => (format!("Learned from {ENROLL_TAKES} samples."), false),
-            CalibrationState::Idle => ("Not set up. Downloads voice files and saves a profile on this computer.".into(), false),
-            CalibrationState::Preparing => ("Getting the voice files ready…".into(), true),
-            CalibrationState::Listening { done, total, .. } => (format!("Sample {} of {total}…", done + 1), true),
-            CalibrationState::Saving => ("Saving…".into(), false),
+        let phrase = {
+            let p = next.wake_phrase.trim();
+            if p.is_empty() { "hey cadence" } else { p }
         };
-        setting(ui, "Your voice", &status, |ui| {
+        let listen_title = format!("Listen for “{phrase}”");
+        toggle(ui, &listen_title, "Keeps the microphone open (bundled ONNX default or your custom 60s enrolled phrase).", &mut next.wake_word);
+        setting(ui, "Custom wake phrase", "Set any phrase, then enroll your voice in 60s.", |ui| {
+            ui.text_input(&mut next.wake_phrase)
+                .placeholder("hey cadence")
+                .w(CONTROL_WIDTH);
+        });
+        let (status, busy) = match &app.calibration {
+            CalibrationState::Idle if app.wake_calibrated => (format!("Enrolled ({ENROLL_TAKES} takes + room calibration)."), false),
+            CalibrationState::Idle => ("Defaults to bundled “hey cadence”. Enroll in 60s for your voice or a custom phrase.".into(), false),
+            CalibrationState::Preparing => ("Getting the voice files ready…".into(), true),
+            CalibrationState::Listening { phrase, done, total, .. } => (format!("Step 1/3 · Say “{phrase}” ({} of {total})…", done + 1), true),
+            CalibrationState::NegativeSpeech { remaining_s, .. } => (format!("Step 2/3 · Speak normally / pause ({remaining_s}s left)…"), true),
+            CalibrationState::Saving => ("Training personal wake classifier locally…".into(), false),
+            CalibrationState::Verifying { phrase, passed, .. } => {
+                let s = if *passed { format!("Verified “{phrase}”!") } else { format!("Step 3/3 · Say “{phrase}” once to verify…") };
+                (s, true)
+            }
+        };
+        setting(ui, "60s voice enrollment", &status, |ui| {
             if busy {
                 if ui.button("Cancel").small().aria_label("Cancel voice setup").clicked() { app.cancel_calibration(); }
             } else if app.calibration == CalibrationState::Idle {
-                if ui.button(if app.wake_calibrated { "Redo" } else { "Set up" }).small().aria_label("Set up your voice").clicked() { app.start_calibration(); }
+                if ui.button(if app.wake_calibrated { "Redo (60s)" } else { "Enroll (60s)" }).small().aria_label("Enroll wake phrase in 60 seconds").clicked() { app.start_calibration(); }
                 if app.wake_calibrated && ui.button("Clear").ghost().small().aria_label("Clear your voice profile").clicked() { app.clear_calibration(); }
             }
         });
-        toggle(ui, "Voice commands", "Only switches language or turns off “hey Cadence”.", &mut next.commands);
+        toggle(ui, "Voice commands", "Only switches language or turns off wake listening.", &mut next.commands);
     });
     card(ui, "Sound and startup", |ui| {
         toggle(ui, "Sound cues", "", &mut next.sound_cues);
