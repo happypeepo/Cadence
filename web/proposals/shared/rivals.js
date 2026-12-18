@@ -40,10 +40,10 @@ export const table = [
   ['Your own spellings', 'Yes', 'Yes', 'Yes', 'Yes', 'Yes', 'Yes'],
   ['Rewrites text with AI', 'On Macs with Apple Intelligence', 'Yes', 'Yes', 'Optional', 'Optional', 'Editing commands'],
   ['Screen Draw while speaking', 'Yes, local (opt-in)', 'No', 'Yes', 'No', 'No', 'No'],
-  ['Meeting notes', 'Yes, local w/ auto-screenshots (mic)', 'Yes (cloud)', 'Yes', 'No', '—', 'Yes'],
+  ['Meeting notes', 'Yes, local with screenshots & system audio', '—', 'Yes', 'No', '—', 'Yes'],
   ['Open source', 'Source available', '—', '—', 'Yes, MIT', 'Source available', 'Yes, Apache 2.0'],
 ]
 export const links = [
   ['Wispr Flow pricing', 'https://wisprflow.ai/pricing'], ['Superwhisper models', 'https://superwhisper.com/models'], ['Superwhisper’s speed tests', 'https://superwhisper.com/benchmarks'],
-  ['Handy models', 'https://handy.computer/docs/models'], ['VoiceInk', 'https://tryvoiceink.com/'], ['BetterWispr', 'https://github.com/opennookorg/betterwispr'], ['Our paired test', repo + '/blob/main/results/step2_report.md'],
+  ['Handy models', 'https://handy.computer/docs/models'], ['VoiceInk', 'https://tryvoiceink.com/'], ['BetterWispr', 'https://github.com/opennookorg/betterwispr'], ['Our quantization & holdout tests', repo + '/blob/main/docs/quant_report.md'],
 ]

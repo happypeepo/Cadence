@@ -29,7 +29,7 @@ export const facts = {
   memory: { idle: memory('idle'), active: memory('active'), asleep: 0 },
   cpuIdle: median(native.samples.filter((s) => s[1] === 'idle').map((s) => s[2])),
   timeline: native.samples, // [seconds, phase, CPU %, MB]
-  model: { mac: 219, portable: 228, builtin: 0 },
+  model: { mac: 219, portable: 228, pc: 335, builtin: 0 },
   app: releases[0].assets.find((a) => /aarch64\.dmg$/.test(a.name)).size / 1e6,
   web: { gpu: (sizeFor('webgpu') + 16e6) / 1e6, cpu: (sizeFor('wasm') + 16e6) / 1e6 },
   // Share of words (characters for Chinese, Japanese and Korean) that came out wrong. Mac speech model, 50 clips each.

@@ -1,5 +1,56 @@
 [
   {
+    "tag_name": "v0.3.0",
+    "prerelease": false,
+    "body": "Cadence turns speech into text on your computer. Hold **Alt+Space** (Option+Space on Mac), speak, then release. Once your speech files are installed, dictation works offline.",
+    "assets": [
+      {
+        "name": "Cadence_0.3.0_aarch64.dmg",
+        "size": 23444210
+      },
+      {
+        "name": "Cadence_0.3.0_x86_64-linux.tar.gz",
+        "size": 18530849
+      },
+      {
+        "name": "cadence-desktop-0.3.0-aarch64-apple-darwin.build.json",
+        "size": 2330
+      },
+      {
+        "name": "cadence-desktop-0.3.0-aarch64-apple-darwin.sha256",
+        "size": 212
+      },
+      {
+        "name": "cadence-desktop-0.3.0-x86_64-pc-windows-msvc.build.json",
+        "size": 1239
+      },
+      {
+        "name": "cadence-desktop-0.3.0-x86_64-pc-windows-msvc.sha256",
+        "size": 224
+      },
+      {
+        "name": "cadence-desktop-0.3.0-x86_64-unknown-linux-gnu.build.json",
+        "size": 1316
+      },
+      {
+        "name": "cadence-desktop-0.3.0-x86_64-unknown-linux-gnu.sha256",
+        "size": 322
+      },
+      {
+        "name": "cadence-desktop_0.3.0_amd64.deb",
+        "size": 18633228
+      },
+      {
+        "name": "cadence-desktop_0.3.0_x64-setup.exe",
+        "size": 11026050
+      },
+      {
+        "name": "cadence-package-manifests-v0.3.0.tar.gz",
+        "size": 2693
+      }
+    ]
+  },
+  {
     "tag_name": "v0.2.2",
     "prerelease": false,
     "body": "Cadence turns speech into text on your computer. Hold **Alt+Space** (Option+Space on Mac), speak, then release. Once your speech files are installed, dictation works offline.",

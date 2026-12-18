@@ -144,7 +144,7 @@ export default function Home({ release }) {
         <div className="heroInner">
           <Link className="version" href="/downloads/">
             <i /> {release.tag_name} <span>·</span>{' '}
-            {release.tag_name === 'v0.2.1' || release.prerelease ? 'public preview' : 'release'} <span>↗</span>
+            {/^v0\./.test(release.tag_name) || release.prerelease ? 'public preview' : 'release'} <span>↗</span>
           </Link>
           <h1>
             <span className="sr-only">Cadence — </span>
