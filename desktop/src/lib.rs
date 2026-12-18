@@ -661,7 +661,6 @@ pub struct Cadence {
     pub capturing_draw_hotkey: bool,
     pub draw_hotkey_error: Option<String>,
     draw_hotkey: Option<HotKey>,
-    #[cfg(target_os = "macos")]
     draw_overlay: Option<draw_overlay::DrawOverlay>,
     #[cfg(target_os = "macos")]
     draw_dock: Option<draw_overlay::DrawDock>,
@@ -819,7 +818,6 @@ impl Cadence {
             capturing_draw_hotkey: false,
             draw_hotkey_error: None,
             draw_hotkey: None,
-            #[cfg(target_os = "macos")]
             draw_overlay: None,
             #[cfg(target_os = "macos")]
             draw_dock: None,
@@ -1605,47 +1603,45 @@ impl Cadence {
             self.notch_message("Allow Screen Recording");
             return;
         }
-        self.draw_active = true;
-        #[cfg(target_os = "macos")]
-        {
-            let send = self.send();
-            let cb: Arc<dyn Fn(draw_overlay::OverlayEvent) + Send + Sync> =
-                Arc::new(move |ev| {
-                    let msg = match ev {
-                        draw_overlay::OverlayEvent::StrokeFinished {
-                            stroke,
-                            screen_bounds,
-                            exclude_window_id,
-                        } => Msg::DrawStrokeFinished(stroke, screen_bounds, exclude_window_id),
-                        draw_overlay::OverlayEvent::ColorChanged(c) => Msg::DrawColorChanged(c),
-                        draw_overlay::OverlayEvent::RequestUndo => Msg::DrawUndo,
-                        draw_overlay::OverlayEvent::RequestClose => Msg::DrawToggle(Some(false)),
-                        draw_overlay::OverlayEvent::DockCopy(id) => Msg::DrawCopy(id),
-                        draw_overlay::OverlayEvent::DockCopyAll => Msg::DrawCopyAll,
-                        draw_overlay::OverlayEvent::DockRemove(id) => Msg::DrawRemove(id),
-                        draw_overlay::OverlayEvent::DockDone => Msg::DrawDismiss,
-                    };
-                    send(msg);
-                });
-            if let Some(overlay) = &mut self.draw_overlay {
-                overlay.set_state(self.draw_color, self.draw_session.len());
-            } else {
-                self.draw_overlay =
-                    draw_overlay::DrawOverlay::open(self.draw_color, self.draw_session.len(), cb);
-            }
+        let send = self.send();
+        let cb: Arc<dyn Fn(draw_overlay::OverlayEvent) + Send + Sync> =
+            Arc::new(move |ev| {
+                let msg = match ev {
+                    draw_overlay::OverlayEvent::StrokeFinished {
+                        stroke,
+                        screen_bounds,
+                        exclude_window_id,
+                    } => Msg::DrawStrokeFinished(stroke, screen_bounds, exclude_window_id),
+                    draw_overlay::OverlayEvent::ColorChanged(c) => Msg::DrawColorChanged(c),
+                    draw_overlay::OverlayEvent::RequestUndo => Msg::DrawUndo,
+                    draw_overlay::OverlayEvent::RequestClose => Msg::DrawToggle(Some(false)),
+                    draw_overlay::OverlayEvent::DockCopy(id) => Msg::DrawCopy(id),
+                    draw_overlay::OverlayEvent::DockCopyAll => Msg::DrawCopyAll,
+                    draw_overlay::OverlayEvent::DockRemove(id) => Msg::DrawRemove(id),
+                    draw_overlay::OverlayEvent::DockDone => Msg::DrawDismiss,
+                };
+                send(msg);
+            });
+        if let Some(overlay) = &mut self.draw_overlay {
+            overlay.set_state(self.draw_color, self.draw_session.len());
+        } else {
+            self.draw_overlay =
+                draw_overlay::DrawOverlay::open(self.draw_color, self.draw_session.len(), cb);
+        }
+        self.draw_active = self.draw_overlay.is_some();
+        if !self.draw_active {
+            self.note = Some("Draw overlay unavailable on this display session.".into());
         }
     }
 
     pub fn close_draw_overlay(&mut self) {
         self.draw_active = false;
-        #[cfg(target_os = "macos")]
         if let Some(mut overlay) = self.draw_overlay.take() {
             overlay.close();
         }
     }
 
     fn sync_draw_overlay_state(&mut self) {
-        #[cfg(target_os = "macos")]
         if let Some(overlay) = &mut self.draw_overlay {
             overlay.set_state(self.draw_color, self.draw_session.len());
         }
