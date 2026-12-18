@@ -139,7 +139,7 @@ impl fmt::Display for CaptureError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::PermissionDenied => {
-                write!(f, "Allow Screen Recording in System Settings to capture the screen.")
+                write!(f, "Turn on Cadence in System Settings › Privacy & Security › Screen & System Audio Recording, then quit and reopen Cadence.")
             }
             Self::Unavailable(msg) | Self::Failed(msg) => f.write_str(msg),
         }
@@ -394,7 +394,15 @@ mod mac {
     }
 
     pub fn request_permission() -> bool {
-        unsafe { CGRequestScreenCaptureAccess() }
+        // macOS shows its prompt only once per app; after that this returns false without asking,
+        // so open the Screen Recording settings pane where the user can turn Cadence on.
+        let granted = unsafe { CGRequestScreenCaptureAccess() };
+        if !granted {
+            let _ = std::process::Command::new("/usr/bin/open")
+                .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+                .spawn();
+        }
+        granted
     }
 
     pub fn main_display_bounds() -> ScreenRect {
