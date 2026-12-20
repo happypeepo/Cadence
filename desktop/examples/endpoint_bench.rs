@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use anyhow::{bail, ensure, Context, Result};
 use cadence_desktop_lib::vad::{
-    EndpointPipeline, TurnConfig, TurnEvent, FRAME_SAMPLES, SAMPLE_RATE,
+    EndpointPipeline, EndpointProfile, TurnConfig, TurnEvent, FRAME_SAMPLES, SAMPLE_RATE,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,7 @@ struct LatencyStats {
 
 #[derive(Debug, Serialize)]
 struct BenchReport {
+    profile: String,
     total_clips: usize,
     dictation_clips: usize,
     command_clips: usize,
@@ -198,7 +199,28 @@ fn summarize_latencies(clips: usize, mut latencies_ms: Vec<f64>) -> LatencyStats
     }
 }
 
+fn parse_profile_arg() -> Result<(EndpointProfile, &'static str)> {
+    let mut args = std::env::args().skip(1);
+    let mut profile = (EndpointProfile::Dictation, "dictation");
+    while let Some(arg) = args.next() {
+        let value = if arg == "--profile" {
+            args.next().context("missing value for --profile (dictation|conversational)")?
+        } else if let Some(v) = arg.strip_prefix("--profile=") {
+            v.to_string()
+        } else {
+            bail!("unknown argument: {arg} (expected --profile dictation|conversational)");
+        };
+        profile = match value.to_ascii_lowercase().as_str() {
+            "dictation" => (EndpointProfile::Dictation, "dictation"),
+            "conversational" => (EndpointProfile::Conversational, "conversational"),
+            other => bail!("invalid --profile '{other}' (expected dictation|conversational)"),
+        };
+    }
+    Ok(profile)
+}
+
 fn main() -> Result<()> {
+    let (profile, profile_name) = parse_profile_arg()?;
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let models_dir = repo_root.join("models/pipeline");
     let synth_dir = repo_root.join("data/dictation/synth");
@@ -207,7 +229,7 @@ fn main() -> Result<()> {
     let mut pipe = EndpointPipeline::load(
         models_dir.join("silero_vad.onnx"),
         models_dir.join("smart-turn-v3.2-cpu.onnx"),
-        TurnConfig::default(),
+        TurnConfig::for_profile(profile, false),
     )?;
 
     let mut audio_cache: Vec<(ClipMeta, Vec<f32>)> = Vec::with_capacity(clips.len());
@@ -315,6 +337,7 @@ fn main() -> Result<()> {
     }
 
     let report = BenchReport {
+        profile: profile_name.to_string(),
         total_clips: audio_cache.len(),
         dictation_clips: dict_count,
         command_clips: cmd_count,
@@ -327,12 +350,23 @@ fn main() -> Result<()> {
     };
 
     println!(
-        "Endpoint benchmark: {} clips ({} dictation, {} command) in {:.2}s",
-        report.total_clips, report.dictation_clips, report.command_clips, report.elapsed_s
+        "Endpoint benchmark (profile={}): {} clips ({} dictation, {} command) in {:.2}s",
+        report.profile, report.total_clips, report.dictation_clips, report.command_clips, report.elapsed_s
+    );
+    let total_cutoffs: usize = report.mid_sentence_pauses.iter().map(|p| p.cutoffs).sum();
+    let total_pause_trials: usize = report.mid_sentence_pauses.iter().map(|p| p.clips).sum();
+    let overall_cutoff_pct = if total_pause_trials == 0 {
+        0.0
+    } else {
+        100.0 * total_cutoffs as f64 / total_pause_trials as f64
+    };
+    println!(
+        "  Cutoff rate summary: {}/{} false cutoffs ({:.1}%)",
+        total_cutoffs, total_pause_trials, overall_cutoff_pct
     );
     for p in &report.mid_sentence_pauses {
         println!(
-            "  Mid-sentence pause {:>3} ms: {}/{} false cutoffs ({:.1}%)",
+            "  Mid-sentence pause {:>3} ms: {}/{} false cutoffs ({:.1}% cutoff rate)",
             p.pause_ms, p.cutoffs, p.clips, p.cutoff_rate_pct
         );
     }

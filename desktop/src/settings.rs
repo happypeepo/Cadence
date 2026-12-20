@@ -42,7 +42,9 @@ pub struct Settings {
     pub commands: bool,
     pub style: crate::writing::Style,
     pub profiles: std::collections::BTreeMap<String, crate::writing::Style>,
-    pub quiet_gain: bool,
+    #[serde(default, alias = "quiet_gain")]
+    pub whisper_mode: bool,
+    pub endpoint_profile: crate::vad::EndpointProfile,
     pub correct_times: bool,
     pub remove_fillers: bool,
     pub remove_restarts: bool,
@@ -103,7 +105,8 @@ impl Default for Settings {
             commands: false,
             style: Default::default(),
             profiles: Default::default(),
-            quiet_gain: false,
+            whisper_mode: false,
+            endpoint_profile: crate::vad::EndpointProfile::Dictation,
             correct_times: false,
             remove_fillers: false,
             remove_restarts: false,
@@ -511,6 +514,17 @@ mod tests {
         // Saved explicit hotkey values continue deserializing unchanged.
         let saved: Settings = serde_json::from_str(r#"{"hotkey":"Alt+Space"}"#).unwrap();
         assert_eq!(saved.hotkey, "Alt+Space");
+    }
+
+    #[test]
+    fn settings_migrates_legacy_quiet_gain_to_whisper_mode() {
+        let migrated: Settings = serde_json::from_str(r#"{"quiet_gain":true}"#).unwrap();
+        assert!(migrated.whisper_mode);
+        assert_eq!(migrated.endpoint_profile, crate::vad::EndpointProfile::Dictation);
+
+        let serialized = serde_json::to_value(&migrated).unwrap();
+        assert_eq!(serialized["whisper_mode"], true);
+        assert!(serialized.get("quiet_gain").is_none());
     }
 
     #[test]

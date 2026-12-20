@@ -141,9 +141,45 @@ impl SmartTurn {
     }
 }
 
+/// Gentle crest-factor-gated pre-VAD AGC boost for whispered speech frames.
+/// Leaves silence, steady noise (crest factor < 4.0), and normal speech levels untouched.
+fn pre_vad_whisper_boost(frame: &[f32]) -> Option<[f32; FRAME_SAMPLES]> {
+    if frame.len() != FRAME_SAMPLES {
+        return None;
+    }
+    let mut peak = 0_f32;
+    let mut sum_sq = 0_f32;
+    for &x in frame {
+        if !x.is_finite() {
+            return None;
+        }
+        let a = x.abs();
+        peak = peak.max(a);
+        sum_sq += x * x;
+    }
+    if !(0.0001..0.05).contains(&peak) {
+        return None;
+    }
+    let rms = (sum_sq / FRAME_SAMPLES as f32).sqrt();
+    if rms <= 1e-7 || peak / rms < 4.0 {
+        return None;
+    }
+    const TARGET_RMS: f32 = 0.06;
+    const MAX_GAIN: f32 = 8.0;
+    const SOFT_LIMIT: f32 = 0.85;
+    let gain = (TARGET_RMS / rms).min(MAX_GAIN);
+    let mut out = [0.0f32; FRAME_SAMPLES];
+    for (dst, &x) in out.iter_mut().zip(frame) {
+        *dst = SOFT_LIMIT * ((x * gain) / SOFT_LIMIT).tanh();
+    }
+    Some(out)
+}
+
 /// Combined Silero VAD + Smart Turn streaming endpoint detector.
 pub struct EndpointPipeline {
+    base_cfg: TurnConfig,
     cfg: TurnConfig,
+    whisper_mode: bool,
     vad: SileroVad,
     turn: SmartTurn,
     endpointer: Endpointer,
@@ -159,7 +195,9 @@ impl EndpointPipeline {
         let vad = SileroVad::load(vad_path)?;
         let turn = SmartTurn::load(turn_path)?;
         Ok(Self {
+            base_cfg: cfg,
             cfg,
+            whisper_mode: false,
             vad,
             turn,
             endpointer: Endpointer::new(cfg),
@@ -169,6 +207,21 @@ impl EndpointPipeline {
 
     pub fn config(&self) -> &TurnConfig {
         &self.cfg
+    }
+
+    pub fn set_whisper_mode(&mut self, enabled: bool) {
+        self.whisper_mode = enabled;
+        self.cfg = if enabled {
+            self.base_cfg.with_whisper_mode(true)
+        } else {
+            self.base_cfg
+        };
+        self.endpointer.set_config(self.cfg);
+    }
+
+    pub fn set_profile(&mut self, profile: EndpointProfile, whisper_mode: bool) {
+        self.base_cfg = TurnConfig::for_profile(profile, false);
+        self.set_whisper_mode(whisper_mode);
     }
 
     pub fn in_speech(&self) -> bool {
@@ -194,7 +247,13 @@ impl EndpointPipeline {
         let mut events = Vec::new();
         for idx in 0..n_frames {
             let frame = &self.pending[idx * FRAME_SAMPLES..(idx + 1) * FRAME_SAMPLES];
-            let prob = self.vad.process_frame(frame)?;
+            let boosted = if self.whisper_mode {
+                pre_vad_whisper_boost(frame)
+            } else {
+                None
+            };
+            let vad_frame = boosted.as_ref().map(|b| b.as_slice()).unwrap_or(frame);
+            let prob = self.vad.process_frame(vad_frame)?;
             let mut turn_err: Option<anyhow::Error> = None;
             let turn = &mut self.turn;
             let turn_slice = turn_audio_slice(
@@ -505,5 +564,135 @@ mod tests {
         // Extreme trim doesn't invert start..end.
         let s3 = turn_audio_slice(&full, 14_000, ms_to_samples(1000));
         assert!(s3.is_empty());
+    }
+
+    #[test]
+    fn dictation_profile_tolerates_700ms_mid_sentence_pause_without_cutoff() {
+        let cfg = TurnConfig::for_profile(EndpointProfile::Dictation, false);
+        assert_eq!(cfg.min_silence_ms, 850);
+        assert_eq!(cfg.hard_timeout_ms, 2200);
+        assert!((cfg.high_turn_threshold - 0.94).abs() < 1e-6);
+        assert_eq!(cfg.second_check_ms, 300);
+        assert_eq!(cfg.short_utterance_ms, 1500);
+
+        let mut ep = Endpointer::new(cfg);
+        // 2 s of active speech (>= 1500 ms short_utterance_ms).
+        let started = push_frames(&mut ep, 64, 0.9, || 0.0);
+        assert!(started.iter().any(|e| matches!(e, TurnEvent::SpeechStarted { .. })));
+        assert!(ep.in_speech());
+
+        // 704 ms mid-sentence pause (22 * 32 ms) must neither probe Smart Turn nor cut off.
+        let mut checks = 0usize;
+        let pause = push_frames(&mut ep, 22, 0.05, || {
+            checks += 1;
+            0.99
+        });
+        assert!(pause.is_empty());
+        assert_eq!(checks, 0);
+        assert!(ep.in_speech());
+
+        // At >= 850 ms (27 * 32 ms = 864 ms), uncertain probability [0.85, 0.94) triggers second check instead of ending.
+        let first_probe = push_frames(&mut ep, 5, 0.05, || {
+            checks += 1;
+            0.90
+        });
+        assert_eq!(checks, 1);
+        assert_eq!(first_probe, vec![TurnEvent::CheckTurn]);
+        assert!(ep.in_speech());
+
+        // Before +300 ms extra silence (6 * 32 ms = 192 ms), no second check fires.
+        assert!(push_frames(&mut ep, 6, 0.05, || {
+            checks += 1;
+            0.90
+        })
+        .is_empty());
+        assert_eq!(checks, 1);
+
+        // Resuming speech cancels the pending second check cleanly without cutting off.
+        assert!(push_frames(&mut ep, 3, 0.9, || 0.0).is_empty());
+        assert!(ep.in_speech());
+
+        // New pause >= 850 ms with uncertain score, then +320 ms continued silence -> ends turn on second check.
+        let p2 = push_frames(&mut ep, 27, 0.05, || {
+            checks += 1;
+            0.90
+        });
+        assert_eq!(checks, 2);
+        assert_eq!(p2, vec![TurnEvent::CheckTurn]);
+        assert!(ep.in_speech());
+
+        let confirmed = push_frames(&mut ep, 10, 0.05, || {
+            checks += 1;
+            0.90
+        });
+        assert_eq!(checks, 3);
+        assert!(confirmed.iter().any(|e| matches!(e, TurnEvent::SpeechEnded { .. })));
+        assert!(!ep.in_speech());
+
+        // High-confidence score (>= 0.94) ends immediately on the first probe.
+        assert!(push_frames(&mut ep, 64, 0.9, || 0.0).iter().any(|e| matches!(e, TurnEvent::SpeechStarted { .. })));
+        let immediate = push_frames(&mut ep, 27, 0.05, || {
+            checks += 1;
+            0.96
+        });
+        assert_eq!(checks, 4);
+        assert!(immediate.iter().any(|e| matches!(e, TurnEvent::SpeechEnded { .. })));
+        assert!(!ep.in_speech());
+    }
+
+    #[test]
+    fn short_command_still_endpoints_promptly() {
+        let cfg = TurnConfig::for_profile(EndpointProfile::Dictation, false);
+        let mut ep = Endpointer::new(cfg);
+
+        // ~800 ms short command (25 * 32 ms = 800 ms < 1500 ms).
+        let started = push_frames(&mut ep, 25, 0.9, || 0.0);
+        assert!(started.iter().any(|e| matches!(e, TurnEvent::SpeechStarted { .. })));
+
+        // 18 * 32 ms = 576 ms (>= 550 ms fast probe, well below 850 ms dictation silence).
+        let mut checks = 0usize;
+        let ended = push_frames(&mut ep, 18, 0.05, || {
+            checks += 1;
+            0.90
+        });
+        assert_eq!(checks, 1);
+        assert!(ended.iter().any(|e| matches!(e, TurnEvent::SpeechEnded { .. })));
+        assert!(!ep.in_speech());
+    }
+
+    #[test]
+    fn whisper_mode_config_lowers_vad_threshold_and_raises_debounce() {
+        let normal = TurnConfig::for_profile(EndpointProfile::Dictation, false);
+        let whisper = TurnConfig::for_profile(EndpointProfile::Dictation, true);
+        let conv_whisper = TurnConfig::for_profile(EndpointProfile::Conversational, true);
+
+        assert!((normal.vad_threshold - 0.50).abs() < 1e-6);
+        assert_eq!(normal.vad_debounce_frames, 2);
+        assert!((whisper.vad_threshold - 0.28).abs() < 1e-6);
+        assert_eq!(whisper.vad_debounce_frames, 3);
+        assert!((conv_whisper.vad_threshold - 0.28).abs() < 1e-6);
+        assert_eq!(conv_whisper.vad_debounce_frames, 3);
+
+        // 2 soft frames at 0.35 stay idle; 3rd consecutive frame starts speech.
+        let mut ep = Endpointer::new(whisper);
+        assert!(push_frames(&mut ep, 2, 0.35, || 0.0).is_empty());
+        assert!(!ep.in_speech());
+        let started = ep.push_prob(0.35, FRAME_SAMPLES, || 0.0);
+        assert_eq!(started.len(), 1);
+        assert!(ep.in_speech());
+
+        // Pre-VAD AGC rejects silence, steady tone, and normal speech, but gently lifts bursty whisper frames.
+        assert!(pre_vad_whisper_boost(&[0.0; FRAME_SAMPLES]).is_none());
+        let steady: Vec<f32> = (0..FRAME_SAMPLES)
+            .map(|i| 0.01 * (i as f32 * 0.1).sin())
+            .collect();
+        assert!(pre_vad_whisper_boost(&steady).is_none());
+        let mut burst = [0.0f32; FRAME_SAMPLES];
+        burst[100..120].fill(0.01);
+        let boosted = pre_vad_whisper_boost(&burst).expect("bursty low frame should boost");
+        assert!(boosted[100].abs() > burst[100].abs());
+        assert!(boosted.iter().all(|v| v.abs() <= 0.85));
+        burst[0] = 0.05;
+        assert!(pre_vad_whisper_boost(&burst).is_none());
     }
 }

@@ -565,6 +565,7 @@ struct StandbyHandle {
     keep_audio: Arc<AtomicBool>,
     engine_ready: Arc<AtomicBool>,
     language: Arc<Mutex<Option<String>>>,
+    endpoint_settings: Arc<Mutex<(vad::EndpointProfile, bool)>>,
     bus: Arc<capture::AudioBus>,
     worker: Option<JoinHandle<()>>,
 }
@@ -748,7 +749,7 @@ impl Cadence {
         let ipc_socket_path = ipc::default_socket_path(&dir);
         let deadline = DeadlineWorker::new(tx.clone());
         let manager = Arc::new(EngineManager::new(None, Duration::from_secs(120)));
-        manager.set_quiet_gain(settings.quiet_gain);
+        manager.set_whisper_mode(settings.whisper_mode);
         manager.set_idle_timeout(idle_sleep_duration(settings.engine_idle_sleep_secs));
         Self {
             settings,
@@ -1128,6 +1129,8 @@ impl Cadence {
         let mic = self.settings.microphone.clone();
         let initial_mic = mic.clone();
         let lang = self.settings.language.clone();
+        let whisper_init = self.settings.whisper_mode;
+        let endpoint_profile_init = self.settings.endpoint_profile;
         let keep_audio_init = self.settings.history_enabled && self.settings.audio_retention != AudioRetention::Off;
         let engine_is_ready = matches!(self.engine, EngineState::Ready(_));
         let profile_path = self.profile_path.clone();
@@ -1154,7 +1157,12 @@ impl Cadence {
                     profile,
                     WakeWordConfig::default(),
                 )?;
-                let endpointer = EndpointPipeline::load(&pp.silero_vad, &pp.smart_turn, TurnConfig::default())?;
+                let mut endpointer = EndpointPipeline::load(
+                    &pp.silero_vad,
+                    &pp.smart_turn,
+                    TurnConfig::for_profile(endpoint_profile_init, false),
+                )?;
+                endpointer.set_whisper_mode(whisper_init);
                 Ok((detector, endpointer))
             })
             .and_then(|(detector, endpointer)| {
@@ -1165,6 +1173,7 @@ impl Cadence {
                 let keep_audio = Arc::new(AtomicBool::new(keep_audio_init));
                 let engine_ready = Arc::new(AtomicBool::new(engine_is_ready));
                 let language = Arc::new(Mutex::new(lang));
+                let endpoint_settings = Arc::new(Mutex::new((endpoint_profile_init, whisper_init)));
                 // Never queue minutes of background audio behind a stalled host.
                 let (chunk_tx, chunk_rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(64);
                 let overflow = Arc::new(AtomicBool::new(false));
@@ -1180,7 +1189,7 @@ impl Cadence {
                     move || send_dev(Msg::DevicesChanged),
                 )?);
 
-                let (bus_w, stop_w, paused_w, hf_w, hfc_w, ka_w, er_w, lang_w) = (
+                let (bus_w, stop_w, paused_w, hf_w, hfc_w, ka_w, er_w, lang_w, ep_w) = (
                     bus.clone(),
                     stop.clone(),
                     paused.clone(),
@@ -1189,6 +1198,7 @@ impl Cadence {
                     keep_audio.clone(),
                     engine_ready.clone(),
                     language.clone(),
+                    endpoint_settings.clone(),
                 );
                 let worker = std::thread::spawn(move || {
                     run_standby(
@@ -1205,6 +1215,7 @@ impl Cadence {
                         ka_w,
                         er_w,
                         lang_w,
+                        ep_w,
                         draft,
                         send_worker,
                     );
@@ -1217,6 +1228,7 @@ impl Cadence {
                     keep_audio,
                     engine_ready,
                     language,
+                    endpoint_settings,
                     bus,
                     worker: Some(worker),
                 })
@@ -1466,6 +1478,8 @@ impl Cadence {
         let old_retention = self.settings.audio_retention;
         let new_retention = new.audio_retention;
         let retention_changed = new_retention != old_retention || new.history_enabled != self.settings.history_enabled;
+        let whisper_changed = new.whisper_mode != self.settings.whisper_mode;
+        let profile_changed = new.endpoint_profile != self.settings.endpoint_profile;
         let idle_sleep_changed = new.engine_idle_sleep_secs != self.settings.engine_idle_sleep_secs;
 
         self.settings = new;
@@ -1482,7 +1496,7 @@ impl Cadence {
                 (!matches!(s.output, Output::ReturnOnly) && !self.settings.allow_external_insert))) {
             self.cancel_dictation();
         }
-        self.manager.set_quiet_gain(self.settings.quiet_gain);
+        self.manager.set_whisper_mode(self.settings.whisper_mode);
         if idle_sleep_changed {
             self.manager.set_idle_timeout(idle_sleep_duration(self.settings.engine_idle_sleep_secs));
         }
@@ -1499,6 +1513,9 @@ impl Cadence {
             }
             if lang_changed {
                 *s.language.lock().unwrap() = self.settings.language.clone();
+            }
+            if whisper_changed || profile_changed {
+                *s.endpoint_settings.lock().unwrap() = (self.settings.endpoint_profile, self.settings.whisper_mode);
             }
             if retention_changed {
                 s.keep_audio.store(
@@ -3479,6 +3496,7 @@ fn run_standby(
     keep_audio: Arc<AtomicBool>,
     engine_ready: Arc<AtomicBool>,
     language: Arc<Mutex<Option<String>>>,
+    endpoint_settings: Arc<Mutex<(vad::EndpointProfile, bool)>>,
     mut draft: Draft,
     send: impl Fn(Msg),
 ) {
@@ -3486,6 +3504,7 @@ fn run_standby(
     let mut active = false;
     let mut id = 0;
     let mut was_paused = false;
+    let mut last_ep = *endpoint_settings.lock().unwrap();
     let mut segmenter = Segmenter::new();
     let mut audio = Vec::new();
     let mut prev_cut = 0usize;
@@ -3494,6 +3513,11 @@ fn run_standby(
     let mut segments = 0usize;
 
     while !stop.load(Ordering::Relaxed) {
+        let cur_ep = *endpoint_settings.lock().unwrap();
+        if cur_ep != last_ep {
+            last_ep = cur_ep;
+            endpointer.set_profile(cur_ep.0, cur_ep.1);
+        }
         if overflow.swap(false, Ordering::AcqRel) {
             if active { send(Msg::Transcribed(id, Err("audio interrupted, please retry".into()))); }
             active = false;

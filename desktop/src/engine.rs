@@ -788,7 +788,7 @@ pub struct ManagerState {
     current: Mutex<Option<Arc<HostSlot>>>,
     last_spec: Mutex<Option<HostSpec>>,
     retiring: Mutex<Vec<JoinHandle<()>>>,
-    quiet_gain: AtomicBool,
+    whisper_mode: AtomicBool,
     vocabulary_hints: Mutex<Vec<String>>,
     sleeping: AtomicBool,
     last_used: Mutex<Instant>,
@@ -810,43 +810,66 @@ impl Deref for EngineManager {
     }
 }
 
-// Mirrors bench/quiet_gain.py. Leave silence, steady noise and ordinary levels untouched.
-fn quiet_boost(audio: &[f32]) -> Option<Vec<f32>> {
-    if audio.len() < 3200 { return None; }
+/// Normalizes whispered speech across all engines while leaving silence, steady room tone
+/// (crest factor < 4.0), and normal speech levels untouched.
+fn whisper_normalize(audio: &[f32]) -> Option<Vec<f32>> {
+    const MIN_LEN: usize = 3200;
+    const MIN_PEAK: f32 = 0.00002;
+    const MAX_PEAK: f32 = 0.025;
+    const TARGET_RMS: f32 = 0.1; // -20 dBFS
+    const MAX_GAIN: f32 = 20.0;
+    const SOFT_LIMIT: f32 = 0.85;
+    const MIN_CREST: f32 = 4.0;
+
+    if audio.len() < MIN_LEN {
+        return None;
+    }
     let mut peak = 0_f32;
+    let mut sum_sq = 0_f64;
     for &x in audio {
-        if !x.is_finite() || x.abs() >= 0.001 { return None; }
-        peak = peak.max(x.abs());
+        if !x.is_finite() {
+            return None;
+        }
+        let a = x.abs();
+        if a >= MAX_PEAK {
+            return None;
+        }
+        peak = peak.max(a);
+        sum_sq += (x as f64) * (x as f64);
     }
-    if peak < 0.00002 { return None; }
-    let mut sum = 0_f32;
-    let mut highest = 0_f32;
-    for frame in audio.chunks_exact(320) {
-        let energy = frame.iter().map(|x| x*x).sum::<f32>();
-        sum += energy;
-        highest = highest.max(energy);
+    if peak < MIN_PEAK {
+        return None;
     }
-    if highest == 0. || highest < 4. * sum / (audio.len()/320) as f32 { return None; }
-    let gain = (0.005 / peak).min(16.);
-    Some(audio.iter().map(|x| x*gain).collect())
+    let rms = (sum_sq / audio.len() as f64).sqrt() as f32;
+    if rms <= 1e-7 || peak / rms < MIN_CREST {
+        return None;
+    }
+    let gain = (TARGET_RMS / rms).min(MAX_GAIN);
+    Some(
+        audio
+            .iter()
+            .map(|&x| SOFT_LIMIT * ((x * gain) / SOFT_LIMIT).tanh())
+            .collect(),
+    )
 }
 
 #[test]
 fn boost_is_bounded_and_skips_silence_noise_and_normal_levels() {
-    for value in [0., 0.0003, 0.001, 0.9, f32::NAN] {
-        assert!(quiet_boost(&[value; 6400]).is_none());
+    for value in [0., 0.0003, 0.025, 0.9, f32::NAN] {
+        assert!(whisper_normalize(&[value; 6400]).is_none());
     }
     let mut audio = [0.; 6400];
     audio[320..640].fill(-0.0002);
-    assert!(quiet_boost(&audio[..1000]).is_none());
-    assert_eq!(quiet_boost(&audio).unwrap()[321], -0.0002*16.);
-    audio[0]=0.001;
-    assert!(quiet_boost(&audio).is_none());
+    assert!(whisper_normalize(&audio[..1000]).is_none());
+    let boosted = whisper_normalize(&audio).unwrap();
+    assert!(boosted[321] < -0.0039 && boosted[321] > -0.0041);
+    audio[0] = 0.025;
+    assert!(whisper_normalize(&audio).is_none());
 }
 
 impl EngineManager {
-    pub fn set_quiet_gain(&self, enabled: bool) {
-        self.quiet_gain.store(enabled, Ordering::Relaxed);
+    pub fn set_whisper_mode(&self, enabled: bool) {
+        self.whisper_mode.store(enabled, Ordering::Relaxed);
     }
 
     pub fn new(health: Option<HealthCheck>, ready_timeout: Duration) -> Self {
@@ -857,7 +880,7 @@ impl EngineManager {
             current: Mutex::new(None),
             last_spec: Mutex::new(None),
             retiring: Mutex::new(Vec::new()),
-            quiet_gain: AtomicBool::new(false),
+            whisper_mode: AtomicBool::new(false),
             vocabulary_hints: Mutex::new(Vec::new()),
             sleeping: AtomicBool::new(false),
             last_used: Mutex::new(Instant::now()),
@@ -1109,9 +1132,11 @@ impl ManagerState {
         *self.last_used.lock().unwrap() = Instant::now();
         let _guard = InflightGuard(slot.clone());
         let mut host = slot.host.lock().unwrap();
-        let boosted = if slot.id == "nano-q3" && self.quiet_gain.load(Ordering::Relaxed) {
-            quiet_boost(audio)
-        } else { None };
+        let boosted = if self.whisper_mode.load(Ordering::Relaxed) {
+            whisper_normalize(audio)
+        } else {
+            None
+        };
         let vocab = self.vocabulary_hints.lock().unwrap().clone();
         let res = host.transcribe_with_hints(boosted.as_deref().unwrap_or(audio), language, &vocab);
         *self.last_used.lock().unwrap() = Instant::now();
@@ -1691,5 +1716,79 @@ while True:
         mgr.set_vocabulary_hints(Vec::new());
         let r2 = mgr.transcribe(&[0.0; 160], Some("en")).unwrap();
         assert_eq!(r2["echo_hints"], Value::Null);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn whisper_normalize_lifts_low_snr_speech_and_applies_to_all_engines() {
+        // Real whispered amplitude (~-34 dBFS peak) with crest factor >= 4.0.
+        let mut whisper = vec![0.0f32; 6400];
+        whisper[640..960].fill(0.02);
+        let normed = whisper_normalize(&whisper).expect("whisper audio should normalize");
+        let out_peak = normed.iter().copied().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(out_peak > 0.25 && out_peak <= 0.85, "out_peak={out_peak}");
+
+        // Steady room-tone noise and digital silence must return None.
+        assert!(whisper_normalize(&vec![0.0f32; 6400]).is_none());
+        let steady: Vec<f32> = (0..6400)
+            .map(|i| 0.01 * (2.0 * std::f32::consts::PI * 120.0 * i as f32 / 16000.0).sin())
+            .collect();
+        assert!(whisper_normalize(&steady).is_none());
+
+        let script = r#"
+import array, json, socket, struct, sys
+sock_path = sys.argv[sys.argv.index("--socket") + 1]
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+srv.listen(1)
+print("READY", flush=True)
+conn, _ = srv.accept()
+def recv_exact(n):
+    b = bytearray()
+    while len(b) < n:
+        c = conn.recv(n - len(b))
+        if not c: return None
+        b.extend(c)
+    return bytes(b)
+while True:
+    hdr_len = recv_exact(4)
+    if not hdr_len: break
+    hdr = json.loads(recv_exact(struct.unpack(">I", hdr_len)[0]))
+    payload = recv_exact(hdr.get("payload_bytes", 0))
+    op = hdr.get("op")
+    if op == "shutdown":
+        resp = {"ok": True, "payload_bytes": 0}
+    elif op == "transcribe":
+        samples = array.array("f")
+        samples.frombytes(payload)
+        peak = max((abs(x) for x in samples), default=0.0)
+        resp = {"ok": True, "payload_bytes": 0, "transcript": {"text": "ok", "peak": peak}}
+    else:
+        resp = {"ok": True, "payload_bytes": 0}
+    raw = json.dumps(resp).encode()
+    conn.sendall(struct.pack(">I", len(raw)) + raw)
+    if op == "shutdown": break
+"#;
+        for engine_id in ["nano-q3", "nano-q3-gguf", "nano-q4-gguf", "apple-speech"] {
+            let mut cmd = Command::new("python3");
+            cmd.args(["-c", script]);
+            let host = EngineHost::start_command(engine_id, &mut cmd, &root(), Duration::from_secs(5)).unwrap();
+            let mgr = EngineManager::new(None, Duration::from_secs(5));
+            let slot = Arc::new(HostSlot {
+                id: engine_id.into(),
+                host: Mutex::new(host),
+                inflight: Mutex::new(0),
+                idle: Condvar::new(),
+            });
+            *mgr.current.lock().unwrap() = Some(slot);
+
+            let raw_res = mgr.transcribe(&whisper, Some("en")).unwrap();
+            assert!((raw_res["peak"].as_f64().unwrap() - 0.02).abs() < 1e-4, "{engine_id} raw");
+
+            mgr.set_whisper_mode(true);
+            let boost_res = mgr.transcribe(&whisper, Some("en")).unwrap();
+            let peak = boost_res["peak"].as_f64().unwrap();
+            assert!(peak > 0.25 && peak <= 0.85, "{engine_id} boosted peak={peak}");
+        }
     }
 }

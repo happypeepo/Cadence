@@ -13,6 +13,15 @@ const WHISPER_BINS: usize = WHISPER_N_FFT / 2 + 1;
 const WHISPER_MELS: usize = 80;
 const WHISPER_FRAMES: usize = 800;
 
+/// Endpointing preset tuned for either fast conversational turns or longer dictation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndpointProfile {
+    Conversational,
+    #[default]
+    Dictation,
+}
+
 /// Configuration for the VAD + Smart Turn endpointing state machine.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TurnConfig {
@@ -21,6 +30,13 @@ pub struct TurnConfig {
     pub min_silence_ms: u32,
     pub hard_timeout_ms: u32,
     pub turn_threshold: f32,
+    /// Two-stage confirmation threshold: turns with `turn_threshold <= p < high_turn_threshold`
+    /// wait an extra `second_check_ms` of continued silence before ending.
+    pub high_turn_threshold: f32,
+    /// Extra silence before re-checking an uncertain turn (`0` disables two-stage confirmation).
+    pub second_check_ms: u32,
+    /// Utterances shorter than this use a faster 550 ms first silence probe (`0` disables).
+    pub short_utterance_ms: u32,
     /// Consecutive active frames (`>= vad_threshold`) required to start speech or reset silence.
     pub vad_debounce_frames: usize,
 }
@@ -33,8 +49,40 @@ impl Default for TurnConfig {
             min_silence_ms: 550,
             hard_timeout_ms: 1600,
             turn_threshold: 0.85,
+            high_turn_threshold: 0.85,
+            second_check_ms: 0,
+            short_utterance_ms: 0,
             vad_debounce_frames: 2,
         }
+    }
+}
+
+impl TurnConfig {
+    pub fn for_profile(profile: EndpointProfile, whisper_mode: bool) -> Self {
+        let base = match profile {
+            EndpointProfile::Conversational => Self::default(),
+            EndpointProfile::Dictation => Self {
+                min_silence_ms: 850,
+                hard_timeout_ms: 2200,
+                high_turn_threshold: 0.94,
+                second_check_ms: 300,
+                short_utterance_ms: 1500,
+                ..Self::default()
+            },
+        };
+        if whisper_mode {
+            base.with_whisper_mode(true)
+        } else {
+            base
+        }
+    }
+
+    pub fn with_whisper_mode(mut self, enabled: bool) -> Self {
+        if enabled {
+            self.vad_threshold = 0.28;
+            self.vad_debounce_frames = 3;
+        }
+        self
     }
 }
 
@@ -54,9 +102,11 @@ pub struct Endpointer {
     speech_streak: usize,
     silence_samples: usize,
     checked_turn: bool,
+    second_check_at: Option<usize>,
     total_samples: usize,
     last_end_samples: usize,
     speech_start_samples: usize,
+    onset_samples: usize,
 }
 
 impl Endpointer {
@@ -67,10 +117,16 @@ impl Endpointer {
             speech_streak: 0,
             silence_samples: 0,
             checked_turn: false,
+            second_check_at: None,
             total_samples: 0,
             last_end_samples: 0,
             speech_start_samples: 0,
+            onset_samples: 0,
         }
+    }
+
+    pub fn set_config(&mut self, cfg: TurnConfig) {
+        self.cfg = cfg;
     }
 
     pub fn in_speech(&self) -> bool {
@@ -91,6 +147,8 @@ impl Endpointer {
         self.speech_streak = 0;
         self.silence_samples = 0;
         self.checked_turn = false;
+        self.second_check_at = None;
+        self.onset_samples = 0;
     }
 
     /// Resets both active turn state and the stream sample clock.
@@ -126,7 +184,9 @@ impl Endpointer {
                     self.speech_streak = 0;
                     self.silence_samples = 0;
                     self.checked_turn = false;
+                    self.second_check_at = None;
                     let onset_start = frame_start.saturating_sub((debounce - 1) * frame_samples);
+                    self.onset_samples = onset_start;
                     let offset_samples = onset_start
                         .saturating_sub(prefix_samples)
                         .max(self.last_end_samples);
@@ -144,6 +204,7 @@ impl Endpointer {
             if self.silence_samples == 0 || self.speech_streak >= debounce {
                 self.silence_samples = 0;
                 self.checked_turn = false;
+                self.second_check_at = None;
             } else {
                 // While waiting for multi-frame speech confirmation, don't count this as silence either.
             }
@@ -152,14 +213,45 @@ impl Endpointer {
 
         self.speech_streak = 0;
         self.silence_samples += frame_samples;
-        if self.silence_samples >= min_silence_samples && !self.checked_turn {
+        let speech_elapsed = frame_end
+            .saturating_sub(self.onset_samples)
+            .saturating_sub(self.silence_samples);
+        let is_short = self.cfg.short_utterance_ms > 0
+            && speech_elapsed < ms_to_samples(self.cfg.short_utterance_ms);
+        let first_probe_samples = if is_short {
+            min_silence_samples.min(ms_to_samples(550))
+        } else {
+            min_silence_samples
+        };
+
+        if self.silence_samples >= first_probe_samples && !self.checked_turn {
             events.push(TurnEvent::CheckTurn);
             let turn_prob = check_turn();
-            if turn_prob >= self.cfg.turn_threshold {
+            let needs_second_check = !is_short && self.cfg.second_check_ms > 0;
+            let immediate_threshold = if needs_second_check {
+                self.cfg.high_turn_threshold.max(self.cfg.turn_threshold)
+            } else {
+                self.cfg.turn_threshold
+            };
+            if turn_prob >= immediate_threshold {
                 self.end_turn(frame_end, &mut events);
                 return events;
             }
+            if needs_second_check && turn_prob >= self.cfg.turn_threshold {
+                self.second_check_at =
+                    Some(self.silence_samples + ms_to_samples(self.cfg.second_check_ms));
+            }
             self.checked_turn = true;
+        } else if let Some(target) = self.second_check_at {
+            if self.silence_samples >= target {
+                self.second_check_at = None;
+                events.push(TurnEvent::CheckTurn);
+                let turn_prob = check_turn();
+                if turn_prob >= self.cfg.turn_threshold {
+                    self.end_turn(frame_end, &mut events);
+                    return events;
+                }
+            }
         }
 
         if self.in_speech && self.silence_samples >= hard_timeout_samples {
@@ -173,6 +265,8 @@ impl Endpointer {
         self.speech_streak = 0;
         self.silence_samples = 0;
         self.checked_turn = false;
+        self.second_check_at = None;
+        self.onset_samples = 0;
         self.last_end_samples = offset_samples;
         events.push(TurnEvent::SpeechEnded { offset_samples });
     }

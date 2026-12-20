@@ -879,9 +879,7 @@ fn advanced_settings(app: &mut Cadence, ui: &mut Ui<'_>, next: &mut crate::Setti
         toggle(ui, "Open at login", "", &mut next.launch_at_login);
         choice(ui, "Free memory after", "Unloads the speech model while you’re not using it.", &mut next.engine_idle_sleep_secs, &[
             (0, "Never"), (120, "2 minutes"), (300, "5 minutes"), (900, "15 minutes")]);
-        if next.engine == "nano-q3" {
-            toggle(ui, "Boost quiet speech", "Experimental. May also make background noise louder.", &mut next.quiet_gain);
-        }
+        toggle(ui, "Whisper Mode", "Lowers voice-detection threshold and boosts soft speech across all engines.", &mut next.whisper_mode);
     });
     card(ui, "Privacy blacklist", |ui| {
         toggle(
