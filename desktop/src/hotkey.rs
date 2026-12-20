@@ -194,7 +194,8 @@ mod tests {
         assert!(accelerator(&press(KeyCode::Char('f'), false, false, false)).is_err()); // bare 'F' is not a function key
         assert!(accelerator(&press(KeyCode::Char('F'), false, false, false)).is_err());
         assert!(accelerator(&press(KeyCode::Named(Key::Left), true, false, false)).is_err());
-        assert!(global_hotkey::hotkey::HotKey::from_str("Alt+Space").is_ok()); // the default setting
+        assert!(global_hotkey::hotkey::HotKey::from_str("Alt+Space").is_ok());
+        assert!(global_hotkey::hotkey::HotKey::from_str("Control+Alt+Space").is_ok());
     }
 
     #[test]
@@ -219,11 +220,13 @@ mod tests {
             assert_eq!(display("RightCmd"), "right ⌘");
             assert_eq!(display("RightCtrl"), "right ⌃");
             assert_eq!(display("Alt+Space"), "⌥ space");
+            assert_eq!(display("Control+Alt+Space"), "⌃ ⌥ space");
         } else {
             assert_eq!(display("RightOption"), "right alt");
             assert_eq!(display("LeftOption"), "left alt");
             assert_eq!(display("RightCtrl"), "right ctrl");
             assert_eq!(display("Alt+Space"), "alt space");
+            assert_eq!(display("Control+Alt+Space"), "control alt space");
         }
     }
 }

@@ -13,6 +13,15 @@ use crate::media::MediaAction;
 
 const SCHEMA: u32 = 1;
 
+/// Linux reserves Alt+Space for the window menu on most desktops.
+pub fn default_hotkey() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "Control+Alt+Space"
+    } else {
+        "Alt+Space"
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -89,7 +98,7 @@ impl Default for Settings {
             engine: engine.into(),
             language: None,
             microphone: None,
-            hotkey: "Alt+Space".into(),
+            hotkey: default_hotkey().into(),
             mode: Mode::Hold,
             commands: false,
             style: Default::default(),
@@ -486,6 +495,22 @@ mod tests {
         new.restrict_after_save_failure(&old);
         assert!(!new.history_enabled);
         assert_eq!(new.audio_retention, AudioRetention::Off);
+    }
+
+    #[test]
+    fn default_hotkey_avoids_alt_space_on_linux() {
+        use std::str::FromStr;
+        let expected = if cfg!(target_os = "linux") {
+            "Control+Alt+Space"
+        } else {
+            "Alt+Space"
+        };
+        assert_eq!(default_hotkey(), expected);
+        assert_eq!(Settings::default().hotkey, expected);
+        assert!(global_hotkey::hotkey::HotKey::from_str(default_hotkey()).is_ok());
+        // Saved explicit hotkey values continue deserializing unchanged.
+        let saved: Settings = serde_json::from_str(r#"{"hotkey":"Alt+Space"}"#).unwrap();
+        assert_eq!(saved.hotkey, "Alt+Space");
     }
 
     #[test]

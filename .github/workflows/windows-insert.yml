@@ -4,7 +4,12 @@ name: windows-insert
 on:
   workflow_dispatch:
   push:
-    branches: [feat/windows-insert]
+    branches: [main, feat/windows-insert]
+  pull_request:
+    paths:
+      - "desktop/src/insert/**"
+      - "desktop/examples/insert_windows.rs"
+      - ".github/workflows/windows-insert.yml"
 
 permissions:
   contents: read
