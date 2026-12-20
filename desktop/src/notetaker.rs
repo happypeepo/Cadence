@@ -7,7 +7,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -25,8 +25,96 @@ use crate::visual_diff::{
 };
 use crate::{transcribe_with_restart, Msg};
 
+/// Legacy advisory screenshot threshold; auto-screenshots are no longer silently capped.
 pub const MAX_NOTE_SCREENSHOTS: usize = 120;
+/// Legacy advisory note count threshold; `NoteStore::save` never silently evicts notes.
 pub const MAX_NOTES_COUNT: usize = 200;
+/// Maximum buffered 16 kHz mono PCM samples per audio channel (60 seconds).
+pub const MAX_BUFFERED_PCM_SAMPLES: usize = 60 * 16_000;
+
+static EXPORT_NONCE: AtomicU64 = AtomicU64::new(1);
+
+fn ensure_private_dir(path: &Path) -> Result<()> {
+    if path.exists() {
+        ensure!(!path.is_symlink(), "directory cannot be a symlink");
+    }
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn is_empty_or_underscores(s: &str) -> bool {
+    s.is_empty() || s.chars().all(|c| c == '_')
+}
+
+fn short_note_id(note_id: &str) -> String {
+    let clean: String = sanitize_stem(note_id)
+        .chars()
+        .filter(|c| *c != '_')
+        .collect();
+    if !clean.is_empty() && clean.len() <= 10 {
+        return clean;
+    }
+    // Deterministic 32-bit FNV-1a hex suffix avoids collisions on long shared-prefix IDs.
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in note_id.as_bytes() {
+        hash ^= *b as u32;
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    format!("{hash:08x}")
+}
+
+fn pick_assets_dir_name(parent: &Path, raw_stem: &str, note_id: &str) -> String {
+    let sanitized = sanitize_stem(raw_stem);
+    let short_id = short_note_id(note_id);
+    let needs_disambig =
+        is_empty_or_underscores(&sanitized) || (sanitized == "item" && raw_stem.is_empty());
+    let base_stem = if is_empty_or_underscores(&sanitized) {
+        "note"
+    } else {
+        sanitized.as_str()
+    };
+    let primary = if needs_disambig {
+        format!("{base_stem}_{short_id}_assets")
+    } else {
+        format!("{base_stem}_assets")
+    };
+    if !parent.join(&primary).exists() {
+        return primary;
+    }
+    let fallback = format!("{base_stem}_{short_id}_assets");
+    if !parent.join(&fallback).exists() {
+        return fallback;
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base_stem}_{short_id}_{n}_assets");
+        if !parent.join(&candidate).exists() {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// Appends `chunk` into `buf`, dropping oldest samples past `max_samples` and advancing `consumed`
+/// so stream timestamps remain accurate without unbounded memory growth.
+pub(crate) fn append_bounded_pcm(
+    buf: &mut Vec<f32>,
+    consumed: &mut usize,
+    chunk: &[f32],
+    max_samples: usize,
+) {
+    buf.extend_from_slice(chunk);
+    if buf.len() > max_samples {
+        let drop_n = buf.len() - max_samples;
+        buf.drain(..drop_n);
+        *consumed += drop_n;
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -241,7 +329,8 @@ pub fn to_markdown(note: &NoteSession, image_prefix: Option<&str>) -> String {
     out
 }
 
-/// Safe atomic Markdown export (`create_new(true)`, `0600`, copies sibling `<stem>_assets` if shots exist).
+/// Safe atomic Markdown export: copies all shot PNGs into a temp dir first, writes `.md` to a
+/// temp file with `sync_all()`, then atomically publishes both without overwriting or leaving partials.
 pub fn export_markdown(note: &NoteSession, store: &NoteStore, out_path: &Path) -> Result<()> {
     ensure!(out_path.is_absolute(), "Enter an absolute output path");
     ensure!(
@@ -250,12 +339,17 @@ pub fn export_markdown(note: &NoteSession, store: &NoteStore, out_path: &Path) -
     );
     ensure!(!out_path.exists(), "Choose a new file path (existing files are never overwritten)");
 
-    let stem = out_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .map(sanitize_stem)
-        .unwrap_or_else(|| "note".into());
-    let assets_dir_name = format!("{stem}_assets");
+    let parent = out_path.parent().context("missing export parent")?;
+    fs::create_dir_all(parent)?;
+
+    let raw_stem = out_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let stem_for_tmp = {
+        let s = sanitize_stem(raw_stem);
+        if is_empty_or_underscores(&s) { "note".to_string() } else { s }
+    };
+    let nonce = format!("{}-{}", std::process::id(), EXPORT_NONCE.fetch_add(1, Ordering::Relaxed));
+
+    let assets_dir_name = pick_assets_dir_name(parent, raw_stem, &note.id);
     let prefix = if note.screenshots.is_empty() {
         None
     } else {
@@ -263,38 +357,90 @@ pub fn export_markdown(note: &NoteSession, store: &NoteStore, out_path: &Path) -
     };
     let md = to_markdown(note, prefix);
 
-    let mut opts = OpenOptions::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    if let Some(parent) = out_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut file = opts
-        .create_new(true)
-        .write(true)
-        .open(out_path)
-        .context("Choose a new file in a writable folder")?;
-    file.write_all(md.as_bytes())?;
-    file.sync_all()?;
-
-    if !note.screenshots.is_empty() {
-        let assets_dir = out_path
-            .parent()
-            .context("missing export parent")?
-            .join(&assets_dir_name);
-        fs::create_dir_all(&assets_dir)?;
+    // Stage all screenshot PNGs into a private temp dir first; abort cleanly if any copy fails.
+    let tmp_assets_dir = if note.screenshots.is_empty() {
+        None
+    } else {
+        let staged = parent.join(format!(".{assets_dir_name}.{nonce}.tmp"));
+        ensure_private_dir(&staged)?;
         for shot in &note.screenshots {
-            if let Ok(src) = store.shot_path(&note.id, &shot.file) {
-                if let Some(name) = src.file_name() {
-                    if let Ok(bytes) = fs::read(&src) {
-                        let _ = save_png_private(&assets_dir.join(name), &bytes);
-                    }
-                }
+            let copy_res = (|| -> Result<()> {
+                let src = store.shot_path(&note.id, &shot.file)?;
+                let name = src.file_name().context("screenshot missing filename")?;
+                let bytes = fs::read(&src)
+                    .with_context(|| format!("missing screenshot {}", shot.file))?;
+                save_png_private(&staged.join(name), &bytes)?;
+                Ok(())
+            })();
+            if let Err(err) = copy_res {
+                let _ = fs::remove_dir_all(&staged);
+                return Err(err);
             }
         }
+        Some(staged)
+    };
+
+    // Write Markdown to a temp file and fsync before publishing anything.
+    let tmp_md = parent.join(format!(".{stem_for_tmp}.{nonce}.md.tmp"));
+    let write_res = (|| -> Result<()> {
+        let mut opts = OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .create_new(true)
+            .write(true)
+            .open(&tmp_md)
+            .context("Choose a new file in a writable folder")?;
+        file.write_all(md.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_md);
+        if let Some(staged) = &tmp_assets_dir {
+            let _ = fs::remove_dir_all(staged);
+        }
+        return Err(err);
+    }
+
+    // Atomically publish assets directory first, then the `.md` file without overwriting.
+    let final_assets_dir = tmp_assets_dir.as_ref().map(|_| parent.join(&assets_dir_name));
+    if let (Some(staged), Some(dest)) = (&tmp_assets_dir, &final_assets_dir) {
+        if dest.exists() {
+            let _ = fs::remove_file(&tmp_md);
+            let _ = fs::remove_dir_all(staged);
+            bail!("Assets folder already exists: {}", dest.display());
+        }
+        if let Err(err) = fs::rename(staged, dest) {
+            let _ = fs::remove_file(&tmp_md);
+            let _ = fs::remove_dir_all(staged);
+            return Err(err.into());
+        }
+    }
+
+    #[cfg(unix)]
+    let publish_res = fs::hard_link(&tmp_md, out_path)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| {
+            let _ = fs::remove_file(&tmp_md);
+            Ok(())
+        });
+    #[cfg(not(unix))]
+    let publish_res = if out_path.exists() {
+        Err(anyhow::anyhow!("Choose a new file path (existing files are never overwritten)"))
+    } else {
+        fs::rename(&tmp_md, out_path).map_err(anyhow::Error::from)
+    };
+
+    if let Err(err) = publish_res {
+        let _ = fs::remove_file(&tmp_md);
+        if let Some(dest) = &final_assets_dir {
+            let _ = fs::remove_dir_all(dest);
+        }
+        return Err(err);
     }
     Ok(())
 }
@@ -309,8 +455,10 @@ pub struct NoteStore {
 impl NoteStore {
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
         let dir = dir.as_ref().to_path_buf();
-        fs::create_dir_all(&dir)?;
-        ensure!(!dir.is_symlink(), "notes directory cannot be a symlink");
+        if dir.exists() {
+            ensure!(!dir.is_symlink(), "notes directory cannot be a symlink");
+        }
+        ensure_private_dir(&dir)?;
 
         let mut notes = Vec::new();
         for entry in fs::read_dir(&dir)? {
@@ -380,26 +528,44 @@ impl NoteStore {
         self.notes.iter_mut().find(|n| n.id == id)
     }
 
-    fn note_dir(&self, note_id: &str) -> Result<PathBuf> {
+    fn note_dir_in(root: &Path, note_id: &str) -> Result<PathBuf> {
         let clean = sanitize_stem(note_id);
         ensure!(!clean.is_empty(), "invalid note id");
-        let d = self.dir.join(clean);
+        let d = root.join(clean);
         if d.exists() {
             ensure!(!d.is_symlink(), "note folder cannot be a symlink");
         }
         Ok(d)
     }
 
-    pub fn save(&mut self, note: NoteSession) -> Result<()> {
+    fn note_dir(&self, note_id: &str) -> Result<PathBuf> {
+        Self::note_dir_in(&self.dir, note_id)
+    }
+
+    /// Updates the in-memory note list immediately (zero disk I/O), sorted newest-first.
+    pub fn upsert_in_memory(&mut self, note: NoteSession) {
+        if let Some(pos) = self.notes.iter().position(|n| n.id == note.id) {
+            self.notes[pos] = note;
+        } else {
+            self.notes.insert(0, note);
+        }
+        self.notes
+            .sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+    }
+
+    /// Atomically writes `note.json` inside `<root>/<note_id>/` with `0700` dirs and `0600` file.
+    pub fn write_note_file(root: &Path, note: &NoteSession) -> Result<()> {
         ensure!(!note.id.trim().is_empty(), "note id required");
-        let ndir = self.note_dir(&note.id)?;
-        fs::create_dir_all(ndir.join("shots"))?;
+        ensure_private_dir(root)?;
+        let ndir = Self::note_dir_in(root, &note.id)?;
+        ensure_private_dir(&ndir)?;
+        ensure_private_dir(&ndir.join("shots"))?;
         let json_path = ndir.join("note.json");
         let tmp = ndir.join("note.json.tmp");
         if tmp.exists() {
             let _ = fs::remove_file(&tmp);
         }
-        let body = serde_json::to_vec_pretty(&note)?;
+        let body = serde_json::to_vec_pretty(note)?;
         let mut opts = OpenOptions::new();
         #[cfg(unix)]
         {
@@ -414,26 +580,19 @@ impl NoteStore {
             let _ = fs::remove_file(&tmp);
             return Err(err.into());
         }
+        Ok(())
+    }
 
-        if let Some(pos) = self.notes.iter().position(|n| n.id == note.id) {
-            self.notes[pos] = note;
-        } else {
-            self.notes.insert(0, note);
-        }
-        self.notes
-            .sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
-        while self.notes.len() > MAX_NOTES_COUNT {
-            if let Some(old) = self.notes.pop() {
-                if let Ok(d) = self.note_dir(&old.id) {
-                    let _ = fs::remove_dir_all(d);
-                }
-            }
-        }
+    pub fn save(&mut self, note: NoteSession) -> Result<()> {
+        Self::write_note_file(&self.dir, &note)?;
+        self.upsert_in_memory(note);
         Ok(())
     }
 
     pub fn save_shot_png(&self, note_id: &str, shot_id: &str, png: &[u8]) -> Result<String> {
         let ndir = self.note_dir(note_id)?;
+        ensure_private_dir(&ndir)?;
+        ensure_private_dir(&ndir.join("shots"))?;
         let rel = format!("shots/{}.png", sanitize_stem(shot_id));
         let path = self.resolve_rel_in(&ndir, &rel)?;
         save_png_private(&path, png)?;
@@ -524,6 +683,74 @@ impl NoteStore {
             }
         }
         (notes, shots, bytes)
+    }
+}
+
+enum NoteWriteCmd {
+    Write { dir: PathBuf, note: NoteSession },
+    Flush(Sender<()>),
+}
+
+/// Dedicated background writer that keeps `note.json` serialization + `sync_all()` off the UI thread.
+pub struct NoteWriter {
+    tx: Option<Sender<NoteWriteCmd>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Default for NoteWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NoteWriter {
+    pub fn new() -> Self {
+        let (tx, rx) = channel::<NoteWriteCmd>();
+        let handle = std::thread::Builder::new()
+            .name("cadence-note-writer".into())
+            .spawn(move || {
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        NoteWriteCmd::Write { dir, note } => {
+                            if let Err(e) = NoteStore::write_note_file(&dir, &note) {
+                                eprintln!("note writer: failed to persist {}: {e:#}", note.id);
+                            }
+                        }
+                        NoteWriteCmd::Flush(ack) => {
+                            let _ = ack.send(());
+                        }
+                    }
+                }
+            })
+            .ok();
+        Self {
+            tx: Some(tx),
+            handle,
+        }
+    }
+
+    pub fn enqueue(&self, dir: PathBuf, note: NoteSession) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(NoteWriteCmd::Write { dir, note });
+        }
+    }
+
+    pub fn flush(&self) {
+        if let Some(tx) = &self.tx {
+            let (ack_tx, ack_rx) = channel();
+            if tx.send(NoteWriteCmd::Flush(ack_tx)).is_ok() {
+                let _ = ack_rx.recv();
+            }
+        }
+    }
+}
+
+impl Drop for NoteWriter {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
     }
 }
 
@@ -620,6 +847,17 @@ impl NotetakerWorkers {
         let _ = self.stop_audio.send(());
         self.shot_signal.stop();
     }
+
+    /// Signals stop and waits for worker threads so any buffered `< 30 s` audio tail flushes.
+    pub fn stop_and_join(&mut self) {
+        self.stop();
+        if let Some(h) = self.shot_thread.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.audio_thread.take() {
+            let _ = h.join();
+        }
+    }
 }
 
 impl Drop for NotetakerWorkers {
@@ -714,6 +952,45 @@ pub(crate) fn start_notetaker_workers(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn flush_channel_tail(
+    session_id: u64,
+    streamed: &mut Vec<f32>,
+    mut consumed: usize,
+    tail: &[f32],
+    speaker: Option<Speaker>,
+    language: Option<&str>,
+    seg_id: &mut u64,
+    transcribe: &mut dyn FnMut(&[f32], Option<&str>) -> Result<serde_json::Value>,
+    send: &dyn Fn(Msg),
+) -> Result<()> {
+    if streamed.is_empty() && tail.is_empty() {
+        return Ok(());
+    }
+    append_bounded_pcm(streamed, &mut consumed, tail, MAX_BUFFERED_PCM_SAMPLES);
+    let total_samples = consumed + streamed.len();
+    let seg_start_s = consumed as f64 / capture::SR as f64;
+    let seg_end_s = total_samples as f64 / capture::SR as f64;
+    let t = transcribe(streamed, language)?;
+    let text = t["text"].as_str().unwrap_or_default().trim().to_string();
+    streamed.clear();
+    if !text.is_empty() {
+        send(Msg::NoteSegmentAdded(
+            session_id,
+            NoteSegment {
+                id: *seg_id,
+                offset_s: seg_start_s,
+                end_s: seg_end_s,
+                raw_text: text.clone(),
+                text,
+                speaker,
+            },
+        ));
+        *seg_id += 1;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_notetaker_audio(
     session_id: u64,
     rec: capture::Recording,
@@ -766,9 +1043,12 @@ fn run_notetaker_audio(
 
                 // 1. Microphone stream (labeled `Me` when dual capture is active).
                 if !chunk.is_empty() {
-                    streamed.extend_from_slice(&chunk);
+                    append_bounded_pcm(&mut streamed, &mut consumed, &chunk, MAX_BUFFERED_PCM_SAMPLES);
                     for cut in segmenter.push(&chunk) {
-                        let local_cut = cut - consumed;
+                        if cut <= consumed {
+                            continue;
+                        }
+                        let local_cut = (cut - consumed).min(streamed.len());
                         let seg_start_s = consumed as f64 / capture::SR as f64;
                         let seg_end_s = cut as f64 / capture::SR as f64;
                         let slice = &streamed[..local_cut];
@@ -819,36 +1099,51 @@ fn run_notetaker_audio(
                 // 2. System / meeting audio stream (labeled `Remote`).
                 if sys_cap.is_some() {
                     if !schunk.is_empty() {
-                        sys_streamed.extend_from_slice(&schunk);
+                        append_bounded_pcm(
+                            &mut sys_streamed,
+                            &mut sys_consumed,
+                            &schunk,
+                            MAX_BUFFERED_PCM_SAMPLES,
+                        );
                         for cut in sys_segmenter.push(&schunk) {
-                            let local_cut = cut - sys_consumed;
+                            if cut <= sys_consumed {
+                                continue;
+                            }
+                            let local_cut = (cut - sys_consumed).min(sys_streamed.len());
                             let seg_start_s = sys_consumed as f64 / capture::SR as f64;
                             let seg_end_s = cut as f64 / capture::SR as f64;
-                            if let Ok(t) = transcribe_with_restart(
+                            match transcribe_with_restart(
                                 &manager,
                                 &sys_streamed[..local_cut],
                                 language.as_deref(),
                             ) {
-                                let text = t["text"].as_str().unwrap_or_default().trim().to_string();
-                                sys_streamed.drain(..local_cut);
-                                sys_consumed = cut;
-                                if !text.is_empty() {
-                                    send(Msg::NoteSegmentAdded(
-                                        session_id,
-                                        NoteSegment {
-                                            id: seg_id,
-                                            offset_s: seg_start_s,
-                                            end_s: seg_end_s,
-                                            raw_text: text.clone(),
-                                            text,
-                                            speaker: Some(Speaker::Remote),
-                                        },
-                                    ));
-                                    seg_id += 1;
+                                Ok(t) => {
+                                    let text = t["text"].as_str().unwrap_or_default().trim().to_string();
+                                    sys_streamed.drain(..local_cut);
+                                    sys_consumed = cut;
+                                    if !text.is_empty() {
+                                        send(Msg::NoteSegmentAdded(
+                                            session_id,
+                                            NoteSegment {
+                                                id: seg_id,
+                                                offset_s: seg_start_s,
+                                                end_s: seg_end_s,
+                                                raw_text: text.clone(),
+                                                text,
+                                                speaker: Some(Speaker::Remote),
+                                            },
+                                        ));
+                                        seg_id += 1;
+                                    }
                                 }
-                            } else {
-                                sys_streamed.drain(..local_cut);
-                                sys_consumed = cut;
+                                Err(e) => {
+                                    sys_streamed.drain(..local_cut);
+                                    sys_consumed = cut;
+                                    send(Msg::NoteSystemAudioStatus(
+                                        session_id,
+                                        format!("System audio segment skipped ({e:#}); earlier segments preserved."),
+                                    ));
+                                }
                             }
                         }
                     }
@@ -859,58 +1154,47 @@ fn run_notetaker_audio(
 
     if let Some(sys) = sys_cap {
         let tail = sys.finish();
-        if !sys_streamed.is_empty() || !tail.is_empty() {
-            sys_streamed.extend_from_slice(&tail);
-            let total_samples = sys_consumed + sys_streamed.len();
-            let seg_start_s = sys_consumed as f64 / capture::SR as f64;
-            let seg_end_s = total_samples as f64 / capture::SR as f64;
-            if let Ok(t) = transcribe_with_restart(&manager, &sys_streamed, language.as_deref()) {
-                let text = t["text"].as_str().unwrap_or_default().trim().to_string();
-                if !text.is_empty() {
-                    send(Msg::NoteSegmentAdded(
-                        session_id,
-                        NoteSegment {
-                            id: seg_id,
-                            offset_s: seg_start_s,
-                            end_s: seg_end_s,
-                            raw_text: text.clone(),
-                            text,
-                            speaker: Some(Speaker::Remote),
-                        },
-                    ));
-                    seg_id += 1;
-                }
-            }
+        if let Err(e) = flush_channel_tail(
+            session_id,
+            &mut sys_streamed,
+            sys_consumed,
+            &tail,
+            Some(Speaker::Remote),
+            language.as_deref(),
+            &mut seg_id,
+            &mut |audio, lang| transcribe_with_restart(&manager, audio, lang),
+            send,
+        ) {
+            send(Msg::NoteSystemAudioStatus(
+                session_id,
+                format!("System audio tail error ({e:#}); earlier segments preserved."),
+            ));
         }
     }
 
     match rec.finish() {
         Ok(tail_audio) => {
-            if !streamed.is_empty() || !tail_audio.is_empty() {
-                streamed.extend_from_slice(&tail_audio);
-                let total_samples = consumed + streamed.len();
-                let seg_start_s = consumed as f64 / capture::SR as f64;
-                let seg_end_s = total_samples as f64 / capture::SR as f64;
-                if let Ok(t) = transcribe_with_restart(&manager, &streamed, language.as_deref()) {
-                    let text = t["text"].as_str().unwrap_or_default().trim().to_string();
-                    if !text.is_empty() {
-                        send(Msg::NoteSegmentAdded(
-                            session_id,
-                            NoteSegment {
-                                id: seg_id,
-                                offset_s: seg_start_s,
-                                end_s: seg_end_s,
-                                raw_text: text.clone(),
-                                text,
-                                speaker: dual.then_some(Speaker::Me),
-                            },
-                        ));
-                    }
+            let tail_res = flush_channel_tail(
+                session_id,
+                &mut streamed,
+                consumed,
+                &tail_audio,
+                dual.then_some(Speaker::Me),
+                language.as_deref(),
+                &mut seg_id,
+                &mut |audio, lang| transcribe_with_restart(&manager, audio, lang),
+                send,
+            );
+            let _ = segment::join_segments(std::iter::empty::<&str>(), language.as_deref());
+            match tail_res {
+                Ok(()) => {
+                    let duration_s = started_at.elapsed().as_secs_f64();
+                    send(Msg::NoteFinished(session_id, Ok(duration_s)));
                 }
-                let _ = segment::join_segments(std::iter::empty::<&str>(), language.as_deref());
+                Err(e) => {
+                    send(Msg::NoteFinished(session_id, Err(format!("{e:#}"))));
+                }
             }
-            let duration_s = started_at.elapsed().as_secs_f64();
-            send(Msg::NoteFinished(session_id, Ok(duration_s)));
         }
         Err(e) => {
             send(Msg::NoteFinished(session_id, Err(format!("{e:#}"))));
@@ -926,7 +1210,7 @@ fn run_notetaker_shots(
     send: &dyn Fn(Msg),
 ) {
     let init_sens = signal.state.lock().unwrap().sensitivity;
-    let mut detector = ChangeDetector::new(init_sens, MAX_NOTE_SCREENSHOTS);
+    let mut detector = ChangeDetector::new(init_sens, None);
     let mut shot_seq = 1u64;
     let mut permission_reported = false;
 
@@ -1031,28 +1315,37 @@ fn run_notetaker_shots(
 
         let probe = FrameProbe::from_rgba(&probe_img);
         let now_ms = started_at.elapsed().as_millis() as u64;
-        if let DiffAction::Capture { score, .. } = detector.evaluate(probe, now_ms) {
-            if let Ok(full) = capturer.capture_display_full() {
-                if let Ok(png) = full.to_png() {
-                    let full_probe = FrameProbe::from_rgba(&full);
-                    let shot_id = format!("shot-{shot_seq}");
-                    shot_seq += 1;
-                    send(Msg::NoteShotCaptured(
-                        session_id,
-                        NoteShot {
-                            id: shot_id.clone(),
-                            offset_s: started_at.elapsed().as_secs_f64(),
-                            file: format!("shots/{shot_id}.png"),
-                            width: full.width,
-                            height: full.height,
-                            trigger: ShotTrigger::Auto,
-                            change_score: score,
-                            dhash: full_probe.dhash,
-                        },
-                        png,
-                    ));
+        match detector.evaluate(probe, now_ms) {
+            DiffAction::Capture { score, .. } => {
+                if let Ok(full) = capturer.capture_display_full() {
+                    if let Ok(png) = full.to_png() {
+                        let full_probe = FrameProbe::from_rgba(&full);
+                        let shot_id = format!("shot-{shot_seq}");
+                        shot_seq += 1;
+                        send(Msg::NoteShotCaptured(
+                            session_id,
+                            NoteShot {
+                                id: shot_id.clone(),
+                                offset_s: started_at.elapsed().as_secs_f64(),
+                                file: format!("shots/{shot_id}.png"),
+                                width: full.width,
+                                height: full.height,
+                                trigger: ShotTrigger::Auto,
+                                change_score: score,
+                                dhash: full_probe.dhash,
+                            },
+                            png,
+                        ));
+                    }
                 }
             }
+            DiffAction::CapReached => {
+                send(Msg::NoteShotError(
+                    session_id,
+                    "Auto-screenshot limit reached. Audio transcript continues.".into(),
+                ));
+            }
+            DiffAction::Ignore | DiffAction::WaitForSettle => {}
         }
     }
 }
@@ -1226,5 +1519,203 @@ mod tests {
         assert!(matches!(second, Msg::NoteShotCaptured(42, ref s, _) if s.trigger == ShotTrigger::Manual));
         signal.stop();
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn pcm_buffer_is_bounded_under_continuous_audio() {
+        assert_eq!(MAX_BUFFERED_PCM_SAMPLES, 60 * 16_000);
+        let mut buf = Vec::new();
+        let mut consumed = 0usize;
+        let chunk = vec![0.25f32; 16_000];
+        // Feed 90 seconds continuously without draining cuts.
+        for _ in 0..90 {
+            append_bounded_pcm(&mut buf, &mut consumed, &chunk, MAX_BUFFERED_PCM_SAMPLES);
+        }
+        assert_eq!(buf.len(), MAX_BUFFERED_PCM_SAMPLES);
+        assert_eq!(consumed, 30 * 16_000);
+        assert_eq!(consumed + buf.len(), 90 * 16_000);
+        // Feed a single chunk larger than the cap itself.
+        let huge = (0..(MAX_BUFFERED_PCM_SAMPLES + 5_000)).map(|i| i as f32).collect::<Vec<_>>();
+        append_bounded_pcm(&mut buf, &mut consumed, &huge, MAX_BUFFERED_PCM_SAMPLES);
+        assert_eq!(buf.len(), MAX_BUFFERED_PCM_SAMPLES);
+        assert_eq!(buf[0], 5_000.0);
+        assert_eq!(consumed, 30 * 16_000 + MAX_BUFFERED_PCM_SAMPLES + 5_000);
+    }
+
+    #[test]
+    fn export_markdown_is_atomic_and_disambiguates_non_ascii_titles() {
+        let dir = std::env::temp_dir().join(format!("cad-nt-export-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut store = NoteStore::open(dir.join("store")).unwrap();
+        let png = RgbaImage::new(8, 8, [255, 207, 153, 255].repeat(64))
+            .unwrap()
+            .to_png()
+            .unwrap();
+
+        let mut note_a = test_note();
+        note_a.id = "note-1780000000-1".into();
+        note_a.title = "会議メモ".into();
+        note_a.screenshots.truncate(1);
+        store.save(note_a.clone()).unwrap();
+        store.save_shot_png(&note_a.id, "shot-0", &png).unwrap();
+
+        let mut note_b = test_note();
+        note_b.id = "note-1780000000-2".into();
+        note_b.title = "ミーティング".into();
+        note_b.screenshots.truncate(1);
+        store.save(note_b.clone()).unwrap();
+        store.save_shot_png(&note_b.id, "shot-0", &png).unwrap();
+
+        let out_dir = dir.join("out");
+        let md_a = out_dir.join("会議メモ.md");
+        let md_b = out_dir.join("ミーティング.md");
+        export_markdown(&note_a, &store, &md_a).unwrap();
+        export_markdown(&note_b, &store, &md_b).unwrap();
+
+        let body_a = fs::read_to_string(&md_a).unwrap();
+        let body_b = fs::read_to_string(&md_b).unwrap();
+        let dir_a = body_a
+            .lines()
+            .find_map(|l| l.split("](").nth(1)?.split('/').next())
+            .unwrap();
+        let dir_b = body_b
+            .lines()
+            .find_map(|l| l.split("](").nth(1)?.split('/').next())
+            .unwrap();
+        assert_ne!(dir_a, dir_b, "non-ASCII titles must not collide on assets dir");
+        assert!(out_dir.join(dir_a).join("shot-0.png").exists());
+        assert!(out_dir.join(dir_b).join("shot-0.png").exists());
+
+        // Existing assets dir collision must also be disambiguated.
+        let mut note_c = test_note();
+        note_c.id = "note-1780000000-3".into();
+        note_c.screenshots.truncate(1);
+        store.save(note_c.clone()).unwrap();
+        store.save_shot_png(&note_c.id, "shot-0", &png).unwrap();
+        fs::create_dir_all(out_dir.join("collision_assets")).unwrap();
+        let md_c = out_dir.join("collision.md");
+        export_markdown(&note_c, &store, &md_c).unwrap();
+        let body_c = fs::read_to_string(&md_c).unwrap();
+        let dir_c = body_c
+            .lines()
+            .find_map(|l| l.split("](").nth(1)?.split('/').next())
+            .unwrap();
+        assert_ne!(dir_c, "collision_assets");
+        assert!(out_dir.join(dir_c).join("shot-0.png").exists());
+
+        // Missing shot PNG must fail atomically with no partial .md or assets dir.
+        let mut broken = test_note();
+        broken.id = "note-broken".into();
+        broken.screenshots.truncate(1);
+        store.save(broken.clone()).unwrap();
+        let fail_dir = dir.join("fail_out");
+        let fail_md = fail_dir.join("broken.md");
+        assert!(export_markdown(&broken, &store, &fail_md).is_err());
+        assert!(!fail_md.exists(), "failed export must not leave partial .md");
+        let leftovers: Vec<_> = fs::read_dir(&fail_dir)
+            .map(|it| it.filter_map(|e| e.ok()).collect())
+            .unwrap_or_default();
+        assert!(leftovers.is_empty(), "failed export left artifacts: {leftovers:?}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_never_silently_evicts_notes_past_200() {
+        let dir = std::env::temp_dir().join(format!("cad-nt-noevict-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut store = NoteStore::open(&dir).unwrap();
+        for i in 0..205u64 {
+            let mut note = NoteSession {
+                id: format!("note-{i}"),
+                title: format!("Note {i}"),
+                created_at_ms: 1_780_000_000_000 + i,
+                ..Default::default()
+            };
+            if i == 0 {
+                note.title = "Oldest kept".into();
+            }
+            store.save(note).unwrap();
+        }
+        assert_eq!(store.notes().len(), 205);
+        assert!(store.get("note-0").is_some(), "oldest note must remain in memory");
+        let reopened = NoteStore::open(&dir).unwrap();
+        assert_eq!(reopened.notes().len(), 205, "all 205 notes must remain on disk");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn note_directories_are_0700_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cad-nt-perms-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut store = NoteStore::open(&dir).unwrap();
+        let root_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(root_mode, 0o700, "store root must be 0700, got {root_mode:o}");
+
+        let note = test_note();
+        store.save(note.clone()).unwrap();
+        let ndir = dir.join("note-1");
+        let shots_dir = ndir.join("shots");
+        assert_eq!(fs::metadata(&ndir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&shots_dir).unwrap().permissions().mode() & 0o777, 0o700);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mid_note_engine_error_preserves_captured_segments_and_flushes_on_quit() {
+        let (tx, rx) = channel();
+        let mut streamed = vec![0.1f32; 8_000];
+        let tail = vec![0.2f32; 8_000];
+        let mut seg_id = 2u64;
+        let err = flush_channel_tail(
+            99,
+            &mut streamed,
+            16_000,
+            &tail,
+            Some(Speaker::Me),
+            None,
+            &mut seg_id,
+            &mut |_audio, _lang| anyhow::bail!("engine crashed mid-note"),
+            &|m| {
+                let _ = tx.send(m);
+            },
+        );
+        assert!(err.is_err(), "engine error must propagate instead of vanishing silently");
+        assert!(rx.try_recv().is_err(), "no empty placeholder segment may be emitted");
+
+        // Healthy tail (< 30 s) must flush and emit a segment with exact timestamps.
+        let mut streamed_ok = vec![0.1f32; 8_000];
+        let tail_ok = vec![0.2f32; 8_000];
+        let ok = flush_channel_tail(
+            99,
+            &mut streamed_ok,
+            16_000,
+            &tail_ok,
+            Some(Speaker::Me),
+            None,
+            &mut seg_id,
+            &mut |audio, _lang| {
+                assert_eq!(audio.len(), 16_000);
+                Ok(serde_json::json!({ "text": "final tail words" }))
+            },
+            &|m| {
+                let _ = tx.send(m);
+            },
+        );
+        assert!(ok.is_ok());
+        match rx.recv().unwrap() {
+            Msg::NoteSegmentAdded(99, seg) => {
+                assert_eq!(seg.text, "final tail words");
+                assert!((seg.offset_s - 1.0).abs() < 1e-6);
+                assert!((seg.end_s - 2.0).abs() < 1e-6);
+            }
+            _ => panic!("unexpected msg"),
+        }
     }
 }

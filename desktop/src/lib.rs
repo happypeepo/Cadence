@@ -641,6 +641,7 @@ pub struct Cadence {
     pub ipc_active: bool,
 
     pub note_store: Option<Arc<Mutex<notetaker::NoteStore>>>,
+    pub note_writer: notetaker::NoteWriter,
     pub active_note: Option<ActiveNotetaker>,
     pub selected_note_id: Option<String>,
     pub note_subtab: NoteSubtab,
@@ -800,6 +801,7 @@ impl Cadence {
             ipc_socket_path,
             ipc_active: false,
             note_store,
+            note_writer: notetaker::NoteWriter::new(),
             active_note: None,
             selected_note_id: None,
             note_subtab: NoteSubtab::Transcript,
@@ -1747,9 +1749,7 @@ impl Cadence {
             my_thoughts: String::new(),
             summary: None,
         };
-        if let Some(store) = &self.note_store {
-            let _ = store.lock().unwrap().save(note.clone());
-        }
+        self.persist_note(note.clone());
         let manager = self.manager.clone();
         std::thread::spawn(move || manager.warm());
 
@@ -1852,10 +1852,47 @@ impl Cadence {
         }
     }
 
-    pub fn save_note_edits(&mut self, note: notetaker::NoteSession) {
+    fn persist_note(&self, note: notetaker::NoteSession) {
         if let Some(store) = &self.note_store {
-            let _ = store.lock().unwrap().save(note);
+            let dir = {
+                let mut guard = store.lock().unwrap();
+                let dir = guard.dir().to_path_buf();
+                guard.upsert_in_memory(note.clone());
+                dir
+            };
+            self.note_writer.enqueue(dir, note);
         }
+    }
+
+    pub fn flush_notes(&self) {
+        self.note_writer.flush();
+    }
+
+    pub fn finish_notetaker_on_quit(&mut self) {
+        if let Some(mut active) = self.active_note.take() {
+            if let Some(mut w) = active.workers.take() {
+                w.stop_and_join();
+            }
+            // Drain tail segment/finish messages sent by the audio worker before closing.
+            self.active_note = Some(active);
+            while let Ok(msg) = self.rx.try_recv() {
+                if matches!(msg, Msg::NoteSegmentAdded(..) | Msg::NoteShotCaptured(..) | Msg::NoteFinished(..)) {
+                    self.handle_state(msg);
+                }
+            }
+            if let Some(mut active) = self.active_note.take() {
+                if !active.note.segments.is_empty() || !active.note.screenshots.is_empty() {
+                    active.note.duration_s = active.started.elapsed().as_secs_f64();
+                    active.note.ended_at_ms = Some(HistoryStore::now_ms());
+                    self.persist_note(active.note);
+                }
+            }
+        }
+        self.note_writer.flush();
+    }
+
+    pub fn save_note_edits(&mut self, note: notetaker::NoteSession) {
+        self.persist_note(note);
     }
 
     pub fn remove_note_shot(&mut self, note_id: &str, shot_id: &str) {
@@ -2378,7 +2415,7 @@ impl Cadence {
                 }
                 self.draw_session.clear();
                 draw::discard_captures(&mut self.last_draw_captures);
-                self.cancel_notetaker();
+                self.finish_notetaker_on_quit();
                 self.cancel_dictation();
                 self.stop_standby();
                 if let Some(stop) = self.calibration_stop.take() { stop.store(true, Ordering::Release); }
@@ -2505,12 +2542,13 @@ impl Cadence {
                     .as_ref()
                     .and_then(|h| h.lock().unwrap().entries().first().cloned())
                 {
-                    Ok(export_entry(entry))
+                    Ok(export_entry(entry, self.settings.allow_notes_read))
                 } else {
                     Ok(json!(null))
                 }
             }
             IpcMethod::History { query, limit } => {
+                let allow_notes_read = self.settings.allow_notes_read;
                 let entries: Vec<serde_json::Value> = self
                     .history
                     .as_ref()
@@ -2519,7 +2557,8 @@ impl Cadence {
                             .unwrap()
                             .search(query.as_deref().unwrap_or(""), limit)
                             .into_iter()
-                            .cloned().map(export_entry)
+                            .cloned()
+                            .map(|entry| export_entry(entry, allow_notes_read))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -3088,9 +3127,7 @@ impl Cadence {
                 active.note.segments.push(seg);
                 active.note.segments.sort_by(|a, b| a.offset_s.total_cmp(&b.offset_s));
                 let snapshot = active.note.clone();
-                if let Some(store) = &self.note_store {
-                    let _ = store.lock().unwrap().save(snapshot);
-                }
+                self.persist_note(snapshot);
             }
             Msg::NoteShotCaptured(sid, shot, png) => {
                 let Some(active) = &mut self.active_note else {
@@ -3108,8 +3145,8 @@ impl Cadence {
                     saved_shot.file = rel;
                     active.note.screenshots.push(saved_shot);
                     let snapshot = active.note.clone();
+                    self.persist_note(snapshot);
                     if let Some(store) = &self.note_store {
-                        let _ = store.lock().unwrap().save(snapshot);
                         self.note_disk_usage = store.lock().unwrap().disk_usage();
                     }
                 }
@@ -3142,10 +3179,9 @@ impl Cadence {
                         active.note.duration_s = duration_s;
                         active.note.ended_at_ms = Some(HistoryStore::now_ms());
                         let note_id = active.note.id.clone();
+                        self.persist_note(active.note);
                         if let Some(store) = &self.note_store {
-                            let mut guard = store.lock().unwrap();
-                            let _ = guard.save(active.note);
-                            self.note_disk_usage = guard.disk_usage();
+                            self.note_disk_usage = store.lock().unwrap().disk_usage();
                         }
                         self.selected_note_id = Some(note_id);
                         self.note_status = Some("Note saved locally.".into());
@@ -3156,10 +3192,9 @@ impl Cadence {
                             active.note.duration_s = active.started.elapsed().as_secs_f64();
                             active.note.ended_at_ms = Some(HistoryStore::now_ms());
                             let note_id = active.note.id.clone();
+                            self.persist_note(active.note);
                             if let Some(store) = &self.note_store {
-                                let mut guard = store.lock().unwrap();
-                                let _ = guard.save(active.note);
-                                self.note_disk_usage = guard.disk_usage();
+                                self.note_disk_usage = store.lock().unwrap().disk_usage();
                             }
                             self.selected_note_id = Some(note_id);
                         }
@@ -3172,12 +3207,13 @@ impl Cadence {
                 self.note_summarizing = None;
                 match res {
                     Ok(summary) => {
-                        if let Some(store) = &self.note_store {
-                            let mut guard = store.lock().unwrap();
-                            if let Some(mut n) = guard.get(&note_id).cloned() {
-                                n.summary = Some(summary);
-                                let _ = guard.save(n);
-                            }
+                        let updated = self.note_store.as_ref().and_then(|store| {
+                            let mut n = store.lock().unwrap().get(&note_id).cloned()?;
+                            n.summary = Some(summary);
+                            Some(n)
+                        });
+                        if let Some(n) = updated {
+                            self.persist_note(n);
                         }
                         self.note_status = Some("Local summary ready.".into());
                     }
@@ -3258,12 +3294,15 @@ impl Cadence {
     }
 }
 
-fn export_entry(mut entry: HistoryEntry) -> serde_json::Value {
+fn export_entry(mut entry: HistoryEntry, allow_notes_read: bool) -> serde_json::Value {
     entry.text = entry.effective_text().to_owned();
     entry.raw_text = entry.effective_raw_text().to_owned();
     entry.engine = entry.effective_engine().to_owned();
     entry.language = entry.effective_language().map(str::to_owned);
     entry.revision = None;
+    if !allow_notes_read {
+        entry.attachments.clear();
+    }
     serde_json::to_value(entry).unwrap_or(json!(null))
 }
 
@@ -4592,6 +4631,11 @@ mod tests {
         let saved = app.note_store.as_ref().unwrap().lock().unwrap().get("note-7").cloned().unwrap();
         assert_eq!(saved.segments.len(), 1);
         assert_eq!(saved.screenshots.len(), 1);
+        app.flush_notes();
+        let reopened = notetaker::NoteStore::open(dir.join("notes")).unwrap();
+        let on_disk = reopened.get("note-7").unwrap();
+        assert_eq!(on_disk.segments.len(), 1);
+        assert_eq!(on_disk.screenshots.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4695,5 +4739,61 @@ mod tests {
         assert!(app.privacy_paused_app.is_none());
         assert!(!app.privacy_paused_notetaker);
         assert!(app.note_status.as_deref().unwrap_or("").contains("resumed"));
+    }
+
+    #[test]
+    fn ipc_history_redacts_draw_attachments_when_allow_notes_read_is_false() {
+        let dir = std::env::temp_dir().join(format!("cad-ipc-hist-att-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut store = HistoryStore::open(dir.join("history")).unwrap();
+        let entry = HistoryEntry {
+            id: "h-att-1".into(),
+            created_at_ms: 1_780_000_000_000,
+            raw_text: "see this bug".into(),
+            text: "see this bug".into(),
+            engine: "nano-q3".into(),
+            ..Default::default()
+        };
+        store.append(entry, None, AudioRetention::Off, 100).unwrap();
+        let png = screen::RgbaImage::new(8, 8, [255, 207, 153, 255].repeat(64))
+            .unwrap()
+            .to_png()
+            .unwrap();
+        let rels = store.save_attachments("h-att-1", &[png]).unwrap();
+        assert_eq!(rels.len(), 1);
+
+        let mut app = Cadence::new();
+        app.settings.ipc_enabled = true;
+        app.settings.history_enabled = true;
+        app.settings.allow_history_read = true;
+        app.history = Some(Arc::new(Mutex::new(store)));
+
+        app.settings.allow_notes_read = false;
+        let (tx, rx) = channel();
+        app.handle_ipc(IpcMethod::History { query: None, limit: 10 }, tx.into());
+        let resp = rx.recv().unwrap().unwrap();
+        let row = &resp["entries"][0];
+        assert!(
+            row.get("attachments").is_none() || row["attachments"].as_array().is_some_and(|a| a.is_empty()),
+            "attachments must be redacted when allow_notes_read=false, got {row}"
+        );
+
+        let (tx, rx) = channel();
+        app.handle_ipc(IpcMethod::Last, tx.into());
+        let last = rx.recv().unwrap().unwrap();
+        assert!(
+            last.get("attachments").is_none() || last["attachments"].as_array().is_some_and(|a| a.is_empty()),
+            "last entry attachments must be redacted when allow_notes_read=false, got {last}"
+        );
+
+        app.settings.allow_notes_read = true;
+        let (tx, rx) = channel();
+        app.handle_ipc(IpcMethod::History { query: None, limit: 10 }, tx.into());
+        let resp = rx.recv().unwrap().unwrap();
+        assert_eq!(resp["entries"][0]["attachments"].as_array().unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -174,6 +174,7 @@ pub enum DiffAction {
         hamming: u32,
         changed_tiles: usize,
     },
+    CapReached,
 }
 
 pub struct ChangeDetector {
@@ -182,12 +183,13 @@ pub struct ChangeDetector {
     last_capture_ms: Option<u64>,
     recent_hashes: VecDeque<FrameProbe>,
     pending_change: Option<(u64, FrameProbe)>,
-    max_captures: usize,
+    max_captures: Option<usize>,
+    cap_reported: bool,
     capture_count: usize,
 }
 
 impl ChangeDetector {
-    pub fn new(sensitivity: CaptureSensitivity, max_captures: usize) -> Self {
+    pub fn new(sensitivity: CaptureSensitivity, max_captures: Option<usize>) -> Self {
         Self {
             sensitivity,
             last_captured: None,
@@ -195,6 +197,7 @@ impl ChangeDetector {
             recent_hashes: VecDeque::with_capacity(RECENT_WINDOW),
             pending_change: None,
             max_captures,
+            cap_reported: false,
             capture_count: 0,
         }
     }
@@ -212,8 +215,12 @@ impl ChangeDetector {
     }
 
     pub fn evaluate(&mut self, probe: FrameProbe, now_ms: u64) -> DiffAction {
-        if self.capture_count >= self.max_captures {
+        if self.max_captures.is_some_and(|cap| self.capture_count >= cap) {
             self.pending_change = None;
+            if !self.cap_reported {
+                self.cap_reported = true;
+                return DiffAction::CapReached;
+            }
             return DiffAction::Ignore;
         }
 
@@ -334,7 +341,7 @@ mod tests {
 
     #[test]
     fn ignores_cursor_blink_clock_tick_and_small_webcam_motion() {
-        let mut det = ChangeDetector::new(CaptureSensitivity::Balanced, 100);
+        let mut det = ChangeDetector::new(CaptureSensitivity::Balanced, Some(100));
         let base = slide_probe(20, 0);
         assert!(matches!(det.evaluate(base.clone(), 0), DiffAction::Capture { .. }));
 
@@ -361,7 +368,7 @@ mod tests {
 
     #[test]
     fn captures_slide_change_after_stability_settle() {
-        let mut det = ChangeDetector::new(CaptureSensitivity::Balanced, 100);
+        let mut det = ChangeDetector::new(CaptureSensitivity::Balanced, Some(100));
         let s0 = slide_probe(10, 0);
         let s1 = slide_probe(10, 1);
 
@@ -373,7 +380,7 @@ mod tests {
 
     #[test]
     fn delays_capture_during_continuous_scroll_until_settled_or_timeout() {
-        let mut det = ChangeDetector::new(CaptureSensitivity::Balanced, 100);
+        let mut det = ChangeDetector::new(CaptureSensitivity::Balanced, Some(100));
         assert!(matches!(det.evaluate(slide_probe(10, 0), 0), DiffAction::Capture { .. }));
 
         // Rapidly changing frames at t=5000, 5500, 6000 -> wait until timeout at 6500
@@ -385,7 +392,7 @@ mod tests {
 
     #[test]
     fn deduplicates_returning_to_recent_slide() {
-        let mut det = ChangeDetector::new(CaptureSensitivity::Balanced, 100);
+        let mut det = ChangeDetector::new(CaptureSensitivity::Balanced, Some(100));
         let s0 = slide_probe(10, 0);
         let s1 = slide_probe(10, 1);
 
@@ -401,7 +408,7 @@ mod tests {
 
     #[test]
     fn respects_cooldown_and_max_captures_and_manual_snap() {
-        let mut det = ChangeDetector::new(CaptureSensitivity::Balanced, 2);
+        let mut det = ChangeDetector::new(CaptureSensitivity::Balanced, Some(2));
         let s0 = slide_probe(10, 0);
         let s1 = slide_probe(10, 1);
         let s2 = slide_probe(10, 2);
@@ -411,8 +418,9 @@ mod tests {
         assert_eq!(det.evaluate(s1.clone(), 2_000), DiffAction::Ignore);
         det.record_manual(s1, 3_000);
         assert_eq!(det.capture_count(), 2);
-        // Max captures (2) reached
-        assert_eq!(det.evaluate(s2, 20_000), DiffAction::Ignore);
+        // Max captures (2) reached -> CapReached once, then Ignore
+        assert_eq!(det.evaluate(s2.clone(), 20_000), DiffAction::CapReached);
+        assert_eq!(det.evaluate(s2, 30_000), DiffAction::Ignore);
     }
 
     #[test]
@@ -422,5 +430,51 @@ mod tests {
         let hi = CaptureSensitivity::High.thresholds();
         assert!(lo.min_changed_tiles > bal.min_changed_tiles && bal.min_changed_tiles > hi.min_changed_tiles);
         assert!(lo.cooldown_ms > bal.cooldown_ms && bal.cooldown_ms > hi.cooldown_ms);
+    }
+
+    #[test]
+    fn auto_shots_do_not_silently_stop_at_120() {
+        let mut det = ChangeDetector::new(CaptureSensitivity::Balanced, None);
+        let mut t = 0u64;
+        for i in 0..125u8 {
+            // Encode `i` across distinct high-contrast 8x6 tiles so every frame differs strongly.
+            let mut luma = [0u8; (PROBE_W * PROBE_H) as usize];
+            for r in 0..TILE_ROWS {
+                for c in 0..TILE_COLS {
+                    let tile_idx = r * TILE_COLS + c;
+                    let on = if tile_idx < 8 {
+                        ((i >> tile_idx) & 1) != 0
+                    } else {
+                        ((i as usize).wrapping_mul(31) + tile_idx * 17) % 5 < 2
+                    };
+                    let val = if on { 245 } else { 15 };
+                    for dy in 0..TILE_H {
+                        for dx in 0..TILE_W {
+                            luma[(r * TILE_H + dy) * PROBE_W as usize + c * TILE_W + dx] = val;
+                        }
+                    }
+                }
+            }
+            let frame = FrameProbe::from_luma(luma);
+            let act = det.evaluate(frame.clone(), t);
+            if i == 0 {
+                assert!(matches!(act, DiffAction::Capture { .. }), "initial shot");
+            } else {
+                assert_eq!(act, DiffAction::WaitForSettle, "shot {i} should wait to settle");
+                t += 600;
+                assert!(
+                    matches!(det.evaluate(frame, t), DiffAction::Capture { .. }),
+                    "shot {i} must not be stopped by a 120 cap"
+                );
+            }
+            t += 10_000;
+        }
+        assert_eq!(det.capture_count(), 125);
+
+        // When an explicit cap IS set, emit CapReached once, then Ignore.
+        let mut capped = ChangeDetector::new(CaptureSensitivity::Balanced, Some(1));
+        assert!(matches!(capped.evaluate(slide_probe(10, 0), 0), DiffAction::Capture { .. }));
+        assert_eq!(capped.evaluate(slide_probe(10, 1), 10_000), DiffAction::CapReached);
+        assert_eq!(capped.evaluate(slide_probe(10, 2), 20_000), DiffAction::Ignore);
     }
 }

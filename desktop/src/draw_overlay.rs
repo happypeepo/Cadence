@@ -108,6 +108,39 @@ impl DrawDock {
     pub fn hide(&mut self) {}
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayShortcut {
+    Close,
+    Undo,
+    Color(DrawColor),
+}
+
+/// Maps a key event (macOS virtual key code + optional unshifted characters + Command flag)
+/// to an overlay action.
+pub fn map_overlay_shortcut(
+    key_code: u16,
+    chars: Option<&str>,
+    cmd: bool,
+) -> Option<OverlayShortcut> {
+    if key_code == 53 || key_code == 36 || key_code == 76 {
+        return Some(OverlayShortcut::Close);
+    }
+    let c = chars?;
+    if cmd && c.eq_ignore_ascii_case("z") {
+        return Some(OverlayShortcut::Undo);
+    }
+    if !cmd {
+        return match c {
+            "1" => Some(OverlayShortcut::Color(DrawColor::Amber)),
+            "2" => Some(OverlayShortcut::Color(DrawColor::Coral)),
+            "3" => Some(OverlayShortcut::Color(DrawColor::Mint)),
+            "4" => Some(OverlayShortcut::Color(DrawColor::Sky)),
+            _ => None,
+        };
+    }
+    None
+}
+
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
 fn color_from_digit(digit: u8) -> Option<DrawColor> {
     match digit {
@@ -771,7 +804,10 @@ mod mac {
     };
     use objc2_foundation::{NSArray, NSData, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL};
 
-    use super::{appkit_to_cg_point, appkit_to_cg_rect, toolbar_status, DockItem, OverlayEvent};
+    use super::{
+        appkit_to_cg_point, appkit_to_cg_rect, map_overlay_shortcut, toolbar_status, DockItem,
+        OverlayEvent, OverlayShortcut,
+    };
     use crate::draw::{now_ms, DrawColor, Stroke, StrokePoint, DEFAULT_STROKE_WIDTH_PT};
     use crate::screen::ScreenRect;
 
@@ -929,30 +965,21 @@ mod mac {
             #[unsafe(method(keyDown:))]
             fn key_down(&self, event: &NSEvent) {
                 let code = event.keyCode();
-                if code == 53 || code == 36 {
-                    // Esc or Return
-                    (self.ivars().on_event)(OverlayEvent::RequestClose);
-                    return;
-                }
-                let flags = event.modifierFlags();
-                if let Some(chars) = event.charactersIgnoringModifiers() {
-                    let s = chars.to_string();
-                    if flags.contains(NSEventModifierFlags::Command) && s.eq_ignore_ascii_case("z") {
-                        (self.ivars().on_event)(OverlayEvent::RequestUndo);
-                        return;
+                let cmd = event.modifierFlags().contains(NSEventModifierFlags::Command);
+                let chars = event.charactersIgnoringModifiers().map(|s| s.to_string());
+                match map_overlay_shortcut(code, chars.as_deref(), cmd) {
+                    Some(OverlayShortcut::Close) => {
+                        (self.ivars().on_event)(OverlayEvent::RequestClose);
                     }
-                    let next_color = match s.as_str() {
-                        "1" => Some(DrawColor::Amber),
-                        "2" => Some(DrawColor::Coral),
-                        "3" => Some(DrawColor::Mint),
-                        "4" => Some(DrawColor::Sky),
-                        _ => None,
-                    };
-                    if let Some(c) = next_color {
+                    Some(OverlayShortcut::Undo) => {
+                        (self.ivars().on_event)(OverlayEvent::RequestUndo);
+                    }
+                    Some(OverlayShortcut::Color(c)) => {
                         self.ivars().state.borrow_mut().color = c;
                         self.setNeedsDisplay(true);
                         (self.ivars().on_event)(OverlayEvent::ColorChanged(c));
                     }
+                    None => {}
                 }
             }
 
@@ -1077,11 +1104,202 @@ mod mac {
         }
     }
 
+    // Non-activating NSPanel never becomes key window, so install NSEvent keyDown monitors
+    // (local + global) while the overlay is open and remove them on close.
+    mod key_monitor {
+        use std::ffi::c_void;
+        use std::mem::size_of;
+        use std::ptr;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        use objc2::msg_send;
+        use objc2::rc::Retained;
+        use objc2::runtime::{AnyClass, AnyObject};
+        use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags};
+
+        use super::{map_overlay_shortcut, OverlayEvent, OverlayShortcut};
+
+        const BLOCK_HAS_COPY_DISPOSE: i32 = 1 << 25;
+
+        extern "C" {
+            static _NSConcreteStackBlock: c_void;
+            fn _Block_copy(block: *const c_void) -> *mut c_void;
+            fn _Block_release(block: *const c_void);
+        }
+
+        pub(super) struct MonitorState {
+            active: AtomicBool,
+            on_event: Arc<dyn Fn(OverlayEvent) + Send + Sync>,
+        }
+
+        #[repr(C)]
+        struct BlockDescriptor {
+            reserved: usize,
+            size: usize,
+            copy_helper: extern "C" fn(*mut MonitorBlock, *const MonitorBlock),
+            dispose_helper: extern "C" fn(*mut MonitorBlock),
+        }
+
+        #[repr(C)]
+        struct MonitorBlock {
+            isa: *const c_void,
+            flags: i32,
+            reserved: i32,
+            invoke: *const c_void,
+            descriptor: *const BlockDescriptor,
+            state: *const MonitorState,
+        }
+
+        extern "C" fn copy_helper(dst: *mut MonitorBlock, src: *const MonitorBlock) {
+            unsafe {
+                let ptr = (*src).state;
+                if !ptr.is_null() {
+                    Arc::increment_strong_count(ptr);
+                    (*dst).state = ptr;
+                }
+            }
+        }
+
+        extern "C" fn dispose_helper(block: *mut MonitorBlock) {
+            unsafe {
+                let ptr = (*block).state;
+                if !ptr.is_null() {
+                    drop(Arc::from_raw(ptr));
+                    (*block).state = ptr::null();
+                }
+            }
+        }
+
+        static DESCRIPTOR: BlockDescriptor = BlockDescriptor {
+            reserved: 0,
+            size: size_of::<MonitorBlock>(),
+            copy_helper,
+            dispose_helper,
+        };
+
+        fn dispatch_shortcut(state: &MonitorState, event: &NSEvent) -> bool {
+            if !state.active.load(Ordering::Acquire) {
+                return false;
+            }
+            let code = event.keyCode();
+            let cmd = event.modifierFlags().contains(NSEventModifierFlags::Command);
+            let chars = event.charactersIgnoringModifiers().map(|s| s.to_string());
+            match map_overlay_shortcut(code, chars.as_deref(), cmd) {
+                Some(OverlayShortcut::Close) => {
+                    (state.on_event)(OverlayEvent::RequestClose);
+                    true
+                }
+                Some(OverlayShortcut::Undo) => {
+                    (state.on_event)(OverlayEvent::RequestUndo);
+                    true
+                }
+                Some(OverlayShortcut::Color(c)) => {
+                    (state.on_event)(OverlayEvent::ColorChanged(c));
+                    true
+                }
+                None => false,
+            }
+        }
+
+        extern "C" fn local_invoke(block: *mut MonitorBlock, event: *mut NSEvent) -> *mut NSEvent {
+            if block.is_null() || event.is_null() {
+                return event;
+            }
+            let handled = unsafe { dispatch_shortcut(&*(*block).state, &*event) };
+            if handled { ptr::null_mut() } else { event }
+        }
+
+        extern "C" fn global_invoke(block: *mut MonitorBlock, event: *mut NSEvent) {
+            if block.is_null() || event.is_null() {
+                return;
+            }
+            unsafe {
+                let _ = dispatch_shortcut(&*(*block).state, &*event);
+            }
+        }
+
+        fn make_block(invoke: *const c_void, state: &Arc<MonitorState>) -> *mut c_void {
+            let raw = Arc::into_raw(state.clone());
+            let stack = MonitorBlock {
+                isa: unsafe { &_NSConcreteStackBlock },
+                flags: BLOCK_HAS_COPY_DISPOSE,
+                reserved: 0,
+                invoke,
+                descriptor: &DESCRIPTOR,
+                state: raw,
+            };
+            let copied = unsafe { _Block_copy((&stack as *const MonitorBlock).cast()) };
+            unsafe { Arc::decrement_strong_count(raw) };
+            copied
+        }
+
+        pub(super) struct OverlayKeyMonitors {
+            state: Arc<MonitorState>,
+            local: Option<Retained<AnyObject>>,
+            global: Option<Retained<AnyObject>>,
+        }
+
+        impl OverlayKeyMonitors {
+            pub(super) fn install(on_event: Arc<dyn Fn(OverlayEvent) + Send + Sync>) -> Self {
+                let state = Arc::new(MonitorState {
+                    active: AtomicBool::new(true),
+                    on_event,
+                });
+                let mask = NSEventMask::KeyDown;
+                let cls = AnyClass::get(c"NSEvent").expect("NSEvent class");
+
+                let local_blk = make_block(local_invoke as *const c_void, &state);
+                let local: Option<Retained<AnyObject>> = unsafe {
+                    let obj: Option<Retained<AnyObject>> = msg_send![
+                        cls,
+                        addLocalMonitorForEventsMatchingMask: mask,
+                        handler: local_blk
+                    ];
+                    _Block_release(local_blk);
+                    obj
+                };
+
+                let global_blk = make_block(global_invoke as *const c_void, &state);
+                let global: Option<Retained<AnyObject>> = unsafe {
+                    let obj: Option<Retained<AnyObject>> = msg_send![
+                        cls,
+                        addGlobalMonitorForEventsMatchingMask: mask,
+                        handler: global_blk
+                    ];
+                    _Block_release(global_blk);
+                    obj
+                };
+
+                Self { state, local, global }
+            }
+
+            pub(super) fn remove(&mut self) {
+                self.state.active.store(false, Ordering::Release);
+                if let Some(cls) = AnyClass::get(c"NSEvent") {
+                    if let Some(m) = self.local.take() {
+                        let _: () = unsafe { msg_send![cls, removeMonitor: &*m] };
+                    }
+                    if let Some(m) = self.global.take() {
+                        let _: () = unsafe { msg_send![cls, removeMonitor: &*m] };
+                    }
+                }
+            }
+        }
+
+        impl Drop for OverlayKeyMonitors {
+            fn drop(&mut self) {
+                self.remove();
+            }
+        }
+    }
+
     pub struct DrawOverlay {
         panel: Retained<NSPanel>,
         view: Retained<CadenceDrawView>,
         status_label: Retained<NSTextField>,
         _target: Retained<OverlayTarget>,
+        key_monitors: key_monitor::OverlayKeyMonitors,
         window_id: u32,
     }
 
@@ -1169,7 +1387,7 @@ mod mac {
             status_label.setFrame(rect(16.0, 10.0, pill_w - 220.0, 18.0));
             pill.addSubview(&status_label);
 
-            let target = OverlayTarget::new(mtm, view.clone(), on_event);
+            let target = OverlayTarget::new(mtm, view.clone(), on_event.clone());
             let swatches = [
                 (DrawColor::Amber, sel!(pickAmber:), pill_w - 196.0),
                 (DrawColor::Coral, sel!(pickCoral:), pill_w - 172.0),
@@ -1223,12 +1441,14 @@ mod mac {
             view.addSubview(&pill);
             panel.orderFrontRegardless();
             panel.invalidateCursorRectsForView(&view);
+            let key_monitors = key_monitor::OverlayKeyMonitors::install(on_event);
 
             Some(Self {
                 panel,
                 view,
                 status_label,
                 _target: target,
+                key_monitors,
                 window_id: wid,
             })
         }
@@ -1249,6 +1469,7 @@ mod mac {
         }
 
         pub fn close(&mut self) {
+            self.key_monitors.remove();
             self.panel.orderOut(None);
         }
     }
@@ -1639,5 +1860,21 @@ mod tests {
         assert_eq!(color_from_digit(4), Some(DrawColor::Sky));
         assert_eq!(color_from_digit(0), None);
         assert_eq!(color_from_digit(5), None);
+    }
+
+    #[test]
+    fn overlay_shortcut_mapping_handles_undo_colors_return_and_esc() {
+        assert_eq!(map_overlay_shortcut(53, None, false), Some(OverlayShortcut::Close));
+        assert_eq!(map_overlay_shortcut(36, Some("\r"), false), Some(OverlayShortcut::Close));
+        assert_eq!(map_overlay_shortcut(76, Some("\r"), false), Some(OverlayShortcut::Close));
+        assert_eq!(map_overlay_shortcut(6, Some("z"), true), Some(OverlayShortcut::Undo));
+        assert_eq!(map_overlay_shortcut(6, Some("Z"), true), Some(OverlayShortcut::Undo));
+        assert_eq!(map_overlay_shortcut(6, Some("z"), false), None);
+        assert_eq!(map_overlay_shortcut(18, Some("1"), false), Some(OverlayShortcut::Color(DrawColor::Amber)));
+        assert_eq!(map_overlay_shortcut(19, Some("2"), false), Some(OverlayShortcut::Color(DrawColor::Coral)));
+        assert_eq!(map_overlay_shortcut(20, Some("3"), false), Some(OverlayShortcut::Color(DrawColor::Mint)));
+        assert_eq!(map_overlay_shortcut(21, Some("4"), false), Some(OverlayShortcut::Color(DrawColor::Sky)));
+        assert_eq!(map_overlay_shortcut(18, Some("1"), true), None);
+        assert_eq!(map_overlay_shortcut(0, Some("a"), false), None);
     }
 }
