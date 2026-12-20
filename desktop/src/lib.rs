@@ -16,6 +16,7 @@ mod writing;
 mod tools;
 mod rewrite;
 pub mod commands;
+pub mod diarize;
 pub mod dictionary;
 pub mod engine;
 pub mod files;

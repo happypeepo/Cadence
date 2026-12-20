@@ -15,7 +15,13 @@ const EXIT_CANCELLED: u8 = 3;
 #[derive(Debug, PartialEq, Eq)]
 enum CliCmd {
     RunGui,
-    Transcribe { input: String, engine: String, language: Option<String>, format: String },
+    Transcribe {
+        input: String,
+        engine: String,
+        language: Option<String>,
+        format: String,
+        diarize: bool,
+    },
     Help,
     Version,
     CheckUpdate {
@@ -85,6 +91,7 @@ fn parse_args(args: &[String]) -> Result<CliCmd, String> {
             let mut language = None;
             let mut engine = None;
             let mut format: Option<String> = None;
+            let mut diarize = false;
             while let Some(flag) = args.next() {
                 match flag {
                     "--lang" if language.is_none() => language = Some(args.next().filter(|v| !v.starts_with('-')).ok_or("Missing language")?.into()),
@@ -95,6 +102,7 @@ fn parse_args(args: &[String]) -> Result<CliCmd, String> {
                             .ok_or("Expected --format text|srt|vtt|md|json")?;
                         format = Some(f.into());
                     }
+                    "--diarize" if !diarize => diarize = true,
                     _ => return Err(format!("Unexpected file option {flag}")),
                 }
             }
@@ -103,6 +111,7 @@ fn parse_args(args: &[String]) -> Result<CliCmd, String> {
                 engine: engine.ok_or("Specify --engine MODEL")?,
                 language,
                 format: format.unwrap_or_else(|| "text".into()),
+                diarize,
             })
         }
         "--last" => expect_no_extra(&filtered[1..], CliCmd::Last),
@@ -220,7 +229,7 @@ fn print_help() {
          \t--stop                            Stop dictation and transcribe\n\
          \t--cancel                          Cancel active dictation without transcribing\n\
          \t--status [--json]                 Show app/engine status\n\
-         \t--transcribe FILE --engine MODEL [--lang CODE] [--format text|srt|vtt|md|json] [--json]\n\
+         \t--transcribe FILE --engine MODEL [--lang CODE] [--format text|srt|vtt|md|json] [--diarize] [--json]\n\
          \t                                  Local audio/video file (.wav, .mp3, .m4a, .mp4, .mov, ...) or - for PCM stdin\n\
          \t--last                            Print the most recent saved text\n\
          \t--history [N] [--json]            Show recent N dictation entries (default 20)\n\
@@ -270,11 +279,18 @@ fn run_cli(cmd: CliCmd) -> u8 {
                 }
             }
         }
-        CliCmd::Transcribe { input, engine, language, format } => {
-            match cadence_desktop_lib::files::transcribe_timed(&input, &engine, language.as_deref()) {
+        CliCmd::Transcribe { input, engine, language, format, diarize } => {
+            match cadence_desktop_lib::files::transcribe_timed_with_options(&input, &engine, language.as_deref(), diarize) {
                 Ok(tr) => {
                     match format.as_str() {
-                        "json" => println!("{}", serde_json::json!({"text": tr.text, "segments": tr.segments, "engine": engine, "language": language})),
+                        "json" => println!("{}", serde_json::json!({
+                            "text": tr.text,
+                            "segments": tr.segments,
+                            "timing_mode": tr.timing_mode,
+                            "diarized": diarize,
+                            "engine": engine,
+                            "language": language,
+                        })),
                         "srt" => print!("{}", cadence_desktop_lib::files::format_srt(&tr.segments)),
                         "vtt" => print!("{}", cadence_desktop_lib::files::format_vtt(&tr.segments)),
                         "md" => {
@@ -464,7 +480,9 @@ mod tests {
         assert!(parse_args(&s(&["--transcribe","audio.wav"])).is_err());
         assert!(parse_args(&s(&["--transcribe","-","--engine","nano-q3","--start"])).is_err());
         assert!(matches!(parse_args(&s(&["--transcribe","-","--engine","nano-q3","--lang","en","--json"])),Ok(CliCmd::Transcribe {ref format,..}) if format == "json"));
-        assert!(matches!(parse_args(&s(&["--transcribe","clip.mp4","--engine","nano-q3","--format","srt"])),Ok(CliCmd::Transcribe {ref format,..}) if format == "srt"));
+        assert!(matches!(parse_args(&s(&["--transcribe","clip.mp4","--engine","nano-q3","--format","srt"])),Ok(CliCmd::Transcribe {ref format, diarize: false, ..}) if format == "srt"));
+        assert!(matches!(parse_args(&s(&["--transcribe","clip.mp4","--engine","nano-q3","--format","vtt","--diarize"])),Ok(CliCmd::Transcribe {ref format, diarize: true, ..}) if format == "vtt"));
+        assert!(parse_args(&s(&["--transcribe","clip.mp4","--engine","nano-q3","--diarize","--diarize"])).is_err());
     }
 
     #[test]

@@ -49,7 +49,11 @@ impl Tools {
         let path = std::path::Path::new(self.save_path.trim());
         ensure!(path.is_absolute(), "Enter an absolute output path");
         let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("transcript");
-        let tr = files::FileTranscript { text: self.result.clone(), segments: self.segments.clone() };
+        let tr = files::FileTranscript {
+            text: self.result.clone(),
+            segments: self.segments.clone(),
+            ..Default::default()
+        };
         let body = match path.extension().and_then(|x| x.to_str()) {
             Some("txt") => self.result.clone(),
             Some("md") => {
@@ -138,7 +142,7 @@ impl Cadence {
         std::thread::spawn(move || {
             let result = if rewrite {
                 local_rewrite(&source, &task, &job)
-                    .map(|text| files::FileTranscript { text, segments: Vec::new() })
+                    .map(|text| files::FileTranscript { text, segments: Vec::new(), ..Default::default() })
             } else {
                 files::run_timed(&path, &engine, lang.as_deref(), |seconds| {
                     ensure!(!job.load(Ordering::Acquire), "Cancelled");
@@ -238,7 +242,7 @@ mod tests {
         let job = Arc::new(AtomicBool::new(false));
         t.active = Some(job.clone());
         t.cancel();
-        t.update(job, Ok(files::FileTranscript { text: "old".into(), segments: Vec::new() }));
+        t.update(job, Ok(files::FileTranscript { text: "old".into(), segments: Vec::new(), ..Default::default() }));
         assert!(t.result.is_empty());
     }
     #[test]
@@ -255,7 +259,7 @@ mod tests {
         let mut t = Tools {
             save_path: p.display().to_string(),
             result: "hello".into(),
-            segments: vec![files::TimedSegment { start_s: 0.0, end_s: 1.5, text: "hello".into() }],
+            segments: vec![files::TimedSegment { start_s: 0.0, end_s: 1.5, text: "hello".into(), ..Default::default() }],
             ..Default::default()
         };
         t.export().unwrap();

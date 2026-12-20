@@ -1,0 +1,463 @@
+//! Local acoustic speaker diarization using an optional ONNX speaker embedding model.
+//!
+//! Computes 80-bin log-mel FBank features (using `rustfft`, zero extra dependencies), extracts
+//! L2-normalized speaker embeddings via `ort` when `speaker_embed.onnx` is installed locally, and
+//! groups utterances with deterministic average-linkage agglomerative clustering.
+//!
+//! # Optional manifest template (do NOT add to `models.toml` until URL, size & SHA-256 are verified)
+//! ```toml
+//! [speaker-embed]
+//! family = "wespeaker"
+//! model = "models/pipeline"
+//! license = "Apache-2.0"
+//! runtime = "onnx"
+//! source = "https://example.invalid/REPLACE_WITH_VERIFIED_COMMIT"
+//! [speaker-embed.files]
+//! "speaker_embed.onnx" = "REPLACE_WITH_VERIFIED_SHA256_HEX"
+//! ```
+
+use std::f64::consts::PI;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use anyhow::{bail, ensure, Context, Result};
+use ort::session::Session;
+use ort::value::TensorRef;
+use rustfft::{num_complex::Complex, Fft, FftPlanner};
+
+pub const MODEL_FILENAME: &str = "speaker_embed.onnx";
+pub const SAMPLE_RATE: usize = 16_000;
+pub const FBANK_BINS: usize = 80;
+pub const DEFAULT_COSINE_THRESHOLD: f32 = 0.65;
+pub const DEFAULT_MAX_SPEAKERS: usize = 8;
+pub const MIN_EMBED_DURATION_S: f64 = 0.6;
+
+const WIN_LEN: usize = 400; // 25 ms at 16 kHz
+const HOP_LEN: usize = 160; // 10 ms at 16 kHz
+const N_FFT: usize = 512;
+const N_BINS: usize = N_FFT / 2 + 1;
+const PRE_EMPHASIS: f32 = 0.97;
+const MIN_MEL_HZ: f64 = 20.0;
+const MAX_MEL_HZ: f64 = 7600.0;
+
+fn ort_err<R>(e: ort::Error<R>) -> anyhow::Error {
+    anyhow::anyhow!("{e}")
+}
+
+/// Locates the optional local speaker embedding ONNX model, if installed.
+pub fn find_model_path(models_root: &Path, config_dir: &Path) -> Option<PathBuf> {
+    [
+        models_root.join("models/pipeline").join(MODEL_FILENAME),
+        config_dir.join("models/pipeline").join(MODEL_FILENAME),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+/// Actionable error message when `--diarize` is requested without an installed embedding model.
+pub fn model_install_message(config_dir: &Path) -> String {
+    let dest = config_dir.join("models/pipeline").join(MODEL_FILENAME);
+    format!(
+        "Speaker diarization model not installed. Place an Apache-2.0/MIT 16 kHz 80-bin log-mel ONNX speaker embedding model (e.g. WeSpeaker ResNet34-LM or ECAPA-TDNN with [1, T, 80] f32 input) at {}",
+        dest.display()
+    )
+}
+
+struct FbankExtractor {
+    window: [f32; WIN_LEN],
+    mel_filters: Vec<f32>,
+    mel_ranges: [(usize, usize); FBANK_BINS],
+    fft: Arc<dyn Fft<f32>>,
+}
+
+impl FbankExtractor {
+    fn new() -> Self {
+        let mut window = [0.0f32; WIN_LEN];
+        for (i, w) in window.iter_mut().enumerate() {
+            // Hamming window matching Kaldi / WeSpeaker FBank defaults.
+            *w = (0.54 - 0.46 * (2.0 * PI * i as f64 / (WIN_LEN - 1) as f64).cos()) as f32;
+        }
+
+        let hz_to_mel = |f: f64| 2595.0 * (1.0 + f / 700.0).log10();
+        let mel_to_hz = |m: f64| 700.0 * (10.0_f64.powf(m / 2595.0) - 1.0);
+
+        let m_min = hz_to_mel(MIN_MEL_HZ);
+        let m_max = hz_to_mel(MAX_MEL_HZ);
+        let f_pts: Vec<f64> = (0..FBANK_BINS + 2)
+            .map(|i| mel_to_hz(m_min + (m_max - m_min) * i as f64 / (FBANK_BINS + 1) as f64))
+            .collect();
+        let fft_freqs: Vec<f64> = (0..N_BINS)
+            .map(|b| b as f64 * SAMPLE_RATE as f64 / N_FFT as f64)
+            .collect();
+
+        let mut mel_filters = vec![0.0f32; FBANK_BINS * N_BINS];
+        let mut mel_ranges = [(0usize, 0usize); FBANK_BINS];
+        for m in 0..FBANK_BINS {
+            let (f_lo, f_mid, f_hi) = (f_pts[m], f_pts[m + 1], f_pts[m + 2]);
+            let mut start = N_BINS;
+            let mut end = 0usize;
+            for (b, &f) in fft_freqs.iter().enumerate() {
+                let w = if f >= f_lo && f <= f_mid && f_mid > f_lo {
+                    (f - f_lo) / (f_mid - f_lo)
+                } else if f > f_mid && f <= f_hi && f_hi > f_mid {
+                    (f_hi - f) / (f_hi - f_mid)
+                } else {
+                    0.0
+                };
+                if w > 0.0 {
+                    mel_filters[m * N_BINS + b] = w as f32;
+                    start = start.min(b);
+                    end = b + 1;
+                }
+            }
+            mel_ranges[m] = if start < end { (start, end) } else { (0, 0) };
+        }
+
+        let mut planner = FftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(N_FFT);
+        Self { window, mel_filters, mel_ranges, fft }
+    }
+}
+
+fn fbank_extractor() -> &'static FbankExtractor {
+    static EXTRACTOR: OnceLock<FbankExtractor> = OnceLock::new();
+    EXTRACTOR.get_or_init(FbankExtractor::new)
+}
+
+/// Extracts CMN-normalized 80-bin log-mel FBank features in `[frames, 80]` row-major order.
+pub fn log_mel_fbank_80(pcm_16k: &[f32]) -> (usize, Vec<f32>) {
+    let ext = fbank_extractor();
+    let padded_buf;
+    let samples = if pcm_16k.len() < WIN_LEN {
+        let mut buf = vec![0.0f32; WIN_LEN];
+        buf[..pcm_16k.len()].copy_from_slice(pcm_16k);
+        padded_buf = buf;
+        padded_buf.as_slice()
+    } else {
+        pcm_16k
+    };
+
+    let n_frames = (samples.len() - WIN_LEN) / HOP_LEN + 1;
+    let mut out = vec![0.0f32; n_frames * FBANK_BINS];
+    let mut fft_buf = [Complex::new(0.0f32, 0.0f32); N_FFT];
+    let mut scratch = vec![Complex::new(0.0f32, 0.0f32); ext.fft.get_inplace_scratch_len()];
+    let mut power = [0.0f32; N_BINS];
+
+    for frame in 0..n_frames {
+        let start = frame * HOP_LEN;
+        let frame_slice = &samples[start..start + WIN_LEN];
+        let mean = frame_slice.iter().copied().sum::<f32>() / WIN_LEN as f32;
+
+        fft_buf.fill(Complex::new(0.0, 0.0));
+        let mut prev = frame_slice[0] - mean;
+        for (i, &s) in frame_slice.iter().enumerate() {
+            let cur = s - mean;
+            let pre = if i == 0 {
+                cur * (1.0 - PRE_EMPHASIS)
+            } else {
+                cur - PRE_EMPHASIS * prev
+            };
+            prev = cur;
+            fft_buf[i] = Complex::new(pre * ext.window[i], 0.0);
+        }
+
+        ext.fft.process_with_scratch(&mut fft_buf, &mut scratch);
+        for (b, c) in fft_buf[..N_BINS].iter().enumerate() {
+            power[b] = c.re * c.re + c.im * c.im;
+        }
+
+        let row_out = &mut out[frame * FBANK_BINS..(frame + 1) * FBANK_BINS];
+        for (m, dst) in row_out.iter_mut().enumerate() {
+            let (b0, b1) = ext.mel_ranges[m];
+            let filt = &ext.mel_filters[m * N_BINS..];
+            let mut energy = 0.0f32;
+            for b in b0..b1 {
+                energy += filt[b] * power[b];
+            }
+            *dst = energy.max(1e-10).ln();
+        }
+    }
+
+    // Per-utterance cepstral mean normalization across time for each mel bin.
+    if n_frames > 0 {
+        let inv = 1.0 / n_frames as f32;
+        for m in 0..FBANK_BINS {
+            let mut sum = 0.0f32;
+            for f in 0..n_frames {
+                sum += out[f * FBANK_BINS + m];
+            }
+            let bin_mean = sum * inv;
+            for f in 0..n_frames {
+                out[f * FBANK_BINS + m] -= bin_mean;
+            }
+        }
+    }
+
+    (n_frames, out)
+}
+
+/// Optional ONNX speaker embedding extractor returning L2-normalized vectors.
+pub struct SpeakerEmbedder {
+    session: Session,
+    input_name: String,
+    output_name: String,
+}
+
+impl SpeakerEmbedder {
+    pub fn load(path: &Path) -> Result<Self> {
+        let env = crate::ort_env()?;
+        let session = Session::builder(env)?
+            .with_intra_threads(2)
+            .map_err(ort_err)?
+            .with_inter_threads(1)
+            .map_err(ort_err)?
+            .with_parallel_execution(false)
+            .map_err(ort_err)?
+            .with_intra_op_spinning(false)
+            .map_err(ort_err)?
+            .with_inter_op_spinning(false)
+            .map_err(ort_err)?
+            .commit_from_file(path)
+            .with_context(|| format!("failed to load speaker embedder from {}", path.display()))?;
+        let input_name = session
+            .inputs()
+            .first()
+            .context("speaker embedder ONNX has no inputs")?
+            .name()
+            .to_owned();
+        let output_name = session
+            .outputs()
+            .first()
+            .context("speaker embedder ONNX has no outputs")?
+            .name()
+            .to_owned();
+        Ok(Self { session, input_name, output_name })
+    }
+
+    /// Computes an L2-normalized speaker embedding for a 16 kHz mono utterance slice.
+    pub fn embed(&mut self, pcm_16k: &[f32]) -> Result<Vec<f32>> {
+        ensure!(!pcm_16k.is_empty(), "cannot embed empty audio segment");
+        let (n_frames, feats) = log_mel_fbank_80(pcm_16k);
+        let tensor = TensorRef::from_array_view(([1usize, n_frames, FBANK_BINS], feats.as_slice()))?;
+        let outputs = self.session.run(ort::inputs![self.input_name.as_str() => tensor])?;
+        let (_, slice) = outputs
+            .get(&self.output_name)
+            .context("speaker embedder missing expected output tensor")?
+            .try_extract_tensor::<f32>()?;
+        if slice.is_empty() {
+            bail!("speaker embedder returned empty embedding");
+        }
+        Ok(l2_normalize(slice))
+    }
+}
+
+fn l2_normalize(v: &[f32]) -> Vec<f32> {
+    let norm = v.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt();
+    if norm <= 1e-12 || !norm.is_finite() {
+        return vec![0.0; v.len()];
+    }
+    let inv = (1.0 / norm) as f32;
+    v.iter().map(|&x| x * inv).collect()
+}
+
+/// Cosine similarity in `[-1, 1]`; returns `0.0` if either vector is zero-length or degenerate.
+pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0f64;
+    let mut na = 0.0f64;
+    let mut nb = 0.0f64;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let xd = x as f64;
+        let yd = y as f64;
+        dot += xd * yd;
+        na += xd * xd;
+        nb += yd * yd;
+    }
+    let denom = (na * nb).sqrt();
+    if denom <= 1e-12 || !denom.is_finite() {
+        return 0.0;
+    }
+    (dot / denom).clamp(-1.0, 1.0) as f32
+}
+
+/// Deterministic average-linkage agglomerative speaker clustering ordered by first appearance.
+///
+/// Segments shorter than `MIN_EMBED_DURATION_S` (0.6 s) are excluded from cluster formation and
+/// inherit their nearest-neighbor longer segment's cluster (cosine similarity, breaking ties by
+/// temporal proximity). Returned labels are compact `0, 1, 2, ...` ordered by first appearance.
+pub fn cluster_speakers(
+    embeddings: &[Vec<f32>],
+    durations_s: &[f64],
+    cosine_threshold: f32,
+    max_speakers: usize,
+) -> Vec<usize> {
+    let n = embeddings.len();
+    if n == 0 {
+        return Vec::new();
+    }
+
+    let max_clusters = max_speakers.max(1);
+    let mut long_indices = Vec::new();
+    let mut short_indices = Vec::new();
+    for i in 0..n {
+        let dur = durations_s.get(i).copied().unwrap_or(0.0);
+        if dur >= MIN_EMBED_DURATION_S {
+            long_indices.push(i);
+        } else {
+            short_indices.push(i);
+        }
+    }
+
+    if long_indices.is_empty() {
+        return vec![0; n];
+    }
+
+    // Precompute symmetric pairwise cosine similarity matrix.
+    let mut sim = vec![0.0f32; n * n];
+    for i in 0..n {
+        sim[i * n + i] = 1.0;
+        for j in (i + 1)..n {
+            let s = cosine_similarity(&embeddings[i], &embeddings[j]);
+            sim[i * n + j] = s;
+            sim[j * n + i] = s;
+        }
+    }
+
+    let mut clusters: Vec<Vec<usize>> = long_indices.iter().map(|&i| vec![i]).collect();
+    while clusters.len() > 1 {
+        let mut best_pair = (0usize, 1usize);
+        let mut best_sim = f32::NEG_INFINITY;
+        for c1 in 0..clusters.len() {
+            for c2 in (c1 + 1)..clusters.len() {
+                let mut sum = 0.0f64;
+                for &a in &clusters[c1] {
+                    for &b in &clusters[c2] {
+                        sum += sim[a * n + b] as f64;
+                    }
+                }
+                let avg = (sum / (clusters[c1].len() * clusters[c2].len()) as f64) as f32;
+                if avg > best_sim {
+                    best_sim = avg;
+                    best_pair = (c1, c2);
+                }
+            }
+        }
+        if best_sim < cosine_threshold && clusters.len() <= max_clusters {
+            break;
+        }
+        let (c1, c2) = best_pair;
+        let merged = clusters.remove(c2);
+        clusters[c1].extend(merged);
+    }
+
+    let mut raw_labels = vec![0usize; n];
+    for (cid, members) in clusters.iter().enumerate() {
+        for &idx in members {
+            raw_labels[idx] = cid;
+        }
+    }
+
+    // Short (< 0.6 s) utterances inherit their nearest-neighbor longer segment's cluster.
+    for &si in &short_indices {
+        let mut best_long = long_indices[0];
+        let mut best_s = sim[si * n + best_long];
+        let mut best_dist = si.abs_diff(best_long);
+        for &li in &long_indices[1..] {
+            let s = sim[si * n + li];
+            let dist = si.abs_diff(li);
+            if s > best_s + 1e-6 || ((s - best_s).abs() <= 1e-6 && dist < best_dist) {
+                best_s = s;
+                best_dist = dist;
+                best_long = li;
+            }
+        }
+        raw_labels[si] = raw_labels[best_long];
+    }
+
+    // Relabel deterministically by first appearance (0, 1, 2, ...).
+    let mut remap: Vec<Option<usize>> = vec![None; clusters.len()];
+    let mut next_label = 0usize;
+    let mut out = vec![0usize; n];
+    for i in 0..n {
+        let raw = raw_labels[i];
+        let label = match remap[raw] {
+            Some(existing) => existing,
+            None => {
+                let assigned = next_label;
+                remap[raw] = Some(assigned);
+                next_label += 1;
+                assigned
+            }
+        };
+        out[i] = label;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_mel_fbank_80_shape_and_cmn() {
+        let tone: Vec<f32> = (0..SAMPLE_RATE)
+            .map(|i| 0.2 * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / SAMPLE_RATE as f32).sin())
+            .collect();
+        let (frames, feats) = log_mel_fbank_80(&tone);
+        assert_eq!(frames, (SAMPLE_RATE - WIN_LEN) / HOP_LEN + 1);
+        assert_eq!(feats.len(), frames * FBANK_BINS);
+        assert!(feats.iter().all(|v| v.is_finite()));
+
+        // Per-bin CMN should center each mel bin near zero.
+        for m in 0..FBANK_BINS {
+            let mean = (0..frames).map(|f| feats[f * FBANK_BINS + m]).sum::<f32>() / frames as f32;
+            assert!(mean.abs() < 1e-4, "bin {m} mean={mean}");
+        }
+
+        // Sub-window input is zero-padded cleanly to 1 frame.
+        let (short_frames, short_feats) = log_mel_fbank_80(&[0.01f32; 32]);
+        assert_eq!(short_frames, 1);
+        assert_eq!(short_feats.len(), FBANK_BINS);
+    }
+
+    #[test]
+    fn agglomerative_clustering_separates_orthogonal_and_merges_close_speakers() {
+        let embs = vec![
+            vec![1.0, 0.0, 0.0],   // Speaker 0
+            vec![0.0, 1.0, 0.0],   // Speaker 1 (orthogonal)
+            vec![0.96, 0.28, 0.0], // Close to Speaker 0 (cos ≈ 0.96 >= 0.65)
+            vec![0.2, 0.98, 0.0],  // Close to Speaker 1 (cos ≈ 0.98 >= 0.65)
+            vec![0.0, 0.0, 1.0],   // Speaker 2 (orthogonal)
+        ];
+        let durs = vec![2.0, 1.8, 1.5, 2.2, 1.4];
+        let labels = cluster_speakers(&embs, &durs, DEFAULT_COSINE_THRESHOLD, DEFAULT_MAX_SPEAKERS);
+        assert_eq!(labels, vec![0, 1, 0, 1, 2]);
+
+        // max_speakers caps total clusters even when orthogonal.
+        let capped = cluster_speakers(&embs, &durs, DEFAULT_COSINE_THRESHOLD, 2);
+        assert!(*capped.iter().max().unwrap() < 2);
+        assert_eq!(capped[0], capped[2]);
+        assert_eq!(capped[1], capped[3]);
+    }
+
+    #[test]
+    fn short_segments_under_600ms_inherit_nearest_neighbor_speaker() {
+        // Segment 1 is only 0.3 s ("yeah"): noisy embedding closer to Speaker 1 than Speaker 0.
+        // Segment 3 is 0.4 s ("ok"): orthogonal zero-noise embedding, falls back to temporal neighbor (seg 2 = Speaker 1).
+        let embs = vec![
+            vec![1.0, 0.0],
+            vec![0.2, 0.98],
+            vec![0.0, 1.0],
+            vec![0.0, 0.0],
+        ];
+        let durs = vec![2.0, 0.3, 1.5, 0.4];
+        let labels = cluster_speakers(&embs, &durs, DEFAULT_COSINE_THRESHOLD, DEFAULT_MAX_SPEAKERS);
+        assert_eq!(labels, vec![0, 1, 1, 1]);
+
+        // When every segment is < 0.6 s, all deterministically share cluster 0.
+        let all_short = cluster_speakers(&embs[..2], &[0.2, 0.3], DEFAULT_COSINE_THRESHOLD, 4);
+        assert_eq!(all_short, vec![0, 0]);
+    }
+}

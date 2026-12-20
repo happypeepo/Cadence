@@ -121,14 +121,35 @@ pub(crate) fn append_bounded_pcm(
 pub enum Speaker {
     Me,
     Remote,
+    RemoteCluster(u8),
+    Cluster(u8),
 }
 
 impl Speaker {
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> String {
         match self {
-            Speaker::Me => "Me",
-            Speaker::Remote => "Remote",
+            Speaker::Me => "Me".into(),
+            Speaker::Remote => "Remote".into(),
+            Speaker::RemoteCluster(n) => format!("Remote {}", n.saturating_add(1)),
+            Speaker::Cluster(n) => format!("Speaker {}", n.saturating_add(1)),
         }
+    }
+}
+
+/// Assigns diarized cluster labels to `segments`.
+/// When `dual` is true, `Speaker::Me` segments are preserved and others become `Speaker::RemoteCluster(n)`.
+/// When `dual` is false, all labeled segments become `Speaker::Cluster(n)`.
+pub fn assign_speaker_clusters(segments: &mut [NoteSegment], labels: &[usize], dual: bool) {
+    for (seg, &cluster) in segments.iter_mut().zip(labels.iter()) {
+        if dual && seg.speaker == Some(Speaker::Me) {
+            continue;
+        }
+        let idx = cluster.min(u8::MAX as usize) as u8;
+        seg.speaker = Some(if dual {
+            Speaker::RemoteCluster(idx)
+        } else {
+            Speaker::Cluster(idx)
+        });
     }
 }
 
@@ -1717,5 +1738,34 @@ mod tests {
             }
             _ => panic!("unexpected msg"),
         }
+    }
+
+    #[test]
+    fn speaker_clusters_label_and_serde_roundtrip() {
+        assert_eq!(Speaker::Me.label(), "Me");
+        assert_eq!(Speaker::Remote.label(), "Remote");
+        assert_eq!(Speaker::RemoteCluster(0).label(), "Remote 1");
+        assert_eq!(Speaker::Cluster(1).label(), "Speaker 2");
+
+        // Legacy JSON remains backwards compatible.
+        assert_eq!(serde_json::from_str::<Speaker>("\"me\"").unwrap(), Speaker::Me);
+        assert_eq!(serde_json::from_str::<Speaker>("\"remote\"").unwrap(), Speaker::Remote);
+        let rc_json = serde_json::to_string(&Speaker::RemoteCluster(2)).unwrap();
+        assert_eq!(serde_json::from_str::<Speaker>(&rc_json).unwrap(), Speaker::RemoteCluster(2));
+
+        let mut segs = vec![
+            NoteSegment { id: 1, speaker: Some(Speaker::Me), ..Default::default() },
+            NoteSegment { id: 2, speaker: Some(Speaker::Remote), ..Default::default() },
+            NoteSegment { id: 3, speaker: Some(Speaker::Remote), ..Default::default() },
+        ];
+        assign_speaker_clusters(&mut segs, &[9, 0, 1], true);
+        assert_eq!(segs[0].speaker, Some(Speaker::Me));
+        assert_eq!(segs[1].speaker, Some(Speaker::RemoteCluster(0)));
+        assert_eq!(segs[2].speaker, Some(Speaker::RemoteCluster(1)));
+
+        assign_speaker_clusters(&mut segs, &[0, 1, 1], false);
+        assert_eq!(segs[0].speaker, Some(Speaker::Cluster(0)));
+        assert_eq!(segs[1].speaker, Some(Speaker::Cluster(1)));
+        assert_eq!(segs[2].speaker, Some(Speaker::Cluster(1)));
     }
 }
