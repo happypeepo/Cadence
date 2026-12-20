@@ -575,6 +575,12 @@ fn apply_style_safely(text: &mut String, style: writing::Style, pre_dev: Option<
         || text.is_empty()
         || text.contains('\n')
         || text.contains("  ")
+        || ["--", "==", "!=", "=>", "->", "::", "&&", "||"]
+            .iter()
+            .any(|op| text.contains(op))
+        || text.split_whitespace().any(|w| {
+            w.len() == 2 && w.starts_with('-') && w.as_bytes()[1].is_ascii_alphabetic()
+        })
     {
         return;
     }
@@ -703,6 +709,36 @@ mod tests {
                 true,
             ),
             "open main dot rs"
+        );
+        assert_eq!(
+            run_pipeline(
+                "cargo build dash dash release",
+                Some("en"),
+                writing::Style::Standard,
+                true,
+                true,
+            ),
+            "cargo build --release"
+        );
+        assert_eq!(
+            run_pipeline(
+                "x not equals y",
+                Some("en"),
+                writing::Style::Standard,
+                true,
+                true,
+            ),
+            "x != y"
+        );
+        assert_eq!(
+            run_pipeline(
+                "git rebase dash i",
+                Some("en"),
+                writing::Style::Standard,
+                true,
+                true,
+            ),
+            "git rebase -i"
         );
     }
 }
