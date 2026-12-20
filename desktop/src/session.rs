@@ -419,13 +419,15 @@ impl Cadence {
             && s.language.as_deref().is_some_and(|lang| {
                 lang.split(['-', '_']).next().is_some_and(|code| code.eq_ignore_ascii_case("en"))
             });
-        if !empty && !command && self.settings.dev_syntax {
-            let formatted = dev_syntax::apply(&last.text);
-            if formatted != last.text {
-                clean = false;
-                last.text = formatted;
-            }
-        }
+        let pre_dev = apply_pre_dictionary(
+            &mut last.text,
+            clean,
+            !empty && !command && self.settings.dev_syntax,
+            s.language.as_deref(),
+            self.settings.remove_fillers,
+            self.settings.remove_restarts,
+            self.settings.correct_times,
+        );
         if !empty && !command && self.settings.dictionary {
             self.dictionary.reload_if_changed();
             let needs_clip = local
@@ -451,13 +453,7 @@ impl Cadence {
             }
         }
         if clean && allow_delivery {
-            if self.settings.remove_fillers || self.settings.remove_restarts {
-                last.text = cleanup::clean(&last.text, self.settings.remove_fillers, self.settings.remove_restarts);
-            }
-            if self.settings.correct_times {
-                if let Some(fixed) = writing::correct(&last.text) { last.text = fixed; }
-            }
-            writing::format(&mut last.text, s.style);
+            apply_style_safely(&mut last.text, s.style, pre_dev.as_deref());
         }
         let delivery_start = Instant::now();
         let previous_outcome = self.outcome;
@@ -539,5 +535,174 @@ impl Cadence {
             self.correction_edit = None;
             self.last = Some(last);
         }
+    }
+}
+
+fn apply_pre_dictionary(
+    text: &mut String,
+    clean: bool,
+    use_dev_syntax: bool,
+    language: Option<&str>,
+    remove_fillers: bool,
+    remove_restarts: bool,
+    correct_times: bool,
+) -> Option<String> {
+    if clean {
+        if remove_fillers || remove_restarts {
+            *text = cleanup::clean(text, remove_fillers, remove_restarts);
+        }
+        if correct_times {
+            if let Some(fixed) = writing::correct(text) {
+                *text = fixed;
+            }
+        }
+    }
+    if use_dev_syntax {
+        let formatted = dev_syntax::apply_for_language(text, language);
+        if formatted != *text {
+            return Some(std::mem::replace(text, formatted));
+        }
+    }
+    None
+}
+
+fn apply_style_safely(text: &mut String, style: writing::Style, pre_dev: Option<&str>) {
+    let Some(pre_dev) = pre_dev else {
+        writing::format(text, style);
+        return;
+    };
+    if matches!(style, writing::Style::Original | writing::Style::Verbatim)
+        || text.is_empty()
+        || text.contains('\n')
+        || text.contains("  ")
+    {
+        return;
+    }
+    let first = text.split_whitespace().next().unwrap_or("");
+    let pre_first = pre_dev.split_whitespace().next().unwrap_or("");
+    let first_unchanged = !first.is_empty() && first == pre_first;
+    if first_unchanged && first.bytes().all(|b| b.is_ascii_alphabetic()) {
+        if style == writing::Style::Lowercase {
+            if !first[1..].contains(|c: char| c.is_ascii_uppercase()) && first != "I" {
+                text[..1].make_ascii_lowercase();
+            }
+        } else {
+            text[..1].make_ascii_uppercase();
+        }
+    }
+    let last = text.trim_end_matches('.').split_whitespace().last().unwrap_or("");
+    let is_abbrev = [
+        "Mr", "Mrs", "Dr", "Ms", "Prof", "Jr", "Sr", "etc", "vs", "Inc", "St",
+    ]
+    .iter()
+    .any(|a| last.eq_ignore_ascii_case(a))
+        || (last.len() == 1 && text.ends_with('.'));
+    if is_abbrev || text.ends_with("..") {
+        return;
+    }
+    if style == writing::Style::Standard {
+        if first_unchanged && text.ends_with(|c: char| c.is_ascii_alphabetic()) {
+            text.push('.');
+        }
+    } else if text.ends_with('.') {
+        text.pop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_pipeline(
+        input: &str,
+        language: Option<&str>,
+        style: writing::Style,
+        dev_syntax: bool,
+        remove_fillers: bool,
+    ) -> String {
+        let mut text = input.to_owned();
+        let clean = style != writing::Style::Verbatim
+            && language.is_some_and(|lang| {
+                lang.split(['-', '_'])
+                    .next()
+                    .is_some_and(|code| code.eq_ignore_ascii_case("en"))
+            });
+        let pre_dev = apply_pre_dictionary(
+            &mut text,
+            clean,
+            dev_syntax,
+            language,
+            remove_fillers,
+            false,
+            false,
+        );
+        if clean {
+            apply_style_safely(&mut text, style, pre_dev.as_deref());
+        }
+        text
+    }
+
+    #[test]
+    fn cleanup_and_style_preserved_with_dev_syntax_active() {
+        assert_eq!(
+            run_pipeline(
+                "um open main dot rs",
+                Some("en"),
+                writing::Style::Standard,
+                true,
+                true,
+            ),
+            "Open main.rs."
+        );
+        assert_eq!(
+            run_pipeline(
+                "um open main dot rs.",
+                Some("en"),
+                writing::Style::Casual,
+                true,
+                true,
+            ),
+            "Open main.rs"
+        );
+        assert_eq!(
+            run_pipeline(
+                "Open main dot rs.",
+                Some("en"),
+                writing::Style::Lowercase,
+                true,
+                true,
+            ),
+            "open main.rs"
+        );
+        assert_eq!(
+            run_pipeline(
+                "camel case get user by id",
+                Some("en"),
+                writing::Style::Standard,
+                true,
+                true,
+            ),
+            "getUserById"
+        );
+        assert_eq!(
+            run_pipeline(
+                "main dot rs",
+                Some("en"),
+                writing::Style::Standard,
+                true,
+                true,
+            ),
+            "main.rs"
+        );
+        assert_eq!(
+            run_pipeline(
+                "open main dot rs",
+                Some("fr"),
+                writing::Style::Standard,
+                true,
+                true,
+            ),
+            "open main dot rs"
+        );
     }
 }

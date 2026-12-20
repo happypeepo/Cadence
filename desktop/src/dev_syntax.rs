@@ -135,11 +135,26 @@ fn push_capitalized(out: &mut String, word: &str) {
     }
 }
 
-/// Apply deterministic spoken dev-syntax formatting to a transcript.
-/// Returns the input unchanged if no high-confidence dev-syntax pattern matches.
-pub fn apply(text: &str) -> String {
-    if text.is_empty() {
-        return String::new();
+fn is_english_or_auto(language: Option<&str>) -> bool {
+    match language {
+        None => true,
+        Some(lang) => {
+            let trimmed = lang.trim();
+            trimmed.eq_ignore_ascii_case("auto")
+                || trimmed
+                    .split(['-', '_'])
+                    .next()
+                    .is_some_and(|code| code.eq_ignore_ascii_case("en"))
+        }
+    }
+}
+
+/// Apply deterministic spoken dev-syntax formatting when `language` is `None`,
+/// `"auto"`, or English (`en`, `en-*`, `en_*` case-insensitively).
+/// Returns the input unchanged for other languages or when no pattern matches.
+pub fn apply_for_language(text: &str, language: Option<&str>) -> String {
+    if !is_english_or_auto(language) || text.is_empty() {
+        return text.to_owned();
     }
     if text.contains('\n') {
         let mut any_changed = false;
@@ -160,6 +175,12 @@ pub fn apply(text: &str) -> String {
         };
     }
     apply_line(text)
+}
+
+/// Apply deterministic spoken dev-syntax formatting to an English transcript.
+/// Returns the input unchanged if no high-confidence dev-syntax pattern matches.
+pub fn apply(text: &str) -> String {
+    apply_for_language(text, Some("en"))
 }
 
 fn apply_line(line: &str) -> String {
@@ -452,11 +473,158 @@ fn is_scoped_ident(w: &str) -> bool {
         })
 }
 
+fn has_hex_color_cue(tokens: &[Token], idx: usize) -> bool {
+    let min_i = idx.saturating_sub(3);
+    for j in (min_i..idx).rev() {
+        if !tokens[j].trail.is_empty() {
+            return false;
+        }
+        if matches!(
+            tokens[j].core.to_ascii_lowercase().as_str(),
+            "color" | "colour" | "hex" | "background" | "fill" | "stroke"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_symbol_prev_guard(w: &str) -> bool {
+    matches!(
+        w.to_ascii_lowercase().as_str(),
+        "a" | "an"
+            | "the"
+            | "my"
+            | "his"
+            | "her"
+            | "their"
+            | "our"
+            | "your"
+            | "are"
+            | "were"
+            | "is"
+            | "was"
+            | "be"
+            | "been"
+    )
+}
+
+fn is_symbol_operand(tok: &Token) -> bool {
+    let w = &tok.core;
+    if w.is_empty() {
+        return false;
+    }
+    if tok.lead.contains('"')
+        || tok.lead.contains('\'')
+        || tok.trail.contains('"')
+        || tok.trail.contains('\'')
+    {
+        return true;
+    }
+    if w.bytes()
+        .any(|b| b.is_ascii_digit() || matches!(b, b'_' | b'.' | b':' | b'=' | b'!' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/'))
+    {
+        return true;
+    }
+    if !w.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return false;
+    }
+    !matches!(
+        w.to_ascii_lowercase().as_str(),
+        "a" | "an"
+            | "the"
+            | "in"
+            | "on"
+            | "at"
+            | "of"
+            | "to"
+            | "for"
+            | "with"
+            | "from"
+            | "by"
+            | "is"
+            | "are"
+            | "was"
+            | "were"
+            | "be"
+            | "been"
+            | "being"
+            | "my"
+            | "his"
+            | "her"
+            | "their"
+            | "our"
+            | "your"
+            | "its"
+            | "this"
+            | "that"
+            | "these"
+            | "those"
+            | "and"
+            | "or"
+            | "but"
+            | "if"
+            | "when"
+            | "while"
+            | "then"
+            | "here"
+            | "there"
+            | "use"
+            | "type"
+            | "add"
+            | "insert"
+            | "like"
+            | "not"
+            | "no"
+            | "yes"
+            | "sign"
+            | "hit"
+            | "him"
+            | "felt"
+            | "saw"
+            | "drew"
+            | "book"
+    )
+}
+
+fn is_valid_binary_symbol_context(tokens: &[Token], i: usize, sym: &str) -> bool {
+    let has_prev = i > 0
+        && tokens[i - 1]
+            .trail
+            .bytes()
+            .all(|b| matches!(b, b'"' | b'\'' | b')' | b']' | b'}'));
+    let has_next = i + 2 < tokens.len()
+        && tokens[i + 2]
+            .lead
+            .bytes()
+            .all(|b| matches!(b, b'"' | b'\'' | b'(' | b'[' | b'{'));
+
+    // Preserve standalone leading variable comparisons like "a double equals b" / "a not equals b".
+    let prev_is_var_a = has_prev
+        && matches!(sym, "==" | "!=")
+        && tokens[i - 1].core.eq_ignore_ascii_case("a")
+        && (i == 1
+            || matches!(
+                tokens[i - 2].core.to_ascii_lowercase().as_str(),
+                "if" | "while" | "when" | "where" | "assert" | "check" | "and" | "or"
+            ))
+        && has_next
+        && is_symbol_operand(&tokens[i + 2]);
+
+    if has_prev && !prev_is_var_a && is_symbol_prev_guard(&tokens[i - 1].core) {
+        return false;
+    }
+
+    let left_ok = prev_is_var_a || (has_prev && is_symbol_operand(&tokens[i - 1]));
+    let right_ok = has_next && is_symbol_operand(&tokens[i + 2]);
+    left_ok || right_ok
+}
+
 fn apply_symbols_and_hex(tokens: &mut Vec<Token>) -> bool {
     let mut changed = false;
     let mut i = 0;
     while i < tokens.len() {
-        // `hash <6-hex>` -> `#ff5733`
+        // `hash <6-hex>` -> `#ff5733` (require at least one digit or explicit color cue)
         if tokens[i].trail.is_empty() && tokens[i].is_word("hash") {
             let mut hex = String::new();
             let mut j = i + 1;
@@ -480,7 +648,9 @@ fn apply_symbols_and_hex(tokens: &mut Vec<Token>) -> bool {
                     break;
                 }
             }
-            if hex.len() == 6 {
+            if hex.len() == 6
+                && (hex.bytes().any(|b| b.is_ascii_digit()) || has_hex_color_cue(tokens, i))
+            {
                 let replacement = Token {
                     lead: tokens[i].lead.clone(),
                     core: format!("#{hex}"),
@@ -510,6 +680,10 @@ fn apply_symbols_and_hex(tokens: &mut Vec<Token>) -> bool {
             };
 
             if let Some(sym) = sym {
+                if sym != "::" && !is_valid_binary_symbol_context(tokens, i, sym) {
+                    i += 1;
+                    continue;
+                }
                 if sym == "::"
                     && i > 0
                     && i + 2 < tokens.len()
@@ -590,15 +764,28 @@ fn is_email_local_part(w: &str) -> bool {
         && w.bytes().last().is_some_and(|b| b.is_ascii_alphanumeric())
 }
 
+fn is_subject_pronoun(w: &str) -> bool {
+    matches!(
+        w.to_ascii_lowercase().as_str(),
+        "i" | "you" | "he" | "she" | "it" | "we" | "they"
+    )
+}
+
 fn is_email_local_stop_word(w: &str) -> bool {
     const STOP: &[&str] = &[
         "a", "an", "the", "to", "from", "at", "dot", "slash", "dash", "in", "on", "of", "by",
         "for", "with", "about", "and", "or", "but", "is", "are", "was", "were", "be", "been",
         "email", "send", "forward", "contact", "ping", "reach", "cc", "bcc", "live", "lives",
-        "hosted", "available", "found", "located", "deployed", "running", "served", "listening",
-        "look", "looking", "see", "check", "arrive", "arrived", "meet", "stay", "work", "works",
-        "start", "starts", "end", "ends", "open", "opens", "close", "closes", "here", "there",
-        "back", "up", "down", "over", "out", "server", "docs", "site", "page", "link", "url",
+        "lived", "living", "hosted", "available", "found", "located", "deployed", "running",
+        "served", "listening", "look", "looks", "looked", "looking", "stare", "stares", "stared",
+        "staring", "point", "points", "pointed", "pointing", "aim", "aims", "aimed", "aiming",
+        "glance", "glances", "glanced", "smile", "smiles", "smiled", "see", "seen", "saw",
+        "seeing", "check", "checks", "checked", "checking", "arrive", "arrives", "arrived",
+        "arriving", "meet", "met", "meeting", "stay", "stays", "stayed", "staying", "work",
+        "works", "worked", "working", "call", "calls", "called", "calling", "go", "goes", "went",
+        "gone", "going", "start", "starts", "started", "end", "ends", "ended", "open", "opens",
+        "opened", "close", "closes", "closed", "here", "there", "back", "up", "down", "over",
+        "out", "off", "away", "right", "left", "server", "docs", "site", "page", "link", "url",
         "endpoint", "file", "my", "our", "your", "this", "that", "it",
     ];
     STOP.iter().any(|s| w.eq_ignore_ascii_case(s))
@@ -687,6 +874,15 @@ fn apply_emails(tokens: &mut Vec<Token>) -> bool {
         }
 
         if local_parts.is_empty() {
+            i += 1;
+            continue;
+        }
+        // Reject `<pronoun> <verb> at <domain>` prose clauses (e.g. "She smiled at google.com").
+        if local_parts.len() == 1
+            && start_idx > 0
+            && tokens[start_idx - 1].trail.is_empty()
+            && is_subject_pronoun(&tokens[start_idx - 1].core)
+        {
             i += 1;
             continue;
         }
@@ -937,6 +1133,12 @@ fn apply_cli_flags(tokens: &mut Vec<Token>) -> bool {
             && tokens[i + 1].is_bare_word("dash")
             && tokens[i + 2].lead.is_empty()
             && is_flag_word(&tokens[i + 2].core)
+            && (preceded_by_cli_command(tokens, i)
+                || (i > 0
+                    && tokens[i - 1].trail.is_empty()
+                    && tokens[i].core.bytes().all(|b| !b.is_ascii_uppercase())
+                    && tokens[i + 1].core.bytes().all(|b| !b.is_ascii_uppercase())
+                    && tokens[i + 2].core.bytes().all(|b| !b.is_ascii_uppercase())))
         {
             let replacement = Token {
                 lead: tokens[i].lead.clone(),
@@ -1317,5 +1519,109 @@ mod tests {
             apply("use double colon for paths"),
             "use :: for paths"
         );
+    }
+
+    // --- Regression tests for ordinary prose false positives ---
+
+    #[test]
+    fn prose_at_domain_does_not_become_email() {
+        let out = apply("She looked at Google dot com.");
+        assert!(!out.contains('@'), "must not convert to email: {out}");
+        assert_eq!(out, "She looked at google.com.");
+        for s in [
+            "She looked at google.com.",
+            "He stared at github.com.",
+            "They pointed at example.org.",
+            "We arrived at docs.cadence.dev.",
+            "She stayed at airbnb.com.",
+            "He aimed at vercel.com.",
+            "I am working at stripe.com.",
+            "She smiled at reddit.com.",
+            "He glanced at news.ycombinator.com.",
+            "Call right at example.com.",
+            "Go back at example.com.",
+        ] {
+            assert_eq!(apply(s), s, "should not turn prose into email: {s}");
+        }
+        assert_eq!(
+            apply("Email support at cadence dot dev"),
+            "Email support@cadence.dev"
+        );
+    }
+
+    #[test]
+    fn prose_arrows_and_equals_unchanged() {
+        for s in [
+            "He felt a fat arrow hit him.",
+            "She drew a thin arrow on the board.",
+            "The thin arrow points right.",
+            "These are not equals in my book.",
+            "They were double equals.",
+            "He saw a double equals sign.",
+            "fat arrow",
+            "not equals",
+        ] {
+            assert_eq!(apply(s), s, "should not alter prose symbol phrase: {s}");
+        }
+        assert_eq!(apply("x not equals y"), "x != y");
+        assert_eq!(apply("status not equals zero"), "status != zero");
+        assert_eq!(apply("x fat arrow x"), "x => x");
+        assert_eq!(apply("fn foo thin arrow bool"), "fn foo -> bool");
+        assert_eq!(apply("a double equals b"), "a == b");
+        assert_eq!(apply("a not equals b"), "a != b");
+    }
+
+    #[test]
+    fn prose_all_alpha_hash_words_unchanged() {
+        for s in [
+            "Hash deface the wall.",
+            "hash cafe",
+            "hash facade",
+            "hash decade",
+            "hash deadbe",
+        ] {
+            assert_eq!(apply(s), s, "should not convert all-alpha hash word: {s}");
+        }
+        assert_eq!(apply("hash ff5733"), "#ff5733");
+        assert_eq!(apply("color hash facade"), "color #facade");
+        assert_eq!(apply("fill is hash deface"), "fill is #deface");
+    }
+
+    #[test]
+    fn prose_dash_dash_title_case_unchanged() {
+        for s in [
+            "Dash Dash Release.",
+            "He shouted Dash Dash Release.",
+            "Hello. Dash Dash Release.",
+        ] {
+            assert_eq!(apply(s), s, "should not convert title-case prose flags: {s}");
+        }
+        assert_eq!(
+            apply("cargo build dash dash release"),
+            "cargo build --release"
+        );
+        assert_eq!(
+            apply("pass dash dash verbose to the runner"),
+            "pass --verbose to the runner"
+        );
+    }
+
+    #[test]
+    fn apply_for_language_skips_non_english() {
+        let input = "open main dot rs and run cargo build dash dash release";
+        for lang in [Some("fr"), Some("fr-FR"), Some("de"), Some("de_DE"), Some("es")] {
+            assert_eq!(
+                apply_for_language(input, lang),
+                input,
+                "must not rewrite non-English ({lang:?})"
+            );
+        }
+        for lang in [None, Some("auto"), Some("AUTO"), Some("en"), Some("en-US"), Some("EN_gb")] {
+            assert_eq!(
+                apply_for_language(input, lang),
+                "open main.rs and run cargo build --release",
+                "should rewrite for {lang:?}"
+            );
+        }
     }
 }
