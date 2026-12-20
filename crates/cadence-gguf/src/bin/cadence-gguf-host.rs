@@ -216,7 +216,9 @@ fn transcribe_with(
     }
     // Hints() default is "clean", as in the MLX host.
     // hints.vocabulary is accepted on the wire for protocol parity, but transcribe-cpp 0.6.0
-    // ignores it for cohere_v2, so we intentionally do not report "vocabulary" in hints_used.
+    // does not support it for cohere_v2: arch/cohere_v2/capabilities.cpp:21-23 omits
+    // TRANSCRIBE_FEATURE_VOCABULARY and arch/cohere_v2/model.cpp:1049-1060 reads dg.argmax
+    // directly with no logit/bias callback. Keep hints_used strictly honest.
     let style = match header["hints"]["transcript_mode"].as_str().unwrap_or("clean") {
         "verbatim" => TranscriptStyle::Verbatim,
         _ => TranscriptStyle::Clean,

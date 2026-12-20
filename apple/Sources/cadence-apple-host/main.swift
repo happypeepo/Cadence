@@ -186,18 +186,19 @@ struct HostConfig: Sendable {
     let samples = payload.withUnsafeBytes { raw in
         (0..<payload.count / 4).map { Float(bitPattern: UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: $0 * 4, as: UInt32.self))) }
     }
-    func transcript(_ text: String, _ latency: Double) -> [String: Any] {
+    func transcript(_ text: String, _ latency: Double, _ hintsUsed: [String]) -> [String: Any] {
         ["text": text, "language": language ?? NSNull(), "engine_id": cfg.engineID, "latency_s": latency,
-         "words": NSNull(), "hints_used": [String]()]
+         "words": NSNull(), "hints_used": hintsUsed]
     }
+    let vocabulary = VocabularyHints.sanitize((header["hints"] as? [String: Any])?["vocabulary"] as? [String])
     let start = Date()
     let engineID = cfg.engineID
-    let text = try blocking { () async throws -> String in
+    let (text, appliedVocabulary) = try blocking { () async throws -> (String, Bool) in
         guard let loc = await resolveLocale(for: language) else {
             throw EngineError(type: "UnsupportedLanguage", message: "\(engineID) does not support \(language ?? Locale.current.identifier)")
         }
         // Match the Nano protocol: unsupported explicit languages fail even on silence.
-        if samples.allSatisfy({ $0 == 0 }) { return "" }
+        if samples.allSatisfy({ $0 == 0 }) { return ("", false) }
         let id = loc.identifier(.bcp47)
         if await AppleSpeech.status(loc) != .installed {
             await AppleSpeech.invalidateCache(for: loc)
@@ -209,13 +210,20 @@ struct HostConfig: Sendable {
             throw EngineError(type: "RuntimeError", message: "no audio format for \(id)")
         }
         do {
-            return try await AppleSpeech.transcribe(samples: samples, sampleRate: 16000, locale: loc, format: format)
+            return try await AppleSpeech.transcribe(
+                samples: samples,
+                sampleRate: 16000,
+                locale: loc,
+                format: format,
+                vocabulary: vocabulary
+            )
         } catch {
             await AppleSpeech.invalidateCache(for: loc)
             throw error
         }
     }
-    return transcript(text, Date().timeIntervalSince(start))
+    let hintsUsed = appliedVocabulary ? ["vocabulary"] : [String]()
+    return transcript(text, Date().timeIntervalSince(start), hintsUsed)
 }
 
 @Sendable func handle(_ cfg: HostConfig, _ header: [String: Any], _ payload: Data) -> [String: Any] {

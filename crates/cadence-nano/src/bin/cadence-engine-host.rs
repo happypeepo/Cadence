@@ -164,7 +164,7 @@ fn parse_vocabulary_hints(header: &Value) -> Vec<String> {
             arr.iter()
                 .filter_map(|v| v.as_str())
                 .map(str::trim)
-                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                .filter(|s| !s.is_empty() && s.chars().count() <= 48 && !s.chars().any(char::is_control))
                 .take(64)
                 .map(String::from)
                 .collect()
@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(
             parse_vocabulary_hints(&json!({
                 "op": "transcribe",
-                "hints": {"vocabulary": ["  Siobhan ", "cadence.dev", "", "bad\nterm"]}
+                "hints": {"vocabulary": ["  Siobhan ", "cadence.dev", "", "bad\nterm", "x".repeat(49)]}
             })),
             vec!["Siobhan", "cadence.dev"]
         );

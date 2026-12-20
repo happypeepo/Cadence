@@ -134,6 +134,38 @@ private actor SpeechCache {
     }
 }
 
+/// Sanitizes vocabulary bias hints and maps them to SpeechAnalyzer's `AnalysisContext`.
+public enum VocabularyHints {
+    public static let maxTerms = 64
+    public static let maxChars = 48
+
+    public static func sanitize(_ raw: [String]?) -> [String] {
+        guard let raw, !raw.isEmpty else { return [] }
+        var seen = Set<String>()
+        var out: [String] = []
+        out.reserveCapacity(min(raw.count, maxTerms))
+        for item in raw {
+            let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  trimmed.count <= maxChars,
+                  !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+                  seen.insert(trimmed).inserted
+            else { continue }
+            out.append(trimmed)
+            if out.count >= maxTerms { break }
+        }
+        return out
+    }
+
+    public static func analysisContext(for vocabulary: [String]) -> AnalysisContext? {
+        let clean = sanitize(vocabulary)
+        guard !clean.isEmpty else { return nil }
+        let context = AnalysisContext()
+        context.contextualStrings[.general] = clean
+        return context
+    }
+}
+
 /// Apple's on-device speech stack (SpeechAnalyzer + SpeechTranscriber, macOS 26).
 public enum AppleSpeech {
     private static let cache = SpeechCache()
@@ -181,13 +213,24 @@ public enum AppleSpeech {
 
     /// Whole-utterance transcription of mono float32 samples (the engine host's `transcribe` op).
     /// `format`: from `audioFormat(locale)`.
-    public static func transcribe(samples: [Float], sampleRate: Double, locale: Locale, format: AVAudioFormat) async throws -> String {
+    public static func transcribe(
+        samples: [Float],
+        sampleRate: Double,
+        locale: Locale,
+        format: AVAudioFormat,
+        vocabulary: [String] = []
+    ) async throws -> (text: String, appliedVocabulary: Bool) {
         guard !samples.isEmpty,
               let out = try await cache.convert(samples: samples, sampleRate: sampleRate, to: format)?.value
-        else { return "" }
+        else { return ("", false) }
 
         let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
         let analyzer = SpeechAnalyzer(modules: [transcriber])
+        var appliedVocabulary = false
+        if let context = VocabularyHints.analysisContext(for: vocabulary) {
+            try await analyzer.setContext(context)
+            appliedVocabulary = true
+        }
         let collected = Collected()
         let results = Task {
             defer { collected.end() }
@@ -203,7 +246,7 @@ public enum AppleSpeech {
         }
         try await collected.waitBriefly()
         results.cancel()
-        return collected.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (collected.text.trimmingCharacters(in: .whitespacesAndNewlines), appliedVocabulary)
     }
 }
 

@@ -1,7 +1,10 @@
 //! The whole model: frontend, encoder, decoder and tokenizer, with mlx-audio's `generate()` behaviour
 //! (35 s chunks split at the quietest 0.1 s in the last 5 s, greedy decoding, chunk texts joined).
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use mlx_rs::ops::indexing::IndexOp;
@@ -32,6 +35,21 @@ pub struct Nano {
     eos_token: i32,
     pub dtype: Dtype,
     pub cache_limit_bytes: Option<usize>,
+    bias_cache: Mutex<Option<(u64, Arc<BiasTrie>)>>,
+}
+
+fn bias_cache_key(vocabulary: &[String], beta: f32) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    vocabulary.hash(&mut hasher);
+    let bits = if beta == 0.0 {
+        0.0f32.to_bits()
+    } else if beta.is_nan() {
+        f32::NAN.to_bits()
+    } else {
+        beta.to_bits()
+    };
+    bits.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl Nano {
@@ -51,6 +69,7 @@ impl Nano {
                 .as_u64()
                 .and_then(|mb| usize::try_from(mb).ok()?.checked_mul(1_000_000)),
             dtype: ck.weights.get("model.encoder.subsampler.layers.0.weight").context("subsampler weight")?.dtype(),
+            bias_cache: Mutex::new(None),
         })
     }
 
@@ -81,8 +100,8 @@ impl Nano {
         mode: &str,
         vocabulary: &[String],
     ) -> Result<(Transcript, bool)> {
-        let trie = BiasTrie::build(&self.tokenizer, vocabulary, DEFAULT_BETA);
-        let bias = (!trie.is_empty()).then_some(&trie);
+        let trie = self.cached_bias(vocabulary, DEFAULT_BETA);
+        let bias = (!trie.is_empty()).then_some(trie.as_ref());
         let transcript = self.transcribe_inner(audio, language, mode, bias)?;
         Ok((transcript, bias.is_some()))
     }
@@ -98,9 +117,22 @@ impl Nano {
         Ok(self.transcribe_with_hints_checked(audio, language, mode, vocabulary)?.0)
     }
 
-    /// Builds a `BiasTrie` using this model's tokenizer.
+    /// Returns a cached guarded `BiasTrie` keyed by `(vocabulary, beta)`.
+    pub fn cached_bias(&self, vocabulary: &[String], beta: f32) -> Arc<BiasTrie> {
+        let key = bias_cache_key(vocabulary, beta);
+        if let Some((cached_key, trie)) = self.bias_cache.lock().unwrap().as_ref() {
+            if *cached_key == key {
+                return Arc::clone(trie);
+            }
+        }
+        let trie = Arc::new(self.build_bias(vocabulary, beta));
+        *self.bias_cache.lock().unwrap() = Some((key, Arc::clone(&trie)));
+        trie
+    }
+
+    /// Builds a guarded `BiasTrie` using this model's tokenizer and EOS token.
     pub fn build_bias(&self, vocabulary: &[String], beta: f32) -> BiasTrie {
-        BiasTrie::build(&self.tokenizer, vocabulary, beta)
+        BiasTrie::build_guarded(&self.tokenizer, vocabulary, beta, self.eos_token as u32)
     }
 
     /// Transcribes mono 16 kHz audio with an explicit pre-built `BiasTrie` (or `None`).
@@ -186,17 +218,36 @@ impl Nano {
 
         if let Some(trie) = bias {
             let mut state = 0usize;
+            let mut at_boundary = true;
+            let mut candidates = Vec::new();
             let mut tokens = Vec::new();
             let mut cur_logits = logits;
+            let vocab_size = cur_logits.shape()[1] as usize;
             for step in 0..budget {
-                let f32_logits = cur_logits.as_dtype(Dtype::Float32)?;
-                f32_logits.eval()?;
-                let tok = trie.apply_argmax(f32_logits.as_slice::<f32>(), state);
+                trie.sparse_boost(state, at_boundary, &mut candidates);
+                candidates.retain(|&id| (id as usize) < vocab_size);
+                let base_id = mlx_rs::ops::indexing::argmax_axis(&cur_logits, -1, true)?;
+                let tok = if candidates.is_empty() {
+                    base_id.eval()?;
+                    base_id.index((0, 0)).item_exact::<u32>()
+                } else {
+                    let base_val = mlx_rs::ops::max_axis(&cur_logits, -1, true)?.as_dtype(Dtype::Float32)?;
+                    let idx = Array::from_slice(&candidates, &[candidates.len() as i32]);
+                    let gathered = cur_logits.take_axis(&idx, -1)?.as_dtype(Dtype::Float32)?;
+                    mlx_rs::transforms::eval([&base_id, &base_val, &gathered])?;
+                    trie.pick_best(
+                        base_id.index((0, 0)).item_exact::<u32>(),
+                        base_val.index((0, 0)).item_exact::<f32>(),
+                        &candidates,
+                        gathered.as_slice::<f32>(),
+                    )
+                };
                 if tok as i32 == self.eos_token {
                     break;
                 }
                 tokens.push(tok);
                 state = trie.step(state, tok);
+                at_boundary = trie.is_word_boundary(tok);
                 if step + 1 < budget {
                     let next_id = Array::from_slice(&[tok as i32], &[1, 1]);
                     cur_logits = self.decoder.step(&next_id, memory, &mask, &mut cache)?;
@@ -291,6 +342,7 @@ mod tests {
             eos_token,
             dtype: Dtype::Bfloat16,
             cache_limit_bytes: None,
+            bias_cache: Mutex::new(None),
         }
     }
 
@@ -339,5 +391,62 @@ mod tests {
         // Moderate boost on [1, 2] preserves natural termination at EOS (3).
         let bias_seq = BiasTrie::from_sequences(&[&[1, 2]], 2.0);
         assert_eq!(nano.decode_with_bias(&mem, 2, &[0], 5, Some(&bias_seq)).unwrap(), vec![1, 2]);
+    }
+
+    #[test]
+    fn bias_trie_cache_reuses_same_key_and_invalidates_on_change() {
+        let nano = tiny_nano(3);
+        let vocab_a = vec!["alpha".into()];
+        let vocab_b = vec!["beta".into()];
+        let t1 = nano.cached_bias(&vocab_a, 2.0);
+        let t2 = nano.cached_bias(&vocab_a, 2.0);
+        assert!(Arc::ptr_eq(&t1, &t2), "identical (vocab, beta) must reuse cached Arc");
+
+        let t3 = nano.cached_bias(&vocab_a, 3.0);
+        assert!(!Arc::ptr_eq(&t1, &t3), "different beta must rebuild");
+
+        let t4 = nano.cached_bias(&vocab_b, 3.0);
+        assert!(!Arc::ptr_eq(&t3, &t4), "different vocabulary must rebuild");
+    }
+
+    #[test]
+    fn sparse_gpu_decode_matches_full_vocab_reference_with_bias() {
+        let nano = tiny_nano(3);
+        let mem = mlx_rs::ops::zeros::<f32>(&[1, 2, 64]).unwrap().as_dtype(Dtype::Bfloat16).unwrap();
+        let sequences: &[&[&[u32]]] = &[
+            &[],
+            &[&[2]],
+            &[&[1, 2]],
+            &[&[2, 1]],
+            &[&[3]], // EOS candidate must never break EOS safety when guarded
+        ];
+        for seqs in sequences {
+            for beta in [0.5f32, 2.0, 50.0] {
+                let trie = BiasTrie::from_sequences(seqs, beta);
+                let got = nano.decode_with_bias(&mem, 2, &[0], 5, Some(&trie)).unwrap();
+                // Full-vocab reference decode using apply_argmax_with_boundary.
+                let mask = Array::from_slice(&[true, true], &[1, 1, 1, 2]);
+                let mut cache = nano.decoder.cache();
+                let mut logits = nano.decoder.step(&Array::from_slice(&[0i32], &[1, 1]), &mem, &mask, &mut cache).unwrap();
+                let mut state = 0usize;
+                let mut at_boundary = true;
+                let mut want = Vec::new();
+                for step in 0..5 {
+                    let f32_l = logits.as_dtype(Dtype::Float32).unwrap();
+                    f32_l.eval().unwrap();
+                    let tok = trie.apply_argmax_with_boundary(f32_l.as_slice::<f32>(), state, at_boundary);
+                    if tok as i32 == nano.eos_token {
+                        break;
+                    }
+                    want.push(tok);
+                    state = trie.step(state, tok);
+                    at_boundary = trie.is_word_boundary(tok);
+                    if step + 1 < 5 {
+                        logits = nano.decoder.step(&Array::from_slice(&[tok as i32], &[1, 1]), &mem, &mask, &mut cache).unwrap();
+                    }
+                }
+                assert_eq!(got, want, "seqs={seqs:?} beta={beta}");
+            }
+        }
     }
 }

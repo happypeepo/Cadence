@@ -38,3 +38,24 @@ import Testing
     #expect(collected.text.isEmpty)
     #expect(elapsed >= .milliseconds(30))
 }
+
+@Test func vocabularyHintsSanitizeAndWireContextualStrings() {
+    #expect(VocabularyHints.sanitize(nil).isEmpty)
+    #expect(VocabularyHints.sanitize([]).isEmpty)
+    #expect(VocabularyHints.analysisContext(for: []) == nil)
+
+    let longTerm = String(repeating: "a", count: VocabularyHints.maxChars + 1)
+    let okTerm = String(repeating: "b", count: VocabularyHints.maxChars)
+    let raw = ["  Siobhan ", "", "bad\nterm", "Siobhan", longTerm, okTerm]
+    let cleaned = VocabularyHints.sanitize(raw)
+    #expect(cleaned == ["Siobhan", okTerm])
+
+    let many = (0..<80).map { "term\($0)" }
+    let capped = VocabularyHints.sanitize(many)
+    #expect(capped.count == VocabularyHints.maxTerms)
+    #expect(capped.first == "term0")
+    #expect(capped.last == "term63")
+
+    let context = VocabularyHints.analysisContext(for: raw)
+    #expect(context?.contextualStrings[.general] == ["Siobhan", okTerm])
+}
