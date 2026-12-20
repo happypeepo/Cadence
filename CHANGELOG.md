@@ -2,27 +2,66 @@
 
 All notable changes to Cadence are documented in this file.
 
-## Unreleased (post-`v0.2.2`)
+## [0.3.0] - 2026-12-18
+
+**License:** PolyForm Noncommercial 1.0.0 · **Tag:** `v0.3.0` (`9cd6904`, merged to `main` at `b50ccf9`)
+
+Cadence `v0.3.0` adds **100% local visual dictation & meeting notes** (Cadence Draw + Local Notetaker with dual system-audio `Me`/`Remote` labels), **higher technical-writing accuracy** (BPE prefix-trie bias hints, opt-in spoken dev syntax, explicit Learn Correction), **per-app privacy blacklist**, **bundled `hey_cadence.onnx` + 60s custom wake-word enrollment**, **verified auto-updater & package manager manifests**, a **Linux startup crash fix**, and **expanded Windows UIA field insertion**.
 
 ### Added
 - **Cadence Draw (100% local, opt-in):**
-  - Press `Control+Option+D` (customizable in *Home → Screen & Notes*) before or during dictation to draw directly on screen over any app (`Amber`, `Coral`, `Mint`, `Sky`, `⌘Z` undo, `Esc` done).
-  - Automatically pads and clamps crop bounds (`compute_crop_rect`), merges rapid nearby strokes into one composite (`600 ms` / `40 pt` window), excludes the overlay window during capture so strokes never double-capture, composites anti-aliased capsules with a dark contrast halo (`0.11–0.80 ms` on Apple M4), and encodes `0600` PNGs in pure Rust with zero new dependencies.
-  - Native macOS draggable thumbnail dock (`NSDraggingSource` + `public.png` & `public.file-url` pasteboard), inline Home/History galleries, and full-screen Lightbox zoom.
-- **Local Notetaker with Auto-Screenshots (100% local, opt-in):**
-  - New **Notes** tab for continuous local meeting/lecture recording reusing Cadence's existing `capture`, `Segmenter`, and `EngineManager`.
-  - Zero-ML deterministic visual change detector (`visual_diff.rs`): evaluates `64×36` luma probes at `0.5 Hz` via `8×6` tile MAD + 64-bit `dHash`, scroll/animation stability gating (`500 ms` settle), and 5-frame perceptual deduplication (`100%` TPR, `0%` FPR on 30-scenario benchmark, `0.074%` CPU at 0.5 Hz).
-  - Inline transcript-aligned screenshots (`align_timeline`), **My thoughts** editor, **Screenshots** gallery, click-to-zoom Lightbox (`Prev`/`Next`/`Copy`/`Esc`), atomic `.md` + sibling `_assets/` export, and optional macOS 26 local summaries (`cadence-apple-host --rewrite`).
-  - CLI `--notes [N] [--json]`, IPC routes (`notes_list`, `note_get`, `last_draw`), and MCP tools (`cadence_list_notes`, `cadence_get_note`) gated behind `allow_notes_read = false` by default.
-  - Release benchmark harness (`desktop/examples/feature_bench.rs`).
+  - Press `Control+Option+D` (customizable in *Home → Screen & Notes*) before or during dictation to annotate directly over any app (`Amber`, `Coral`, `Mint`, `Sky`, `⌘Z` undo, `Esc` done).
+  - Multi-display support on macOS: opens the overlay, shot dock, and Notetaker captures on the screen under the pointer, keeping the dock above the overlay.
+  - Native Windows DXGI/Win32 and Linux X11/Portal/PipeWire capture & overlay implementations (`x11rb` build fix included).
+  - Anti-aliased halo strokes (`0600` pure-Rust PNGs), native macOS draggable thumbnail dock (`NSDraggingSource`), inline Home/History galleries, and full-screen Lightbox zoom.
+- **Local Notetaker with Auto-Screenshots & Dual System Audio (100% local, opt-in):**
+  - New **Notes** tab for continuous offline meeting/lecture recording reusing `capture`, `Segmenter`, and `EngineManager`.
+  - Dual system / meeting audio capture (`desktop/src/system_audio.rs`, opt-in `notetaker_system_audio = false`): macOS 14.2+ CoreAudio Process Tap (`NSAudioCaptureUsageDescription` declared in `Info.plist`) with virtual loopback fallback, Windows WASAPI loopback, and Linux PipeWire/PulseAudio `.monitor` source.
+  - Separate mic and system-audio segmenters with an RMS speaker-bleed gate for **`Me`** / **`Remote`** labels in Notes and Markdown exports.
+  - Deterministic visual change detector (`desktop/src/visual_diff.rs`) with `64×36` luma tile MAD + 64-bit `dHash`, stability gating, and perceptual deduplication.
+  - Inline transcript-aligned screenshots, **My thoughts** editor, **Screenshots** gallery, Lightbox, Markdown + `_assets/` export, optional macOS 26 local summaries, and gated CLI `--notes`, IPC (`notes_list`, `note_get`, `last_draw`), and MCP tools (`cadence_list_notes`, `cadence_get_note`).
+- **General Media File Transcription & Subtitles:**
+  - Extended local file transcription beyond 16 kHz mono WAV to `.mp3`, `.m4a`, `.mp4`, `.mov`, `.aac`, `.flac`, `.ogg`, `.opus`, `.webm`, `.mkv` using macOS `afconvert` with `ffmpeg` streaming fallback (checks `/opt/homebrew/bin` and `/usr/local/bin` on macOS for Finder-launched apps).
+  - Exports to `.srt`, `.vtt`, `.md`, `.txt`, and `.json` in both the app and CLI (`--transcribe FILE --engine MODEL [--format ...]`).
+- **Engine Vocabulary Bias Hints (Nano MLX):**
+  - Zero-allocation BPE prefix-trie logit biasing (`crates/cadence-nano/src/bias.rs`, `β = 2.0`) fed from `dictionary.toml` targets and workspace vocabulary (capped at 64 terms / 48 chars), plus Python engine host `vocabulary` hint handling fix.
+- **Spoken Dev Syntax (opt-in, pure Rust):**
+  - Deterministic formatter (`desktop/src/dev_syntax.rs`) gated behind `settings.dev_syntax = false` covering casing directives, CLI flags, files/paths/emails, code symbols, and hex colors while preserving `raw_text` in history.
+- **Explicit "Learn Correction" in History:**
+  - Word-level LCS diff extractor (`desktop/src/learn.rs`) suggests 1–3 word substitutions only after explicit user confirmation (`Learn` / `Dismiss`), with a `dictionary.toml` parse-failure guard so corrupted files are never silently overwritten.
+- **Per-App Privacy Blacklist:**
+  - Default-blocks password managers and private browser windows (plus user-added apps): pauses wake word, skips history/notes, and blocks AI rewrites.
+- **Wake Word Enrollment & Bundling:**
+  - Bundles `hey_cadence.onnx` and adds 60-second in-app few-shot custom wake-phrase enrollment.
+- **Verified Auto-Updater & Package Manifests:**
+  - Built-in SHA-256 verified update checker (`--check-update`, opt-in background check) plus Homebrew Cask, Winget, Scoop, AUR, and Flatpak manifest templates & CI generator (`packaging/`, `desktop/scripts/gen_manifests.py`).
+- **Quantization Holdout Evals:**
+  - Published Q3/Q2/Q1 holdout benchmark results in [`docs/quant_report.md`](docs/quant_report.md) and `results/quant_*.{json,jsonl}`, removing stale `v0.1`/Q4 reports.
 
-### Privacy & Performance
-- Added `NSScreenCaptureUsageDescription` to `desktop/Info.plist`; never prompts macOS Screen Recording automatically (`CGPreflightScreenCaptureAccess()` preflight only).
-- `draw_enabled`, `notetaker_enabled`, and `allow_notes_read` default to `false`.
-- Zero idle overhead: no background capture timers or overlays run when inactive; all 16 UI screens verify `0.0` idle redraw damage in `every_tab_draws_then_rests`.
-- Binary delta: `+379.7 KiB` (`25,402,064 B` -> `25,790,880 B`) with `0 B` of additional ML models and zero new crates in `Cargo.lock`.
+### Fixed
+- **Linux startup crash:** Switched `tray-icon` to the `ksni` backend and removed GTK from `Cargo.lock`.
+- **Linux Draw overlay build:** Fixed `x11rb::COPY_DEPTH_FROM_PARENT` type in `desktop/src/draw_overlay.rs`.
+- **Windows field insertion (experimental):** Added opt-in Windows UI Automation typing (`CADENCE_EXPERIMENTAL_INSERT=1`) with browser rich-text support and longer confirmation windows.
+- **System audio & macOS permissions:** Fixed `StreamResampler::push_into` buffer loss, matched CoreAudio tap device by UID, added `NSAudioCaptureUsageDescription`, and resolved Homebrew `ffmpeg` outside `PATH`.
+- **Draw capture:** Fixed click-through (`setIgnoresMouseEvents(false)`), screen-recording settings fallback when macOS won't re-prompt, and multi-display pointer-screen selection.
+
+### Privacy & Known Limits
+- **Private by default:** `draw_enabled`, `notetaker_enabled`, `notetaker_system_audio`, `allow_notes_read`, `dev_syntax`, automatic update checks, and Windows experimental insert all default to `false`.
+- **macOS vs Win/Linux testing:** Draw, Notes, system audio, and the auto-updater are verified on macOS; Windows and Linux have passed CI/automated tests, with native desktop hardware verification still pending.
+- **Portable Q3 builds:** The `228 MB` portable Windows/Linux Q3 bundles have not been rebuilt for `v0.3.0` yet (`v0.3.0` installers download the `335 MB` Q4 GGUF model on first use; `v0.2.2` portable Q3 builds still work).
+- **Deferred:** Opt-in local/BYOK LLM Modes, cross-OS selection rewrites, and automatic active-repo context remain on the [roadmap](docs/future-scope.md).
 
 ## [0.2.2] - 2026-12-17
 - Redesigned Threshold desktop UI with live words on Home, settings on Home, and macOS notch stop button.
 - Added 228 MB text-only portable Nano Q3 GGUF builds for Windows and Linux x64 (`6.48%` 14-language FLEURS average).
 - Added opt-in English writing styles, filler/false-start cleanup, macOS selection rewrites, quiet-speech gain boost, Bluetooth audio-glitch recovery, and local WAV / stdin CLI transcription (`--transcribe`).
+- Shipped the `heycadence.xyz` product site with in-browser WebGPU Nano Q3 playground.
+
+## [0.2.1] - 2026-12-14
+- Privacy-by-default onboarding (history, audio saving, wake word, commands, clipboard variables, and external controls default off).
+- Verified complete-clip audio saving, original-text restoration on retry preview, retired legacy cache cleanup, and [Apple Silicon validation report](docs/v0.2.1.md).
+
+## [0.2.0] - 2026-12-13
+- Custom dictionary, voice snippets, workspace vocabulary overlay, searchable local history with WAV replay, and timed WAV retention.
+- Compact Nano Q3 MLX (219 MB), idle auto-sleep/pre-wake, digital-silence guards, and SHA-256 verification/repair.
+- Non-destructive clipboard, cross-OS insertion, media ducking/auto-pause, modifier-only PTT, CLI & `SIGUSR1/2`, local IPC, and standalone `cadence-mcp`.

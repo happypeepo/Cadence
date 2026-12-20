@@ -409,7 +409,7 @@ function Runtime() {
           ]}
         />
       </div>
-      <Method files={['results/step2_report.md', 'docs/plan.md', 'README.md']}>
+      <Method files={['results/step2_report.md', 'docs/archive/plan.md', 'README.md']}>
         <p>
           Q4 English, German, Spanish and Japanese, ten each. MLX scored 5.42% error at 348–355 MB RSS, GGUF
           5.34% at 391–403 MB. Separately Q3 GGUF on M4 CPU had a 721 ms median over 50 English clips. Idle-gap

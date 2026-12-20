@@ -6,31 +6,32 @@
 
 Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or say **"hey cadence"**, speak, and text types straight into any app. Nothing leaves your computer.
 
-![v0.2.2](https://img.shields.io/badge/release-v0.2.2-0969da)
+![v0.3.0](https://img.shields.io/badge/release-v0.3.0-0969da)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Win%20%7C%20Linux-2da44e)
 ![Languages](https://img.shields.io/badge/languages-14-6e7781)
 ![Offline](https://img.shields.io/badge/privacy-100%25%20offline-8250df)
 ![License](https://img.shields.io/badge/license-PolyForm%20NC%201.0-bf8700)
 
-[Download](#download--quick-start) · [Highlights](#highlights-v022) · [Benchmarks](#benchmarks) · [Compare](#cadence-vs-wispr-flow-vs-superwhisper) · [How it works](#how-it-works)
+[Download](#download--quick-start) · [Highlights](#highlights-v030) · [Benchmarks](#benchmarks) · [Compare](#cadence-vs-wispr-flow-vs-superwhisper) · [How it works](#how-it-works)
 
 </div>
 
 > [!NOTE]
-> **Status (`v0.2.2` public preview):** Apple Silicon macOS is verified end-to-end (ad hoc signed, no Apple notarization). Windows x64 and Linux x64 builds are unsigned; packaged Q3 helpers matched the benchmark transcript in a Linux x64 container and under Wine, with native desktop and microphone testing still pending. See the [earlier v0.2.1 test report](docs/v0.2.1.md) and [build instructions](CONTRIBUTING.md).
+> **Status (`v0.3.0` public preview):** Apple Silicon macOS is verified end-to-end (ad hoc signed, no Apple notarization). Windows x64 and Linux x64 builds are unsigned; Draw, Notes, system audio, and the updater have passed CI/automated tests there, with native desktop hardware verification still pending. See the [changelog](CHANGELOG.md), [earlier v0.2.1 test report](docs/v0.2.1.md), and [build instructions](CONTRIBUTING.md).
 
 ## Download & Quick Start
 
 <p>
-  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.2.2/Cadence_0.2.2_aarch64.dmg"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-0969da?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS Apple Silicon .dmg" /></a>
-  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.2.2/Cadence-0.2.2-Q3-Windows-x64.zip"><img src="https://img.shields.io/badge/Windows_x64_Q3_Portable-.zip-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 Q3 portable .zip" /></a>
-  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.2.2/Cadence-0.2.2-Q3-Linux-x64.tar.gz"><img src="https://img.shields.io/badge/Linux_x64_Q3_Portable-.tar.gz-555555?style=for-the-badge&logo=linux&logoColor=white" alt="Download Linux x64 Q3 portable .tar.gz" /></a>
-  &nbsp;<a href="https://github.com/happypeepo/Cadence/releases/tag/v0.2.2">All v0.2.2 release assets →</a>
+  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.3.0/Cadence_0.3.0_aarch64.dmg"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-0969da?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS Apple Silicon .dmg" /></a>
+  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.3.0/cadence-desktop_0.3.0_x64-setup.exe"><img src="https://img.shields.io/badge/Windows_x64-.exe-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 installer" /></a>
+  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.3.0/cadence-desktop_0.3.0_amd64.deb"><img src="https://img.shields.io/badge/Ubuntu_%2F_Debian_x64-.deb-E95420?style=for-the-badge&logo=ubuntu&logoColor=white" alt="Download Ubuntu/Debian .deb" /></a>
+  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.3.0/Cadence_0.3.0_x86_64-linux.tar.gz"><img src="https://img.shields.io/badge/Linux_x64-.tar.gz-555555?style=for-the-badge&logo=linux&logoColor=white" alt="Download Linux x64 tarball" /></a>
+  &nbsp;<a href="https://github.com/happypeepo/Cadence/releases/tag/v0.3.0">All v0.3.0 release assets →</a>
 </p>
 
 - **macOS 26 (Apple Silicon, default):** Apple SpeechAnalyzer (`apple-speech`) — **0 MB** download, **~100 MB** RAM, 9 languages.
 - **macOS (Apple Silicon, optional / pre-26 default):** [Cohere Transcribe Nano 3-bit MLX GPU](https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit) (`nano-q3`) — **219 MB** once, **~280 MB** RAM (`297 MB` peak), all 14 languages.
-- **Windows & Linux (x64, portable Q3):** [Cohere Transcribe Nano `Q3_K_M` text-only GGUF CPU](https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit-gguf) — **228 MB** bundled, all 14 languages. Extract to a private writable folder and run `Start Cadence Q3.cmd` (Windows) or `./start-cadence-q3.sh` (Linux). Keep launch-at-login off so Cadence uses the portable profile ([checksums](https://github.com/happypeepo/Cadence/releases/download/v0.2.2/Cadence-0.2.2-Q3.sha256) · [portable manifest](tools/gguf-q3/q3.toml) · [build guide](tools/gguf-q3/README.md)).
+- **Windows & Linux (x64, `v0.3.0` installers):** Download the **335 MB** Nano Q4 GGUF speech model on first use. The **228 MB** portable `Q3_K_M` bundles (`v0.2.2`, [checksums](https://github.com/happypeepo/Cadence/releases/download/v0.2.2/Cadence-0.2.2-Q3.sha256) · [portable manifest](tools/gguf-q3/q3.toml) · [build guide](tools/gguf-q3/README.md)) remain available and still work until updated for `v0.3.x`.
 
 **Get started:**
 - **Talk:** Hold **Alt+Space** (Option+Space on macOS, or switch to a bare modifier like **Right ⌥**, **Fn**, or **Caps Lock** in Settings), or enable **"hey cadence"** wake word. Press `Esc` anytime to cancel, or use **Try dictation** inside the app to practice without saving to history.
@@ -50,11 +51,11 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 
 </details>
 
-## Highlights (v0.2.2)
+## Highlights (v0.3.0)
 
-- ✨ **New in v0.2.2:** Redesigned app with live words as you speak and settings on Home, more dependable text insertion on Mac, recordings that survive brief Bluetooth audio glitches, opt-in writing styles and filler removal, and WAV transcription in the app or with `--transcribe FILE --engine nano-q3`.
+- ✨ **New in v0.3.0:** Cadence Draw (multi-display macOS + Win/Linux overlays), Local Notetaker with auto-screenshots and opt-in dual system-audio `Me`/`Remote` labels, general media transcription (`.mp3`/`.mp4`/`.mov`/`.mkv`/`.flac`/`.ogg`/`.webm` → `.srt`/`.vtt`/`.md`/`.json`), Nano MLX BPE prefix-trie bias hints, opt-in spoken dev syntax, explicit History Learn Correction, bundled `hey_cadence.onnx` + 60s custom wake-word enrollment, per-app privacy blacklist, SHA-256 verified auto-updater & package manifests, Linux `ksni` startup crash fix, and opt-in Windows UIA field insertion.
 - 🖋️ **Cadence Draw (opt-in):** Circle anything on your screen while speaking (`⌃⌥D`) to attach crisp, contrast-halo annotated crops directly beside your dictation — ready to drag out from the macOS dock or paste into any app, 100% locally.
-- 📝 **Local Notetaker with Auto-Screenshots (opt-in):** Record continuous timestamped notes in the **Notes** tab with a zero-ML perceptual change detector (`64×36` tile MAD + 64-bit `dHash`, `< 0.1%` CPU at 0.5 Hz) that captures slide and screen-share changes inline beneath your transcript, with click-to-zoom lightbox, Markdown + asset export, macOS 26 local summaries, and gated `--notes` / MCP access.
+- 📝 **Local Notetaker with Auto-Screenshots (opt-in):** Record continuous timestamped notes in the **Notes** tab with a zero-ML perceptual change detector (`64×36` tile MAD + 64-bit `dHash`, `< 0.1%` CPU at 0.5 Hz) that captures slide and screen-share changes inline beneath your transcript, with dual system-audio `Me`/`Remote` labels, click-to-zoom lightbox, Markdown + asset export, macOS 26 local summaries, and gated `--notes` / MCP access.
 - ⚡ **Zero-downtime engine hot-swap & idle sleep:** `EngineManager` supervises Apple SpeechAnalyzer, 3-bit MLX GPU (`219 MB`), and 3-bit GGUF CPU (`228 MB`) hosts with SHA-256 verification, bounded MLX/GGUF idle caches, and configurable **idle auto-sleep** (default 5 min: drops host RAM/GPU to **0 MB** and wakes in **~690 ms** while you speak).
 - 🎤 **Hands-free & voice commands:** `"hey cadence"` wake word, Silero VAD + Smart Turn v3 endpointing, pause-based segmentation, and local English voice commands (with destructive editing/sending commands disabled).
 - 📖 **Custom dictionary & snippets:** `< 1 ms` word-boundary replacements in `dictionary.toml`, template snippets (`{{date}}`, `{{iso_date}}`, `{{time}}`, `{{clipboard}}` when enabled), and an in-memory workspace vocabulary overlay.
@@ -161,20 +162,23 @@ flowchart LR
 - **OS & IPC:** `NSPasteboardItem` / Win32 / Wayland (`wl-copy` + `wtype`/`ydotool`/`dotool`), CoreAudio / WASAPI / PipeWire ducking, `cadence-notch`, `0600` socket JSON-RPC & optional standalone `cadence-mcp`
 
 ```text
-desktop/              Cross-platform Rust app (audio, VAD, wake word, UI, paste, IPC)
-crates/cadence-nano/  Rust MLX engine host (Apple Silicon GPU)
+desktop/              Cross-platform Rust app (audio, VAD, wake word, Draw, Notetaker, UI, paste, IPC)
+crates/cadence-nano/  Rust MLX engine host (Apple Silicon GPU, BPE bias hints)
 crates/cadence-gguf/  Rust GGUF engine host (Windows / Linux CPU)
 crates/cadence-mcp/   Optional standalone stdio MCP server & IDE plugin installer
 crates/cadence-notch/ macOS notch recording indicator
 apple/                Swift SpeechAnalyzer host (macOS 26)
+web/                  Next.js product site (heycadence.xyz) & WebGPU Q3 playground
+packaging/            Homebrew, Winget, Scoop, AUR, and Flatpak manifests
 integrations/         Claude Code, Antigravity, Cursor, Codex CLI, Raycast bundles
-tools/gguf-q3/        228 MB text-only Nano Q3 GGUF packaging & portable manifest
-bench/ & results/     Step 1/2 benchmarks, public ESB/FLEURS runner, chart generator
+tools/                Portable Q3 GGUF packaging (tools/gguf-q3/) & Linux container test
+bench/ & results/     Public ESB/FLEURS runner, quantization evals, chart generator
 models.toml           Engine manifest (pinned Hub revisions + SHA-256)
-docs/                 Architecture, roadmap, v0.2.1 report, Q3 700-clip CSV, SVG charts
+CHANGELOG.md          Full release history through v0.3.0
+docs/                 Roadmap, quantization report, Q3 700-clip CSV, v0.2.1 report, archive/
 ```
 
-Full decisions and roadmap: [`docs/plan.md`](docs/plan.md) · [`docs/v0.2-plan.md`](docs/v0.2-plan.md) · [`docs/future-scope.md`](docs/future-scope.md)
+Full decisions and roadmap: [`docs/future-scope.md`](docs/future-scope.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`docs/archive/plan.md`](docs/archive/plan.md) · [`docs/archive/v0.2-plan.md`](docs/archive/v0.2-plan.md)
 
 </details>
 

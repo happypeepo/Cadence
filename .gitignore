@@ -1,10 +1,10 @@
+.DS_Store
 .venv/
 __pycache__/
 *.pyc
 .pytest_cache/
 models/
 results/*/
-!results/step1_report.md
 logs/
 data/
 fixtures/
