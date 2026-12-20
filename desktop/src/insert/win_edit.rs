@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use super::DeliveryError;
+use super::{validate_selection_replace, DeliveryError, MAX_SELECTION_BYTES};
 use windows::core::{Error, Result};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
@@ -36,7 +36,9 @@ pub struct Target(u64);
 
 enum Job {
     Capture { id: u64, window: isize },
+    CaptureSelection { id: u64, window: isize, reply: Sender<Option<String>> },
     Deliver { id: u64, text: String, state: Arc<AtomicU8>, reply: Sender<std::result::Result<(), DeliveryError>> },
+    Replace { id: u64, expected: String, text: String, state: Arc<AtomicU8>, reply: Sender<std::result::Result<(), DeliveryError>> },
 }
 
 struct Field {
@@ -65,9 +67,35 @@ fn worker() -> &'static Sender<Job> {
             for job in rx {
                 match job {
                     Job::Capture { id, window } => latest = capture(&automation, window).map(|field| (id, field)),
+                    Job::CaptureSelection { id, window, reply } => {
+                        let text = capture(&automation, window).and_then(|field| {
+                            let text = read_selection(&field).ok()?;
+                            if text.trim().is_empty()
+                                || text.len() > MAX_SELECTION_BYTES
+                                || foreground() != Some(window)
+                            {
+                                return None;
+                            }
+                            latest = Some((id, field));
+                            Some(text)
+                        });
+                        if text.is_none() {
+                            latest = None;
+                        }
+                        let _ = reply.send(text);
+                    }
                     Job::Deliver { id, text, state, reply } => {
                         let result = match latest.take() {
                             Some((captured, field)) if captured == id => type_into(&automation, &field, &text, &state),
+                            _ => Err(DeliveryError::Unavailable),
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Job::Replace { id, expected, text, state, reply } => {
+                        let result = match latest.take() {
+                            Some((captured, field)) if captured == id => {
+                                replace_into(&automation, &field, &expected, &text, &state)
+                            }
                             _ => Err(DeliveryError::Unavailable),
                         };
                         let _ = reply.send(result);
@@ -236,18 +264,89 @@ fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
-pub fn capture_target() -> Option<Target> {
+fn read_selection(field: &Field) -> Result<String> {
+    unsafe { Ok(field.selection.GetText(MAX_SELECTION_BYTES as i32 + 1)?.to_string()) }
+}
+
+fn replace_into(
+    automation: &IUIAutomation2,
+    field: &Field,
+    expected: &str,
+    text: &str,
+    state: &AtomicU8,
+) -> std::result::Result<(), DeliveryError> {
+    let now = focused(automation, field.window).map_err(|_| DeliveryError::Changed)?;
+    let same = same_place(automation, field, &now).unwrap_or(false);
+    let current = read_selection(&now).unwrap_or_default();
+    validate_selection_replace(same, &current, expected)?;
+    type_into(automation, field, text, state)
+}
+
+fn experimental_enabled() -> bool {
+    !cfg!(test)
+        && std::env::var_os("CADENCE_EXPERIMENTAL_INSERT").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+}
+
+fn next_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    if cfg!(test)
-        || std::env::var_os("CADENCE_EXPERIMENTAL_INSERT").as_deref()
-            != Some(std::ffi::OsStr::new("1"))
-    {
+    NEXT.fetch_add(1, SeqCst)
+}
+
+pub fn capture_target() -> Option<Target> {
+    if !experimental_enabled() {
         return None;
     }
     let window = foreground()?;
-    let id = NEXT.fetch_add(1, SeqCst);
+    let id = next_id();
     worker().send(Job::Capture { id, window }).ok()?;
     Some(Target(id))
+}
+
+pub(crate) fn capture_selection() -> Option<(Target, String)> {
+    if !experimental_enabled() {
+        return None;
+    }
+    let window = foreground()?;
+    let id = next_id();
+    let (reply, result) = channel();
+    worker()
+        .send(Job::CaptureSelection { id, window, reply })
+        .ok()?;
+    let text = result.recv_timeout(DEADLINE).ok().flatten()?;
+    Some((Target(id), text))
+}
+
+pub(crate) fn replace_selection(
+    target: &Target,
+    expected_original: &str,
+    replacement: &str,
+) -> std::result::Result<(), DeliveryError> {
+    if !experimental_enabled()
+        || replacement.trim().is_empty()
+        || replacement.len() > MAX_SELECTION_BYTES
+        || replacement.chars().any(char::is_control)
+    {
+        return Err(DeliveryError::Unavailable);
+    }
+    let (reply, result) = channel();
+    let state = Arc::new(AtomicU8::new(WAITING));
+    worker()
+        .send(Job::Replace {
+            id: target.0,
+            expected: expected_original.into(),
+            text: replacement.into(),
+            state: state.clone(),
+            reply,
+        })
+        .map_err(|_| DeliveryError::Unavailable)?;
+    result.recv_timeout(DEADLINE).unwrap_or_else(|_| {
+        // Once abandoned, the worker can no longer start typing.
+        Err(match state.compare_exchange(WAITING, ABANDONED, SeqCst, SeqCst) {
+            Ok(_) => DeliveryError::Unavailable,
+            Err(_) => DeliveryError::Uncertain,
+        })
+    })
 }
 
 pub(super) fn deliver(target: &Target, text: &str) -> std::result::Result<(), DeliveryError> {

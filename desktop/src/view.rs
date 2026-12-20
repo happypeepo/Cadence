@@ -253,38 +253,36 @@ fn error(ui: &mut Ui<'_>, text: &str) {
 fn draw_tools(app: &mut Cadence, ui: &mut Ui<'_>) {
     ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
         let busy = app.tools.active.is_some() || app.session.is_some();
+        let mut waiting = false;
+        card(ui, "Rewrite text in another app", |ui| waiting = crate::rewrite::controls(app, ui));
+        if waiting { return; }
         #[cfg(target_os = "macos")]
-        {
-            let mut waiting = false;
-            card(ui, "Rewrite text in another app", |ui| waiting = crate::rewrite::controls(app, ui));
-            if waiting { return; }
-            card(ui, "Rewrite text here", |ui| {
-                ui.text("Uses Apple Intelligence on this Mac, so it needs macOS 26. Check names and meaning before you copy.").muted();
-                if app.tools.selection.is_none() {
-                    ui.textarea(&mut app.tools.source).placeholder("Paste text to edit").multiline(4).w_fill();
-                    if ui.button("Use last dictation").disabled(busy || app.last.is_none()).small().clicked() {
-                        app.tools.source = app.last.as_ref().unwrap().text.clone();
-                    }
+        card(ui, "Rewrite text here", |ui| {
+            ui.text("Uses Apple Intelligence on this Mac, so it needs macOS 26. Check names and meaning before you copy.").muted();
+            if app.tools.selection.is_none() {
+                ui.textarea(&mut app.tools.source).placeholder("Paste text to edit").multiline(4).w_fill();
+                if ui.button("Use last dictation").disabled(busy || app.last.is_none()).small().clicked() {
+                    app.tools.source = app.last.as_ref().unwrap().text.clone();
                 }
-                ui.text_input(&mut app.tools.task).placeholder("What should change?").w_fill();
-                ui.row().gap(6).children(|ui| {
-                    for (label, task) in [("Clean", "Correct grammar and remove fillers."), ("Shorten", "Make concise."), ("Bullets", "Organize into bullet points."), ("Email", "Format as a professional email.")] {
-                        if ui.button(label).small().disabled(busy).clicked() { app.tools.task = task.into(); }
-                    }
-                });
-                ui.row().gap(8).children(|ui| {
-                    if main_button(ui, "Preview rewrite", !(busy || app.tools.source.is_empty() || app.tools.task.is_empty())) {
-                        app.start_tool(true);
-                    }
-                    if app.session.as_ref().is_some_and(|s| matches!(s.output, Output::Instruction)) {
-                        if ui.button("Finish instruction").clicked() { app.stop_dictation(); }
-                        if ui.button("Discard instruction").clicked() { app.cancel_dictation(); }
-                    } else if ui.button("Speak instruction").disabled(busy || app.can_start(app.settings.language.as_deref()).is_err()).clicked() {
-                        app.begin(crate::UtteranceSource::Hotkey, app.settings.language.clone(), Output::Instruction);
-                    }
-                });
+            }
+            ui.text_input(&mut app.tools.task).placeholder("What should change?").w_fill();
+            ui.row().gap(6).children(|ui| {
+                for (label, task) in [("Clean", "Correct grammar and remove fillers."), ("Shorten", "Make concise."), ("Bullets", "Organize into bullet points."), ("Email", "Format as a professional email.")] {
+                    if ui.button(label).small().disabled(busy).clicked() { app.tools.task = task.into(); }
+                }
             });
-        }
+            ui.row().gap(8).children(|ui| {
+                if main_button(ui, "Preview rewrite", !(busy || app.tools.source.is_empty() || app.tools.task.is_empty())) {
+                    app.start_tool(true);
+                }
+                if app.session.as_ref().is_some_and(|s| matches!(s.output, Output::Instruction)) {
+                    if ui.button("Finish instruction").clicked() { app.stop_dictation(); }
+                    if ui.button("Discard instruction").clicked() { app.cancel_dictation(); }
+                } else if ui.button("Speak instruction").disabled(busy || app.can_start(app.settings.language.as_deref()).is_err()).clicked() {
+                    app.begin(crate::UtteranceSource::Hotkey, app.settings.language.clone(), Output::Instruction);
+                }
+            });
+        });
         card(ui, "Turn a recording into text", |ui| {
             ui.text("Supports WAV, MP3, M4A, MP4, MOV, FLAC, OGG, WebM, and MKV (non-WAV formats use afconvert or ffmpeg). Uses Cadence’s speech and the language you picked on Home.").muted();
             ui.row().w_fill().gap(8).children(|ui| {
@@ -296,16 +294,13 @@ fn draw_tools(app: &mut Cadence, ui: &mut Ui<'_>) {
         });
         if app.tools.active.is_some() && ui.button("Cancel job").clicked() { app.tools.cancel(); }
         if !app.tools.status.is_empty() { ui.text(&app.tools.status).muted(); }
-        #[cfg(target_os = "macos")]
         let selected = app.tools.selection.is_some();
-        #[cfg(not(target_os = "macos"))]
-        let selected = false;
         if (selected && !busy) || !app.tools.result.is_empty() {
             card(ui, "Result", |ui| {
-                #[cfg(target_os = "macos")]
                 if selected && !busy {
                     ui.textarea(&mut app.tools.result).placeholder("The new text will appear here").multiline(5).w_fill();
-                    let invalid = app.tools.result.trim().is_empty() || app.tools.result.len() > 6000
+                    let invalid = app.tools.result.trim().is_empty()
+                        || app.tools.result.len() > crate::insert::MAX_SELECTION_BYTES
                         || app.tools.result == app.tools.source;
                     if main_button(ui, "Confirm replacement…", !invalid) {
                         app.arm_rewrite(true);
@@ -815,25 +810,29 @@ fn advanced_settings(app: &mut Cadence, ui: &mut Ui<'_>, next: &mut crate::Setti
     let styles = crate::writing::STYLES.map(|(s, label)| (s, capital(label)));
     card(ui, "Writing", |ui| {
         choice(ui, "Writing style", "", &mut next.style, &styles);
-        #[cfg(target_os = "macos")]
-        {
-            next.profiles.retain(|id, style| {
-                let mut keep = true;
-                ui.key(id, |ui| setting(ui, id, "", |ui| {
-                    ui.select(style, &styles).w(CONTROL_WIDTH - 40.0).aria_label(format_args!("Writing style in {id}"));
-                    keep = !icon_button(ui, IconName::Close, &format!("Remove {id}"), true);
-                }));
-                keep
-            });
-            ui.row().w_fill().gap(8).children(|ui| {
-                ui.text_input(&mut app.profile_id).placeholder("A different style for one app, e.g. com.apple.Notes").w_fill();
-                let id = app.profile_id.trim();
-                if ui.button("Add").aria_label("Add a style for this app").disabled(!id.contains('.') || id.len() > 255 || id.contains(char::is_whitespace)).clicked() {
-                    next.profiles.entry(id.into()).or_insert(next.style);
-                    app.profile_id.clear();
-                }
-            });
-        }
+        next.profiles.retain(|id, style| {
+            let mut keep = true;
+            ui.key(id, |ui| setting(ui, id, "", |ui| {
+                ui.select(style, &styles).w(CONTROL_WIDTH - 40.0).aria_label(format_args!("Writing style in {id}"));
+                keep = !icon_button(ui, IconName::Close, &format!("Remove {id}"), true);
+            }));
+            keep
+        });
+        ui.row().w_fill().gap(8).children(|ui| {
+            let placeholder = if cfg!(target_os = "macos") {
+                "A different style for one app, e.g. com.apple.Notes"
+            } else if cfg!(windows) {
+                "A different style for one app, e.g. Code.exe"
+            } else {
+                "A different style for one app, e.g. slack"
+            };
+            ui.text_input(&mut app.profile_id).placeholder(placeholder).w_fill();
+            let id = app.profile_id.trim();
+            if ui.button("Add").aria_label("Add a style for this app").disabled(id.is_empty() || id.len() > 255 || id.contains(char::is_whitespace)).clicked() {
+                next.profiles.entry(id.into()).or_insert(next.style);
+                app.profile_id.clear();
+            }
+        });
         toggle(ui, "Fix days and times", "Experimental. “Meet at two, actually three” becomes “meet at three”.", &mut next.correct_times);
         toggle(ui, "Remove fillers", "Pick English as your language to use this.", &mut next.remove_fillers);
         toggle(ui, "Remove false starts", "Pick English as your language. Snippets and replacements are left alone.", &mut next.remove_restarts);

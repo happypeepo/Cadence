@@ -1,6 +1,6 @@
 //! Experimental AT-SPI delivery. Only a unique, focused plain entry in the active
 //! frame is eligible. Use unique bus names, not application names or window titles.
-use super::DeliveryError;
+use super::{validate_selection_replace, DeliveryError, MAX_SELECTION_BYTES};
 use atspi_common::{Role, State, StateSet};
 use std::time::{Duration, Instant};
 use zbus::{
@@ -23,6 +23,7 @@ struct Snapshot {
     field: Node,
     caret: i32,
     length: i32,
+    selection: Option<(i32, i32)>,
 }
 
 fn proxy<'a>(bus: &'a Connection, node: &'a Node, interface: &'static str) -> Option<Proxy<'a>> {
@@ -33,6 +34,10 @@ fn proxy<'a>(bus: &'a Connection, node: &'a Node, interface: &'static str) -> Op
 }
 
 fn focused(bus: &Connection) -> Option<Snapshot> {
+    focused_at(bus, false)
+}
+
+fn focused_at(bus: &Connection, with_selection: bool) -> Option<Snapshot> {
     let start = Instant::now();
     let root = Proxy::new(
         bus,
@@ -95,7 +100,22 @@ fn focused(bus: &Connection) -> Option<Snapshot> {
             let selections: i32 = t.call("GetNSelections", &()).ok()?;
             let caret: i32 = t.get_property("CaretOffset").ok()?;
             let length: i32 = t.get_property("CharacterCount").ok()?;
-            if selections != 0 || caret < 0 || caret > length {
+            let selection = if with_selection {
+                if selections != 1 {
+                    return None;
+                }
+                let (start, end): (i32, i32) = t.call("GetSelection", &(0i32,)).ok()?;
+                if start < 0 || end <= start || end > length {
+                    return None;
+                }
+                Some((start, end))
+            } else {
+                if selections != 0 {
+                    return None;
+                }
+                None
+            };
+            if caret < 0 || caret > length {
                 return None;
             }
             found = Some(Snapshot {
@@ -103,6 +123,7 @@ fn focused(bus: &Connection) -> Option<Snapshot> {
                 field: node.clone(),
                 caret,
                 length,
+                selection,
             });
         } else {
             let children: Vec<Node> = p.call("GetChildren", &()).ok()?;
@@ -123,11 +144,23 @@ fn focused(bus: &Connection) -> Option<Snapshot> {
     let t = proxy(bus, &target.field, TEXT)?;
     let caret: i32 = t.get_property("CaretOffset").ok()?;
     let selections: i32 = t.call("GetNSelections", &()).ok()?;
+    let selection = if with_selection {
+        if selections != 1 {
+            return None;
+        }
+        let range: (i32, i32) = t.call("GetSelection", &(0i32,)).ok()?;
+        Some(range)
+    } else {
+        if selections != 0 {
+            return None;
+        }
+        None
+    };
     let state: StateSet = proxy(bus, &target.field, ACCESSIBLE)?
         .call("GetState", &())
         .ok()?;
     if caret != target.caret
-        || selections != 0
+        || selection != target.selection
         || !state.contains(State::Focused | State::Editable | State::Enabled)
         || start.elapsed() > TIMEOUT
     {
@@ -137,7 +170,7 @@ fn focused(bus: &Connection) -> Option<Snapshot> {
     Some(target)
 }
 
-pub fn capture_target() -> Option<Target> {
+fn connect_atspi() -> Option<Connection> {
     if cfg!(test)
         || std::env::var_os("CADENCE_EXPERIMENTAL_INSERT").as_deref()
             != Some(std::ffi::OsStr::new("1"))
@@ -156,13 +189,75 @@ pub fn capture_target() -> Option<Target> {
     if !address.starts_with("unix:") || address.contains(';') {
         return None;
     }
-    let bus = Builder::address(address.as_str())
+    Builder::address(address.as_str())
         .ok()?
         .method_timeout(TIMEOUT)
         .build()
-        .ok()?;
+        .ok()
+}
+
+fn read_selection(bus: &Connection, field: &Node, start: i32, end: i32) -> Option<String> {
+    if start < 0 || end <= start || (end - start) as usize > MAX_SELECTION_BYTES {
+        return None;
+    }
+    let t = proxy(bus, field, TEXT)?;
+    let text: String = t.call("GetText", &(start, end)).ok()?;
+    (!text.trim().is_empty() && text.len() <= MAX_SELECTION_BYTES).then_some(text)
+}
+
+pub fn capture_target() -> Option<Target> {
+    let bus = connect_atspi()?;
     let snapshot = focused(&bus)?;
     Some(Target { bus, snapshot })
+}
+
+pub(crate) fn capture_selection() -> Option<(Target, String)> {
+    let bus = connect_atspi()?;
+    let snapshot = focused_at(&bus, true)?;
+    let (start, end) = snapshot.selection?;
+    let text = read_selection(&bus, &snapshot.field, start, end)?;
+    if focused_at(&bus, true).as_ref()? != &snapshot {
+        return None;
+    }
+    Some((Target { bus, snapshot }, text))
+}
+
+pub(crate) fn replace_selection(
+    target: &Target,
+    expected_original: &str,
+    replacement: &str,
+) -> Result<(), DeliveryError> {
+    let s = &target.snapshot;
+    if replacement.trim().is_empty()
+        || replacement.len() > MAX_SELECTION_BYTES
+        || replacement.chars().any(char::is_control)
+    {
+        return Err(DeliveryError::Unavailable);
+    }
+    let (start, end) = s.selection.ok_or(DeliveryError::Unavailable)?;
+    let current = focused_at(&target.bus, true);
+    let same_field = current.as_ref() == Some(s);
+    let current_sel = current
+        .as_ref()
+        .and_then(|cur| {
+            let (cs, ce) = cur.selection?;
+            read_selection(&target.bus, &cur.field, cs, ce)
+        })
+        .unwrap_or_default();
+    validate_selection_replace(same_field, &current_sel, expected_original)?;
+    let editable = proxy(&target.bus, &s.field, "org.a11y.atspi.EditableText")
+        .ok_or(DeliveryError::Unavailable)?;
+    let deleted: zbus::Result<bool> = editable.call("DeleteText", &(start, end));
+    if !matches!(deleted, Ok(true)) {
+        return Err(DeliveryError::Uncertain);
+    }
+    let inserted: zbus::Result<bool> =
+        editable.call("InsertText", &(start, replacement, replacement.len() as i32));
+    if matches!(inserted, Ok(true)) {
+        Ok(())
+    } else {
+        Err(DeliveryError::Uncertain)
+    }
 }
 
 pub(super) fn deliver(target: &Target, text: &str) -> Result<(), DeliveryError> {

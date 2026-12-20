@@ -37,10 +37,48 @@ pub use macos::{
 // disconnected until they can validate a specific destination.
 #[cfg(target_os = "linux")]
 mod atspi;
+#[cfg(target_os = "linux")]
+pub(crate) use atspi::{capture_selection, replace_selection};
 #[cfg(test)]
 mod linux;
 #[cfg(windows)]
 mod win_edit;
+#[cfg(windows)]
+pub(crate) use win_edit::{capture_selection, replace_selection};
+
+pub(crate) const MAX_SELECTION_BYTES: usize = 6_000;
+
+pub(crate) fn active_app_id() -> Option<String> {
+    crate::privacy::focused_app_info().and_then(|i| i.app_id)
+}
+
+pub(crate) fn validate_selection_replace(
+    same_field: bool,
+    current_sel: &str,
+    expected: &str,
+) -> Result<(), DeliveryError> {
+    if expected.is_empty() || expected.len() > MAX_SELECTION_BYTES {
+        return Err(DeliveryError::Unavailable);
+    }
+    if !same_field || current_sel != expected {
+        return Err(DeliveryError::Changed);
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub(crate) fn capture_selection() -> Option<(Target, String)> {
+    None
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub(crate) fn replace_selection(
+    _target: &Target,
+    _expected_original: &str,
+    _replacement: &str,
+) -> Result<(), DeliveryError> {
+    Err(DeliveryError::Unavailable)
+}
 
 #[cfg(not(target_os = "macos"))]
 mod manual {
@@ -112,5 +150,33 @@ mod tests {
         assert!(super::capture_target().is_none());
         assert!(super::insert("hello").is_err());
         assert!(super::clipboard_text().is_none());
+    }
+
+    #[test]
+    fn selection_guard_rejects_empty_oversized_or_changed_selection() {
+        use super::{validate_selection_replace, DeliveryError, MAX_SELECTION_BYTES};
+
+        assert_eq!(MAX_SELECTION_BYTES, 6_000);
+        assert_eq!(
+            validate_selection_replace(true, "hello", "hello"),
+            Ok(())
+        );
+        assert_eq!(
+            validate_selection_replace(true, "", ""),
+            Err(DeliveryError::Unavailable)
+        );
+        let oversized = "a".repeat(MAX_SELECTION_BYTES + 1);
+        assert_eq!(
+            validate_selection_replace(true, &oversized, &oversized),
+            Err(DeliveryError::Unavailable)
+        );
+        assert_eq!(
+            validate_selection_replace(false, "hello", "hello"),
+            Err(DeliveryError::Changed)
+        );
+        assert_eq!(
+            validate_selection_replace(true, "hello world", "hello"),
+            Err(DeliveryError::Changed)
+        );
     }
 }

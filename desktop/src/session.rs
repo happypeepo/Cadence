@@ -46,6 +46,26 @@ impl Session {
     }
 }
 
+pub(crate) fn resolve_profile_style(
+    profiles: &std::collections::BTreeMap<String, writing::Style>,
+    app_id: Option<&str>,
+    default: writing::Style,
+) -> writing::Style {
+    let Some(app_id) = app_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return default;
+    };
+    profiles
+        .get(app_id)
+        .copied()
+        .or_else(|| {
+            profiles
+                .iter()
+                .find(|(k, _)| k.trim().eq_ignore_ascii_case(app_id))
+                .map(|(_, &style)| style)
+        })
+        .unwrap_or(default)
+}
+
 impl Cadence {
     pub fn listening(&self) -> bool {
         self.session
@@ -88,12 +108,18 @@ impl Cadence {
             && privacy_hit.is_none()
             && !matches!(output, Output::Practice | Output::Instruction);
         let style = self.settings.style;
-        #[cfg(target_os = "macos")]
         let style = if !self.settings.profiles.is_empty()
             && matches!(source, UtteranceSource::Hotkey | UtteranceSource::WakeWord)
-            && matches!(output, Output::Insert(_)) {
-            insert::bundle_id().and_then(|id| self.settings.profiles.get(&id).copied()).unwrap_or(style)
-        } else { style };
+            && matches!(output, Output::Insert(_))
+        {
+            resolve_profile_style(
+                &self.settings.profiles,
+                insert::active_app_id().as_deref(),
+                style,
+            )
+        } else {
+            style
+        };
         self.session = Some(Session {
             style, started: Instant::now(), stopped: None, closed_ms: None,
             id,
@@ -739,6 +765,41 @@ mod tests {
                 true,
             ),
             "git rebase -i"
+        );
+    }
+
+    #[test]
+    fn app_style_override_resolves_case_insensitively_across_os_app_ids() {
+        use std::collections::BTreeMap;
+
+        let mut profiles = BTreeMap::new();
+        profiles.insert("com.apple.Mail".to_string(), writing::Style::Standard);
+        profiles.insert("Code.exe".to_string(), writing::Style::Verbatim);
+        profiles.insert("Slack".to_string(), writing::Style::Casual);
+
+        assert_eq!(
+            resolve_profile_style(&profiles, Some("com.apple.mail"), writing::Style::Original),
+            writing::Style::Standard
+        );
+        assert_eq!(
+            resolve_profile_style(&profiles, Some("code.exe"), writing::Style::Original),
+            writing::Style::Verbatim
+        );
+        assert_eq!(
+            resolve_profile_style(&profiles, Some("slack"), writing::Style::Original),
+            writing::Style::Casual
+        );
+        assert_eq!(
+            resolve_profile_style(&profiles, Some("unknown.app"), writing::Style::Lowercase),
+            writing::Style::Lowercase
+        );
+        assert_eq!(
+            resolve_profile_style(&profiles, None, writing::Style::Lowercase),
+            writing::Style::Lowercase
+        );
+        assert_eq!(
+            resolve_profile_style(&profiles, Some("   "), writing::Style::Lowercase),
+            writing::Style::Lowercase
         );
     }
 }

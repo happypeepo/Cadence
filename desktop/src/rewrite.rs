@@ -3,6 +3,24 @@ use super::*;
 
 const TTL: Duration = Duration::from_secs(20);
 
+pub(crate) fn shortcut_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Control + Option + R"
+    } else {
+        "Ctrl + Alt + R"
+    }
+}
+
+pub(crate) fn capture_error_message() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Select editable text (up to 6,000 bytes) and check Accessibility permission."
+    } else if cfg!(windows) {
+        "Select editable text (up to 6,000 bytes) and set CADENCE_EXPERIMENTAL_INSERT=1."
+    } else {
+        "Select editable text (up to 6,000 bytes), enable AT-SPI, and set CADENCE_EXPERIMENTAL_INSERT=1."
+    }
+}
+
 impl Cadence {
     pub(super) fn arm_rewrite(&mut self, replace: bool) {
         if let Some(m) = privacy::is_ai_blocked(&self.settings) {
@@ -23,7 +41,7 @@ impl Cadence {
                 .is_some_and(|m| m.register(key).is_ok())
         {
             self.tools.status =
-                "Control + Option + R unavailable. Check your shortcut settings.".into();
+                format!("{} unavailable. Check your shortcut settings.", shortcut_label());
             return;
         }
         let start = Instant::now();
@@ -93,9 +111,7 @@ impl Cadence {
                     self.tools.status =
                         "Selection captured. Review or edit a preview before replacing.".into();
                 }
-                None => self.tools.status =
-                    "Select editable text (up to 6,000 bytes) and check Accessibility permission."
-                        .into(),
+                None => self.tools.status = capture_error_message().into(),
             }
             self.focus_main_window(app);
         }
@@ -110,9 +126,15 @@ pub(super) fn controls(app: &mut Cadence, ui: &mut cpui::Ui<'_>) -> bool {
             return false;
         }
         ui.text(if replace {
-            "Return to the unchanged selection. Control + Option + R replaces it once."
+            format!(
+                "Return to the unchanged selection. {} replaces it once.",
+                shortcut_label()
+            )
         } else {
-            "Select text in the original app. Press Control + Option + R to bring it here."
+            format!(
+                "Select text in the original app. Press {} to bring it here.",
+                shortcut_label()
+            )
         });
         ui.text(format_args!(
             "{} seconds left",
@@ -160,5 +182,16 @@ mod tests {
         assert!(app.rewrite_key.is_some());
         app.handle_state(Msg::RewriteExpired(start));
         assert!(app.rewrite_key.is_none());
+    }
+
+    #[test]
+    fn rewrite_copy_uses_platform_shortcut_label() {
+        let label = shortcut_label();
+        if cfg!(target_os = "macos") {
+            assert_eq!(label, "Control + Option + R");
+        } else {
+            assert_eq!(label, "Ctrl + Alt + R");
+        }
+        assert!(capture_error_message().contains("6,000 bytes"));
     }
 }
