@@ -2,6 +2,8 @@
 
 Manual pass/fail matrix for native **Windows x64** and **Linux x64 (X11 + Wayland)** verification before cutting a release.
 
+> Looking for the full **8-group contributor testing suite** and automated CLI smoke harness? See [`docs/testing/README.md`](../docs/testing/README.md), [`docs/testing/windows-linux-suite.md`](../docs/testing/windows-linux-suite.md), and [`tools/testing/run_smoke.py`](testing/run_smoke.py).
+
 Record the exact build commit, OS version, desktop environment / display server, and audio stack for each run.
 
 | Field | Windows x64 | Linux X11 | Linux Wayland |
