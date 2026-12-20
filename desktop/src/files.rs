@@ -37,12 +37,42 @@ fn format_ts(seconds: f64, decimal: char) -> String {
     format!("{h:02}:{m:02}:{s:02}{decimal}{ms:03}")
 }
 
+const MAX_FFMPEG_STDERR_BYTES: u64 = 8 * 1024;
+
+fn normalize_cue_lines(text: &str) -> String {
+    text.trim()
+        .split(['\n', '\r'])
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Sanitizes cue text for SubRip (`.srt`): normalizes line endings, collapses blank lines,
+/// and replaces `-->` so cue blocks cannot split or spoof timing lines.
+/// Keeps `<`, `>`, and `&` literal because SRT players do not consistently decode HTML entities.
+pub fn escape_srt_text(text: &str) -> String {
+    let mut out = normalize_cue_lines(text);
+    while out.contains("-->") {
+        out = out.replace("-->", "->");
+    }
+    out
+}
+
+/// Sanitizes cue text for WebVTT (`.vtt`): normalizes lines, neutralizes `-->`,
+/// and escapes `&`, `<`, and `>` per the WebVTT specification.
+pub fn escape_vtt_text(text: &str) -> String {
+    escape_srt_text(text)
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 /// SubRip (`.srt`) subtitle export from timed transcript segments.
 pub fn format_srt(segments: &[TimedSegment]) -> String {
     let mut out = String::new();
     let mut idx = 1usize;
     for seg in segments {
-        let text = seg.text.trim();
+        let text = escape_srt_text(&seg.text);
         if text.is_empty() {
             continue;
         }
@@ -60,7 +90,7 @@ pub fn format_srt(segments: &[TimedSegment]) -> String {
 pub fn format_vtt(segments: &[TimedSegment]) -> String {
     let mut out = String::from("WEBVTT\n\n");
     for seg in segments {
-        let text = seg.text.trim();
+        let text = escape_vtt_text(&seg.text);
         if text.is_empty() {
             continue;
         }
@@ -113,20 +143,46 @@ impl Drop for TempWavReader {
 }
 
 struct FfmpegStreamReader {
-    child: Child,
+    child: Option<Child>,
     stdout: ChildStdout,
+    stderr_thread: Option<std::thread::JoinHandle<String>>,
 }
 
 impl Read for FfmpegStreamReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.stdout.read(buf)
+        let n = self.stdout.read(buf)?;
+        if n == 0 {
+            if let Some(mut child) = self.child.take() {
+                let status = child.wait()?;
+                let stderr_msg = self
+                    .stderr_thread
+                    .take()
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
+                if !status.success() {
+                    let detail = stderr_msg.trim();
+                    let msg = if detail.is_empty() {
+                        format!("ffmpeg failed ({status})")
+                    } else {
+                        format!("ffmpeg failed ({status}): {detail}")
+                    };
+                    return Err(std::io::Error::other(msg));
+                }
+            }
+        }
+        Ok(n)
     }
 }
 
 impl Drop for FfmpegStreamReader {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(handle) = self.stderr_thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -205,25 +261,54 @@ fn decode_with_afconvert(path: &Path) -> Result<Box<dyn Read>> {
     }
 }
 
+fn ffmpeg_install_message() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Install ffmpeg (e.g. `brew install ffmpeg`) to transcribe non-16kHz WAV or audio/video files (.mp3, .m4a, .mp4, .mov, .flac, .ogg, .webm, .mkv)"
+    } else if cfg!(target_os = "windows") {
+        "Install ffmpeg (e.g. `winget install Gyan.FFmpeg`) to transcribe non-16kHz WAV or audio/video files (.mp3, .m4a, .mp4, .mov, .flac, .ogg, .webm, .mkv)"
+    } else {
+        "Install ffmpeg (e.g. `sudo apt install ffmpeg` on Ubuntu/Debian) to transcribe non-16kHz WAV or audio/video files (.mp3, .m4a, .mp4, .mov, .flac, .ogg, .webm, .mkv)"
+    }
+}
+
+fn spawn_ffmpeg_command(mut cmd: Command) -> Result<FfmpegStreamReader> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            let ctx = if e.kind() == std::io::ErrorKind::NotFound {
+                ffmpeg_install_message()
+            } else {
+                "Failed to run ffmpeg"
+            };
+            anyhow::Error::new(e).context(ctx)
+        })?;
+    let stdout = child.stdout.take().context("ffmpeg stdout unavailable")?;
+    let stderr_thread = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.by_ref().take(MAX_FFMPEG_STDERR_BYTES).read_to_end(&mut buf);
+            // Keep draining past the cap so ffmpeg cannot block on a full stderr pipe.
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    });
+    Ok(FfmpegStreamReader { child: Some(child), stdout, stderr_thread })
+}
+
 fn decode_with_ffmpeg(path: &Path) -> Result<Box<dyn Read>> {
     // An app opened from Finder gets PATH=/usr/bin:/bin:/usr/sbin:/sbin, which misses Homebrew.
     let ffmpeg = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
         .into_iter()
         .find(|p| cfg!(target_os = "macos") && Path::new(p).is_file())
         .unwrap_or("ffmpeg");
-    let mut child = Command::new(ffmpeg)
-        .args(["-v", "error", "-nostdin", "-i"])
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-v", "error", "-nostdin", "-i"])
         .arg(path)
-        .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context(
-            "Install ffmpeg to transcribe non-16kHz WAV or audio/video files (.mp3, .m4a, .mp4, .mov, .flac, .ogg)",
-        )?;
-    let stdout = child.stdout.take().context("ffmpeg stdout unavailable")?;
-    Ok(Box::new(FfmpegStreamReader { child, stdout }))
+        .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]);
+    Ok(Box::new(spawn_ffmpeg_command(cmd)?))
 }
 
 /// Opens a local audio/video file as a 16 kHz mono signed 16-bit PCM stream.
@@ -436,5 +521,66 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         // 0.1 s at 16 kHz mono s16le ≈ 3200 bytes.
         assert!(pcm.len() >= 2800 && pcm.len() <= 3600, "unexpected decoded byte len {}", pcm.len());
+    }
+
+    #[test]
+    fn ffmpeg_nonzero_exit_propagates_error_instead_of_partial_success() {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            r#"printf '\x00\x00\x00\x00'; echo "truncated moov atom" >&2; exit 1"#,
+        ]);
+        let reader = spawn_ffmpeg_command(cmd).unwrap();
+        let err = stream(reader, |_| Ok(())).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("truncated moov atom"), "missing stderr in error: {msg}");
+        assert!(msg.contains("ffmpeg failed"), "missing status context in error: {msg}");
+    }
+
+    #[test]
+    fn missing_ffmpeg_returns_actionable_install_error() {
+        let cmd = Command::new("/nonexistent/cadence-missing-ffmpeg-binary");
+        let err = spawn_ffmpeg_command(cmd).err().expect("missing binary must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("Install ffmpeg"), "missing install guidance: {msg}");
+        assert!(!msg.contains("Empty audio"), "must not report Empty audio: {msg}");
+        #[cfg(target_os = "macos")]
+        assert!(msg.contains("brew install ffmpeg"), "missing macOS install hint: {msg}");
+        #[cfg(target_os = "linux")]
+        assert!(msg.contains("sudo apt install ffmpeg"), "missing Linux install hint: {msg}");
+    }
+
+    #[test]
+    fn format_srt_and_vtt_escape_special_sequences() {
+        let raw = "Line 1 <tag> & a --> b\r\n\r\nLine 2\n\nLine 3 ---> end";
+        assert_eq!(
+            escape_srt_text(raw),
+            "Line 1 <tag> & a -> b\nLine 2\nLine 3 -> end"
+        );
+        assert_eq!(
+            escape_vtt_text(raw),
+            "Line 1 &lt;tag&gt; &amp; a -&gt; b\nLine 2\nLine 3 -&gt; end"
+        );
+
+        let segs = vec![
+            TimedSegment { start_s: 0.0, end_s: 2.0, text: raw.into() },
+            TimedSegment { start_s: 2.0, end_s: 3.0, text: " \r\n\n ".into() },
+        ];
+        let srt = format_srt(&segs);
+        let srt_body = srt.split_once('\n').unwrap().1.split_once('\n').unwrap().1;
+        assert!(srt_body.contains("Line 1 <tag> & a -> b\nLine 2\nLine 3 -> end\n\n"));
+        assert!(!srt_body.contains("-->"));
+        assert!(!srt_body.contains("\n\nLine"));
+        assert!(!srt.contains("\n2\n"));
+
+        let vtt = format_vtt(&segs);
+        assert!(vtt.starts_with("WEBVTT\n\n"));
+        let vtt_body = vtt.split_once("00:00:00.000 --> 00:00:02.000\n").unwrap().1;
+        assert!(vtt_body.contains("Line 1 &lt;tag&gt; &amp; a -&gt; b\nLine 2\nLine 3 -&gt; end\n\n"));
+        assert!(!vtt_body.contains("-->"));
+        assert!(!vtt_body.contains('<'));
+        assert!(!vtt_body.contains(" & "));
+        assert!(!vtt_body.contains("\n\nLine"));
+        assert!(!vtt.contains("00:00:02.000 --> 00:00:03.000"));
     }
 }

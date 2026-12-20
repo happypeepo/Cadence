@@ -286,9 +286,9 @@ fn draw_tools(app: &mut Cadence, ui: &mut Ui<'_>) {
             });
         }
         card(ui, "Turn a recording into text", |ui| {
-            ui.text("Works with 16 kHz mono WAV files. Uses Cadence’s speech and the language you picked on Home.").muted();
+            ui.text("Supports WAV, MP3, M4A, MP4, MOV, FLAC, OGG, WebM, and MKV (non-WAV formats use afconvert or ffmpeg). Uses Cadence’s speech and the language you picked on Home.").muted();
             ui.row().w_fill().gap(8).children(|ui| {
-                ui.text_input(&mut app.tools.path).placeholder("Full path to a WAV file").w_fill();
+                ui.text_input(&mut app.tools.path).placeholder("Full path to an audio or video file").w_fill();
                 if ui.button("Transcribe").disabled(busy || app.tools.path.is_empty()).clicked() {
                     app.start_tool(false);
                 }
@@ -315,11 +315,12 @@ fn draw_tools(app: &mut Cadence, ui: &mut Ui<'_>) {
                     if !selected { ui.text(&app.tools.result).selectable(); }
                     if ui.button("Copy result").clicked() { ui.copy_text(&app.tools.result); }
                     ui.row().w_fill().gap(8).children(|ui| {
-                        ui.text_input(&mut app.tools.save_path).placeholder("New file path ending in .txt, .md or .json").w_fill();
+                        ui.text_input(&mut app.tools.save_path).placeholder("New file path ending in .txt, .md, .srt, .vtt or .json").w_fill();
                         if ui.button("Save as new file").clicked() {
                             app.tools.status = match app.tools.export() { Ok(()) => "Saved".into(), Err(e) => format!("{e:#}") };
                         }
                     });
+                    ui.text(".srt and .vtt cue timings are approximate 6–30 s segment boundaries.").muted();
                 }
             });
         }
