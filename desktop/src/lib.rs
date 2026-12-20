@@ -14,7 +14,6 @@ pub mod draw;
 pub mod draw_overlay;
 mod writing;
 mod tools;
-#[cfg(target_os = "macos")]
 mod rewrite;
 pub mod commands;
 pub mod dictionary;
@@ -236,7 +235,6 @@ pub enum EngineState {
 pub(crate) enum Msg {
     FileProgress(Arc<AtomicBool>, f64),
     ToolDone(Arc<AtomicBool>, Result<files::FileTranscript, String>),
-    #[cfg(target_os = "macos")]
     RewriteExpired(Instant),
     GlobalKey(u32, bool),
     Hotkey(bool),
@@ -708,7 +706,6 @@ pub struct Cadence {
     tray: Option<TrayIcon>,
     last_tray: Option<(&'static str, &'static str)>,
     hotkeys: Option<GlobalHotKeyManager>,
-    #[cfg(target_os = "macos")]
     rewrite_key: Option<(HotKey, Instant, bool)>,
     hotkey: Option<HotKey>,
     notch: Rc<RefCell<Option<Notch>>>,
@@ -866,7 +863,6 @@ impl Cadence {
             tray: None,
             last_tray: None,
             hotkeys: None,
-            #[cfg(target_os = "macos")]
             rewrite_key: None,
             hotkey: None,
             notch: Rc::new(RefCell::new(None)),
@@ -1025,7 +1021,6 @@ impl Cadence {
                 }
                 let manager = self.hotkeys.as_ref().ok_or("global hotkeys unavailable")?;
                 let key = HotKey::from_str(&acc).map_err(|e| format!("{acc}: {e}"))?;
-                #[cfg(target_os = "macos")]
                 if self.rewrite_key.is_some_and(|(k, _, _)| k.id() == key.id()) {
                     return Err("Finish selection capture before assigning this shortcut.".into());
                 }
@@ -1557,7 +1552,6 @@ impl Cadence {
         if self.hotkey.is_some_and(|k| k.id() == key.id()) {
             return Err("Draw shortcut cannot match the dictation shortcut.".into());
         }
-        #[cfg(target_os = "macos")]
         if self.rewrite_key.is_some_and(|(k, _, _)| k.id() == key.id()) {
             return Err("Draw shortcut conflicts with selection rewrite shortcut.".into());
         }
@@ -2439,7 +2433,6 @@ impl Cadence {
                 let _ = reply.send(Ok(json!({ "ok": true })));
             }
             Msg::Ipc(method, reply) => self.handle_ipc(method, reply),
-            #[cfg(target_os = "macos")]
             Msg::GlobalKey(id, pressed) if self.rewrite_key.is_some_and(|(key,_,_)| key.id() == id) => {
                 if pressed { self.rewrite_shortcut(app); }
             }
@@ -2762,7 +2755,6 @@ impl Cadence {
             }
             Msg::ToolDone(job, result) => self.tools.update(job, result),
             Msg::Menu(_) | Msg::Ipc(_, _) => {}
-            #[cfg(target_os = "macos")]
             Msg::RewriteExpired(start) => {
                 if self.rewrite_key.is_some_and(|(_, active, _)| active == start) {
                     self.disarm_rewrite();
@@ -3789,7 +3781,6 @@ impl App for Cadence {
         while let Ok(msg) = self.rx.try_recv() {
             self.handle(msg, app);
         }
-        #[cfg(target_os = "macos")]
         if self.rewrite_key.is_some() && (self.tab != Tab::Tools || self.session.is_some()) {
             self.disarm_rewrite();
         }

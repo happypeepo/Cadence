@@ -5,7 +5,6 @@ use std::io::Write;
 
 #[derive(Default)]
 pub(super) struct Tools {
-    #[cfg(target_os = "macos")]
     pub selection: Option<(insert::Target, String)>,
     pub path: String,
     pub source: String,
@@ -122,7 +121,6 @@ impl Cadence {
             self.tools.status = "Enter an absolute path to a local audio or video file".into();
             return;
         }
-        #[cfg(target_os = "macos")]
         if !rewrite { self.tools.selection = None; }
         let job = Arc::new(AtomicBool::new(false));
         let send = self.send();
