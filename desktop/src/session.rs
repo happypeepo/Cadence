@@ -421,7 +421,11 @@ impl Cadence {
         let local = !external && matches!(s.output, Output::Insert(_));
         let empty = last.text.trim().is_empty();
         if !empty && local && self.settings.commands {
-            match commands::parse_with_options(&last.text, s.language.as_deref(), &[]) {
+            match commands::parse_with_options(
+                &last.text,
+                s.language.as_deref(),
+                &self.settings.custom_commands,
+            ) {
                 Some(Command::StopListening) => {
                     let mut next = self.settings.clone();
                     next.wake_word = false;

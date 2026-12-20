@@ -250,6 +250,94 @@ fn error(ui: &mut Ui<'_>, text: &str) {
     ui.text(capital(text)).text_color(danger);
 }
 
+fn custom_triggers(
+    app: &mut Cadence,
+    ui: &mut Ui<'_>,
+    rules: &mut Vec<crate::commands::CustomCommand>,
+) {
+    use crate::commands::{CustomAction, CustomCommand};
+
+    let mut remove = None;
+    for (i, rule) in rules.iter().enumerate() {
+        let action = match &rule.action {
+            CustomAction::StopListening => "Stop listening".to_string(),
+            CustomAction::SwitchLanguage(Some(code)) => {
+                format!("Switch to {}", language_name(code).unwrap_or(code))
+            }
+            CustomAction::SwitchLanguage(None) => "Switch to Auto".to_string(),
+        };
+        let note = match rule.language.as_deref() {
+            Some(code) => format!("{action} · {}", language_name(code).unwrap_or(code)),
+            None => format!("{action} · Any language"),
+        };
+        ui.key(i, |ui| {
+            setting(ui, &rule.phrase, &note, |ui| {
+                if icon_button(ui, IconName::Close, &format!("Remove custom trigger {}", rule.phrase), true) {
+                    remove = Some(i);
+                }
+            });
+        });
+    }
+    if let Some(i) = remove {
+        rules.remove(i);
+    }
+
+    let mut targets = Vec::with_capacity(crate::LANGUAGES.len() + 1);
+    targets.push((None, "Auto"));
+    let mut scopes = Vec::with_capacity(crate::LANGUAGES.len() + 1);
+    scopes.push((None, "Any language"));
+    for code in crate::LANGUAGES {
+        let label = language_name(code).unwrap_or(code);
+        targets.push((Some(code.to_string()), label));
+        scopes.push((Some(code.to_string()), label));
+    }
+
+    ui.text("Custom triggers").muted().text_sm();
+    ui.row().w_fill().gap(8).children(|ui| {
+        ui.text_input(&mut app.custom_cmd_phrase)
+            .placeholder("Trigger phrase (e.g. take a break)")
+            .w_fill();
+        let phrase = app.custom_cmd_phrase.trim();
+        let duplicate = rules.iter().any(|r| {
+            r.phrase.eq_ignore_ascii_case(phrase) && r.language == app.custom_cmd_scope
+        });
+        if ui
+            .button("Add")
+            .aria_label("Add custom voice trigger")
+            .disabled(phrase.is_empty() || duplicate || phrase.len() > 120)
+            .clicked()
+        {
+            let action = if app.custom_cmd_switch {
+                CustomAction::SwitchLanguage(app.custom_cmd_target.clone())
+            } else {
+                CustomAction::StopListening
+            };
+            rules.push(CustomCommand {
+                phrase: phrase.to_string(),
+                action,
+                language: app.custom_cmd_scope.clone(),
+            });
+            app.custom_cmd_phrase.clear();
+        }
+    });
+    ui.row().w_fill().gap(8).children(|ui| {
+        ui.select(
+            &mut app.custom_cmd_switch,
+            &[(false, "Stop listening"), (true, "Switch language")],
+        )
+        .w(156.0)
+        .aria_label("Custom trigger action");
+        if app.custom_cmd_switch {
+            ui.select(&mut app.custom_cmd_target, &targets)
+                .w(140.0)
+                .aria_label("Target language");
+        }
+        ui.select(&mut app.custom_cmd_scope, &scopes)
+            .w(148.0)
+            .aria_label("Language scope");
+    });
+}
+
 fn draw_tools(app: &mut Cadence, ui: &mut Ui<'_>) {
     ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
         let busy = app.tools.active.is_some() || app.session.is_some();
@@ -315,7 +403,7 @@ fn draw_tools(app: &mut Cadence, ui: &mut Ui<'_>) {
                             app.tools.status = match app.tools.export() { Ok(()) => "Saved".into(), Err(e) => format!("{e:#}") };
                         }
                     });
-                    ui.text(".srt and .vtt cue timings are approximate 6–30 s segment boundaries.").muted();
+                    ui.text(".srt and .vtt cues align to speech when Silero VAD is installed (otherwise approximate 6–30 s segment boundaries).").muted();
                 }
             });
         }
@@ -871,6 +959,9 @@ fn advanced_settings(app: &mut Cadence, ui: &mut Ui<'_>, next: &mut crate::Setti
             }
         });
         toggle(ui, "Voice commands", "Only switches language or turns off wake listening.", &mut next.commands);
+        if next.commands {
+            custom_triggers(app, ui, &mut next.custom_commands);
+        }
     });
     card(ui, "Sound and startup", |ui| {
         toggle(ui, "Sound cues", "", &mut next.sound_cues);

@@ -241,7 +241,7 @@ fn main() {
     // 2. Visual-diff 30-scenario accuracy & latency benchmark (1920x1080 frames)
     println!("\n=== NOTETAKER VISUAL-DIFF BENCHMARK (30 scenarios, 1920x1080) ===");
     let slides: Vec<RgbaImage> = (0..5).map(|k| make_slide_rgba(1920, 1080, k)).collect();
-    let mut det = ChangeDetector::new(CaptureSensitivity::Balanced, 120);
+    let mut det = ChangeDetector::new(CaptureSensitivity::Balanced, Some(120));
 
     // Initial baseline slide 0 at t=0
     let mut probe_us = Vec::new();

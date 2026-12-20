@@ -40,6 +40,8 @@ pub struct Settings {
     pub hotkey: String,
     pub mode: Mode,
     pub commands: bool,
+    #[serde(default)]
+    pub custom_commands: Vec<crate::commands::CustomCommand>,
     pub style: crate::writing::Style,
     pub profiles: std::collections::BTreeMap<String, crate::writing::Style>,
     #[serde(default, alias = "quiet_gain")]
@@ -103,6 +105,7 @@ impl Default for Settings {
             hotkey: default_hotkey().into(),
             mode: Mode::Hold,
             commands: false,
+            custom_commands: Vec::new(),
             style: Default::default(),
             profiles: Default::default(),
             whisper_mode: false,
@@ -525,6 +528,30 @@ mod tests {
         let serialized = serde_json::to_value(&migrated).unwrap();
         assert_eq!(serialized["whisper_mode"], true);
         assert!(serialized.get("quiet_gain").is_none());
+    }
+
+    #[test]
+    fn custom_commands_round_trip_and_default_empty() {
+        use crate::commands::{CustomAction, CustomCommand};
+
+        let older: Settings = serde_json::from_str(r#"{"schema_version":1,"commands":true}"#).unwrap();
+        assert!(older.custom_commands.is_empty());
+
+        let mut s = Settings::default();
+        s.custom_commands = vec![
+            CustomCommand {
+                phrase: "take a break".into(),
+                action: CustomAction::StopListening,
+                language: None,
+            },
+            CustomCommand {
+                phrase: "french mode".into(),
+                action: CustomAction::SwitchLanguage(Some("fr".into())),
+                language: Some("en".into()),
+            },
+        ];
+        let json = serde_json::to_vec(&s).unwrap();
+        assert_eq!(Settings::parse(&json).unwrap(), s);
     }
 
     #[test]
