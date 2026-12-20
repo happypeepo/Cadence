@@ -3,6 +3,8 @@
 //! Only entire normalized utterances match a command, so ordinary dictation containing command
 //! phrases (e.g. "add a new line and then type best regards") is never intercepted.
 
+use serde::{Deserialize, Serialize};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     NewLine,
@@ -16,14 +18,679 @@ pub enum Command {
     SwitchLanguage(Option<String>),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CustomAction {
+    StopListening,
+    SwitchLanguage(Option<String>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomCommand {
+    pub phrase: String,
+    pub action: CustomAction,
+    pub language: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Cmd {
+    NewLine,
+    NewParagraph,
+    DeleteThat,
+    Undo,
+    SelectLastSentence,
+    CapitalizeThat,
+    StopListening,
+    Send,
+}
+
+impl Cmd {
+    fn into_command(self) -> Command {
+        match self {
+            Cmd::NewLine => Command::NewLine,
+            Cmd::NewParagraph => Command::NewParagraph,
+            Cmd::DeleteThat => Command::DeleteThat,
+            Cmd::Undo => Command::Undo,
+            Cmd::SelectLastSentence => Command::SelectLastSentence,
+            Cmd::CapitalizeThat => Command::CapitalizeThat,
+            Cmd::StopListening => Command::StopListening,
+            Cmd::Send => Command::Send,
+        }
+    }
+}
+
+struct LangCommands {
+    code: &'static str,
+    commands: &'static [(&'static str, Cmd)],
+    switch_prefixes: &'static [&'static str],
+    switch_suffixes: &'static [&'static str],
+    names: &'static [(&'static str, Option<&'static str>)],
+}
+
+const LANG_COMMANDS: &[LangCommands] = &[
+    LangCommands {
+        code: "en",
+        commands: &[
+            ("new line", Cmd::NewLine),
+            ("newline", Cmd::NewLine),
+            ("new paragraph", Cmd::NewParagraph),
+            ("delete that", Cmd::DeleteThat),
+            ("scratch that", Cmd::DeleteThat),
+            ("undo", Cmd::Undo),
+            ("undo that", Cmd::Undo),
+            ("select last sentence", Cmd::SelectLastSentence),
+            ("capitalize that", Cmd::CapitalizeThat),
+            ("capitalise that", Cmd::CapitalizeThat),
+            ("stop listening", Cmd::StopListening),
+            ("stop dictation", Cmd::StopListening),
+            ("send", Cmd::Send),
+        ],
+        switch_prefixes: &["switch to "],
+        switch_suffixes: &[],
+        names: &[
+            ("arabic", Some("ar")),
+            ("german", Some("de")),
+            ("greek", Some("el")),
+            ("english", Some("en")),
+            ("spanish", Some("es")),
+            ("french", Some("fr")),
+            ("italian", Some("it")),
+            ("japanese", Some("ja")),
+            ("korean", Some("ko")),
+            ("dutch", Some("nl")),
+            ("polish", Some("pl")),
+            ("portuguese", Some("pt")),
+            ("vietnamese", Some("vi")),
+            ("chinese", Some("zh")),
+            ("mandarin", Some("zh")),
+            ("mandarin chinese", Some("zh")),
+            ("auto", None),
+            ("automatic", None),
+            ("detect automatically", None),
+            ("auto detect", None),
+            ("auto-detect", None),
+        ],
+    },
+    LangCommands {
+        code: "ar",
+        commands: &[
+            ("سطر جديد", Cmd::NewLine),
+            ("فقرة جديدة", Cmd::NewParagraph),
+            ("احذف ذلك", Cmd::DeleteThat),
+            ("امسح ذلك", Cmd::DeleteThat),
+            ("تراجع", Cmd::Undo),
+            ("تراجع عن ذلك", Cmd::Undo),
+            ("حدد الجملة الأخيرة", Cmd::SelectLastSentence),
+            ("حرف كبير", Cmd::CapitalizeThat),
+            ("توقف عن الاستماع", Cmd::StopListening),
+            ("إيقاف الإملاء", Cmd::StopListening),
+            ("أوقف الإملاء", Cmd::StopListening),
+            ("إرسال", Cmd::Send),
+            ("أرسل", Cmd::Send),
+        ],
+        switch_prefixes: &["التبديل إلى ", "تبديل إلى ", "تحويل إلى ", "انتقل إلى "],
+        switch_suffixes: &[],
+        names: &[
+            ("العربية", Some("ar")),
+            ("الألمانية", Some("de")),
+            ("اليونانية", Some("el")),
+            ("الإنجليزية", Some("en")),
+            ("الإسبانية", Some("es")),
+            ("الفرنسية", Some("fr")),
+            ("الإيطالية", Some("it")),
+            ("اليابانية", Some("ja")),
+            ("الكورية", Some("ko")),
+            ("الهولندية", Some("nl")),
+            ("البولندية", Some("pl")),
+            ("البرتغالية", Some("pt")),
+            ("الفيتنامية", Some("vi")),
+            ("الصينية", Some("zh")),
+            ("تلقائي", None),
+            ("التلقائي", None),
+            ("auto", None),
+        ],
+    },
+    LangCommands {
+        code: "de",
+        commands: &[
+            ("neue zeile", Cmd::NewLine),
+            ("neuer absatz", Cmd::NewParagraph),
+            ("neuen absatz", Cmd::NewParagraph),
+            ("lösche das", Cmd::DeleteThat),
+            ("das löschen", Cmd::DeleteThat),
+            ("streich das", Cmd::DeleteThat),
+            ("rückgängig", Cmd::Undo),
+            ("mach das rückgängig", Cmd::Undo),
+            ("letzten satz auswählen", Cmd::SelectLastSentence),
+            ("wähle den letzten satz", Cmd::SelectLastSentence),
+            ("großschreiben", Cmd::CapitalizeThat),
+            ("groß schreiben", Cmd::CapitalizeThat),
+            ("hör auf zuzuhören", Cmd::StopListening),
+            ("aufhören zuzuhören", Cmd::StopListening),
+            ("diktat stoppen", Cmd::StopListening),
+            ("diktat beenden", Cmd::StopListening),
+            ("senden", Cmd::Send),
+            ("abschicken", Cmd::Send),
+        ],
+        switch_prefixes: &["wechsle zu ", "wechsel zu ", "wechseln zu ", "wechsle auf "],
+        switch_suffixes: &[],
+        names: &[
+            ("arabisch", Some("ar")),
+            ("deutsch", Some("de")),
+            ("griechisch", Some("el")),
+            ("englisch", Some("en")),
+            ("spanisch", Some("es")),
+            ("französisch", Some("fr")),
+            ("italienisch", Some("it")),
+            ("japanisch", Some("ja")),
+            ("koreanisch", Some("ko")),
+            ("niederländisch", Some("nl")),
+            ("polnisch", Some("pl")),
+            ("portugiesisch", Some("pt")),
+            ("vietnamesisch", Some("vi")),
+            ("chinesisch", Some("zh")),
+            ("mandarin", Some("zh")),
+            ("auto", None),
+            ("automatisch", None),
+        ],
+    },
+    LangCommands {
+        code: "el",
+        commands: &[
+            ("νέα γραμμή", Cmd::NewLine),
+            ("νέα παράγραφος", Cmd::NewParagraph),
+            ("διάγραψε αυτό", Cmd::DeleteThat),
+            ("σβήσε αυτό", Cmd::DeleteThat),
+            ("αναίρεση", Cmd::Undo),
+            ("αναίρεσε αυτό", Cmd::Undo),
+            ("επίλεξε την τελευταία πρόταση", Cmd::SelectLastSentence),
+            ("κεφαλαίο", Cmd::CapitalizeThat),
+            ("κάνε κεφαλαίο", Cmd::CapitalizeThat),
+            ("σταμάτα να ακούς", Cmd::StopListening),
+            ("σταμάτησε την υπαγόρευση", Cmd::StopListening),
+            ("διακοπή υπαγόρευσης", Cmd::StopListening),
+            ("αποστολή", Cmd::Send),
+            ("στείλε", Cmd::Send),
+        ],
+        switch_prefixes: &["αλλαγή σε ", "άλλαξε σε "],
+        switch_suffixes: &[],
+        names: &[
+            ("αραβικά", Some("ar")),
+            ("γερμανικά", Some("de")),
+            ("ελληνικά", Some("el")),
+            ("αγγλικά", Some("en")),
+            ("ισπανικά", Some("es")),
+            ("γαλλικά", Some("fr")),
+            ("ιταλικά", Some("it")),
+            ("ιαπωνικά", Some("ja")),
+            ("κορεατικά", Some("ko")),
+            ("ολλανδικά", Some("nl")),
+            ("πολωνικά", Some("pl")),
+            ("πορτογαλικά", Some("pt")),
+            ("βιετναμέζικα", Some("vi")),
+            ("κινεζικά", Some("zh")),
+            ("αυτόματα", None),
+            ("αυτόματο", None),
+            ("auto", None),
+        ],
+    },
+    LangCommands {
+        code: "es",
+        commands: &[
+            ("nueva línea", Cmd::NewLine),
+            ("salto de línea", Cmd::NewLine),
+            ("nuevo párrafo", Cmd::NewParagraph),
+            ("borra eso", Cmd::DeleteThat),
+            ("elimina eso", Cmd::DeleteThat),
+            ("deshacer", Cmd::Undo),
+            ("deshaz eso", Cmd::Undo),
+            ("selecciona la última oración", Cmd::SelectLastSentence),
+            ("selecciona la última frase", Cmd::SelectLastSentence),
+            ("pon mayúscula", Cmd::CapitalizeThat),
+            ("en mayúscula", Cmd::CapitalizeThat),
+            ("deja de escuchar", Cmd::StopListening),
+            ("detener dictado", Cmd::StopListening),
+            ("para el dictado", Cmd::StopListening),
+            ("enviar", Cmd::Send),
+            ("envía", Cmd::Send),
+        ],
+        switch_prefixes: &["cambia a ", "cambiar a ", "pasa a "],
+        switch_suffixes: &[],
+        names: &[
+            ("árabe", Some("ar")),
+            ("alemán", Some("de")),
+            ("griego", Some("el")),
+            ("inglés", Some("en")),
+            ("español", Some("es")),
+            ("francés", Some("fr")),
+            ("italiano", Some("it")),
+            ("japonés", Some("ja")),
+            ("coreano", Some("ko")),
+            ("neerlandés", Some("nl")),
+            ("holandés", Some("nl")),
+            ("polaco", Some("pl")),
+            ("portugués", Some("pt")),
+            ("vietnamita", Some("vi")),
+            ("chino", Some("zh")),
+            ("mandarín", Some("zh")),
+            ("auto", None),
+            ("automático", None),
+        ],
+    },
+    LangCommands {
+        code: "fr",
+        commands: &[
+            ("nouvelle ligne", Cmd::NewLine),
+            ("à la ligne", Cmd::NewLine),
+            ("nouveau paragraphe", Cmd::NewParagraph),
+            ("efface ça", Cmd::DeleteThat),
+            ("supprime ça", Cmd::DeleteThat),
+            ("annule", Cmd::Undo),
+            ("annuler", Cmd::Undo),
+            ("annule ça", Cmd::Undo),
+            ("sélectionne la dernière phrase", Cmd::SelectLastSentence),
+            ("mets une majuscule", Cmd::CapitalizeThat),
+            ("majuscule", Cmd::CapitalizeThat),
+            ("arrête d'écouter", Cmd::StopListening),
+            ("arrêter d'écouter", Cmd::StopListening),
+            ("arrête la dictée", Cmd::StopListening),
+            ("stop dictée", Cmd::StopListening),
+            ("envoie", Cmd::Send),
+            ("envoyer", Cmd::Send),
+        ],
+        switch_prefixes: &["passe en ", "passer en "],
+        switch_suffixes: &[],
+        names: &[
+            ("arabe", Some("ar")),
+            ("allemand", Some("de")),
+            ("grec", Some("el")),
+            ("anglais", Some("en")),
+            ("espagnol", Some("es")),
+            ("français", Some("fr")),
+            ("italien", Some("it")),
+            ("japonais", Some("ja")),
+            ("coréen", Some("ko")),
+            ("néerlandais", Some("nl")),
+            ("polonais", Some("pl")),
+            ("portugais", Some("pt")),
+            ("vietnamien", Some("vi")),
+            ("chinois", Some("zh")),
+            ("mandarin", Some("zh")),
+            ("auto", None),
+            ("automatique", None),
+        ],
+    },
+    LangCommands {
+        code: "it",
+        commands: &[
+            ("nuova riga", Cmd::NewLine),
+            ("a capo", Cmd::NewLine),
+            ("nuovo paragrafo", Cmd::NewParagraph),
+            ("cancella questo", Cmd::DeleteThat),
+            ("elimina questo", Cmd::DeleteThat),
+            ("annulla", Cmd::Undo),
+            ("annulla questo", Cmd::Undo),
+            ("seleziona l'ultima frase", Cmd::SelectLastSentence),
+            ("metti la maiuscola", Cmd::CapitalizeThat),
+            ("maiuscola", Cmd::CapitalizeThat),
+            ("smetti di ascoltare", Cmd::StopListening),
+            ("ferma la dettatura", Cmd::StopListening),
+            ("stop dettatura", Cmd::StopListening),
+            ("invia", Cmd::Send),
+        ],
+        switch_prefixes: &["passa all'", "passa al ", "passa a ", "passa in "],
+        switch_suffixes: &[],
+        names: &[
+            ("arabo", Some("ar")),
+            ("tedesco", Some("de")),
+            ("greco", Some("el")),
+            ("inglese", Some("en")),
+            ("spagnolo", Some("es")),
+            ("francese", Some("fr")),
+            ("italiano", Some("it")),
+            ("giapponese", Some("ja")),
+            ("coreano", Some("ko")),
+            ("olandese", Some("nl")),
+            ("polacco", Some("pl")),
+            ("portoghese", Some("pt")),
+            ("vietnamita", Some("vi")),
+            ("cinese", Some("zh")),
+            ("mandarino", Some("zh")),
+            ("auto", None),
+            ("automatico", None),
+        ],
+    },
+    LangCommands {
+        code: "ja",
+        commands: &[
+            ("改行", Cmd::NewLine),
+            ("新しい行", Cmd::NewLine),
+            ("新しい段落", Cmd::NewParagraph),
+            ("段落", Cmd::NewParagraph),
+            ("それを削除", Cmd::DeleteThat),
+            ("取り消し", Cmd::DeleteThat),
+            ("今のを削除", Cmd::DeleteThat),
+            ("元に戻す", Cmd::Undo),
+            ("最後の文を選択", Cmd::SelectLastSentence),
+            ("大文字にする", Cmd::CapitalizeThat),
+            ("先頭を大文字", Cmd::CapitalizeThat),
+            ("聞き取り停止", Cmd::StopListening),
+            ("音声入力を停止", Cmd::StopListening),
+            ("ディクテーションを停止", Cmd::StopListening),
+            ("聞き取りを止めて", Cmd::StopListening),
+            ("送信", Cmd::Send),
+        ],
+        switch_prefixes: &[],
+        switch_suffixes: &["に切り替え", "に切り替えて", "へ切り替え"],
+        names: &[
+            ("アラビア語", Some("ar")),
+            ("ドイツ語", Some("de")),
+            ("ギリシャ語", Some("el")),
+            ("英語", Some("en")),
+            ("スペイン語", Some("es")),
+            ("フランス語", Some("fr")),
+            ("イタリア語", Some("it")),
+            ("日本語", Some("ja")),
+            ("韓国語", Some("ko")),
+            ("オランダ語", Some("nl")),
+            ("ポーランド語", Some("pl")),
+            ("ポルトガル語", Some("pt")),
+            ("ベトナム語", Some("vi")),
+            ("中国語", Some("zh")),
+            ("自動", None),
+            ("自動検出", None),
+        ],
+    },
+    LangCommands {
+        code: "ko",
+        commands: &[
+            ("줄바꿈", Cmd::NewLine),
+            ("줄 바꿈", Cmd::NewLine),
+            ("새 줄", Cmd::NewLine),
+            ("새 단락", Cmd::NewParagraph),
+            ("새 문단", Cmd::NewParagraph),
+            ("그거 지워", Cmd::DeleteThat),
+            ("방금 거 삭제", Cmd::DeleteThat),
+            ("실행 취소", Cmd::Undo),
+            ("되돌리기", Cmd::Undo),
+            ("마지막 문장 선택", Cmd::SelectLastSentence),
+            ("대문자로", Cmd::CapitalizeThat),
+            ("첫 글자 대문자", Cmd::CapitalizeThat),
+            ("듣기 중지", Cmd::StopListening),
+            ("받아쓰기 중지", Cmd::StopListening),
+            ("음성 입력 중지", Cmd::StopListening),
+            ("전송", Cmd::Send),
+            ("보내기", Cmd::Send),
+        ],
+        switch_prefixes: &[],
+        // Longer particles come first so "자동으로 전환" leaves "자동", not "자동으".
+        switch_suffixes: &["으로 전환", "로 전환", "으로 바꿔", "로 바꿔"],
+        names: &[
+            ("아랍어", Some("ar")),
+            ("독일어", Some("de")),
+            ("그리스어", Some("el")),
+            ("영어", Some("en")),
+            ("스페인어", Some("es")),
+            ("프랑스어", Some("fr")),
+            ("이탈리아어", Some("it")),
+            ("일본어", Some("ja")),
+            ("한국어", Some("ko")),
+            ("네덜란드어", Some("nl")),
+            ("폴란드어", Some("pl")),
+            ("포르투갈어", Some("pt")),
+            ("베트남어", Some("vi")),
+            ("중국어", Some("zh")),
+            ("자동", None),
+            ("자동 감지", None),
+        ],
+    },
+    LangCommands {
+        code: "nl",
+        commands: &[
+            ("nieuwe regel", Cmd::NewLine),
+            ("nieuwe alinea", Cmd::NewParagraph),
+            ("nieuwe paragraaf", Cmd::NewParagraph),
+            ("verwijder dat", Cmd::DeleteThat),
+            ("wis dat", Cmd::DeleteThat),
+            ("ongedaan maken", Cmd::Undo),
+            ("maak ongedaan", Cmd::Undo),
+            ("selecteer laatste zin", Cmd::SelectLastSentence),
+            ("hoofdletter", Cmd::CapitalizeThat),
+            ("zet met hoofdletter", Cmd::CapitalizeThat),
+            ("stop met luisteren", Cmd::StopListening),
+            ("stop dicteren", Cmd::StopListening),
+            ("verstuur", Cmd::Send),
+            ("verzenden", Cmd::Send),
+        ],
+        switch_prefixes: &["schakel over naar ", "wissel naar "],
+        switch_suffixes: &[],
+        names: &[
+            ("arabisch", Some("ar")),
+            ("duits", Some("de")),
+            ("grieks", Some("el")),
+            ("engels", Some("en")),
+            ("spaans", Some("es")),
+            ("frans", Some("fr")),
+            ("italiaans", Some("it")),
+            ("japans", Some("ja")),
+            ("koreaans", Some("ko")),
+            ("nederlands", Some("nl")),
+            ("pools", Some("pl")),
+            ("portugees", Some("pt")),
+            ("vietnamees", Some("vi")),
+            ("chinees", Some("zh")),
+            ("mandarijn", Some("zh")),
+            ("auto", None),
+            ("automatisch", None),
+        ],
+    },
+    LangCommands {
+        code: "pl",
+        commands: &[
+            ("nowa linia", Cmd::NewLine),
+            ("nowy wiersz", Cmd::NewLine),
+            ("nowy akapit", Cmd::NewParagraph),
+            ("usuń to", Cmd::DeleteThat),
+            ("skasuj to", Cmd::DeleteThat),
+            ("cofnij", Cmd::Undo),
+            ("cofnij to", Cmd::Undo),
+            ("zaznacz ostatnie zdanie", Cmd::SelectLastSentence),
+            ("wielka litera", Cmd::CapitalizeThat),
+            ("duża litera", Cmd::CapitalizeThat),
+            ("przestań słuchać", Cmd::StopListening),
+            ("zatrzymaj dyktowanie", Cmd::StopListening),
+            ("koniec dyktowania", Cmd::StopListening),
+            ("wyślij", Cmd::Send),
+        ],
+        switch_prefixes: &["przełącz na ", "zmień na "],
+        switch_suffixes: &[],
+        names: &[
+            ("arabski", Some("ar")),
+            ("niemiecki", Some("de")),
+            ("grecki", Some("el")),
+            ("angielski", Some("en")),
+            ("hiszpański", Some("es")),
+            ("francuski", Some("fr")),
+            ("włoski", Some("it")),
+            ("japoński", Some("ja")),
+            ("koreański", Some("ko")),
+            ("niderlandzki", Some("nl")),
+            ("holenderski", Some("nl")),
+            ("polski", Some("pl")),
+            ("portugalski", Some("pt")),
+            ("wietnamski", Some("vi")),
+            ("chiński", Some("zh")),
+            ("mandaryński", Some("zh")),
+            ("auto", None),
+            ("automatyczny", None),
+            ("automatycznie", None),
+        ],
+    },
+    LangCommands {
+        code: "pt",
+        commands: &[
+            ("nova linha", Cmd::NewLine),
+            ("quebra de linha", Cmd::NewLine),
+            ("novo parágrafo", Cmd::NewParagraph),
+            ("apaga isso", Cmd::DeleteThat),
+            ("apagar isso", Cmd::DeleteThat),
+            ("exclui isso", Cmd::DeleteThat),
+            ("desfazer", Cmd::Undo),
+            ("desfaz isso", Cmd::Undo),
+            ("seleciona a última frase", Cmd::SelectLastSentence),
+            ("selecionar a última frase", Cmd::SelectLastSentence),
+            ("coloca em maiúscula", Cmd::CapitalizeThat),
+            ("maiúscula", Cmd::CapitalizeThat),
+            ("para de ouvir", Cmd::StopListening),
+            ("parar de ouvir", Cmd::StopListening),
+            ("parar ditado", Cmd::StopListening),
+            ("para o ditado", Cmd::StopListening),
+            ("enviar", Cmd::Send),
+            ("envia", Cmd::Send),
+        ],
+        switch_prefixes: &["mudar para ", "muda para ", "mude para ", "trocar para "],
+        switch_suffixes: &[],
+        names: &[
+            ("árabe", Some("ar")),
+            ("alemão", Some("de")),
+            ("grego", Some("el")),
+            ("inglês", Some("en")),
+            ("espanhol", Some("es")),
+            ("francês", Some("fr")),
+            ("italiano", Some("it")),
+            ("japonês", Some("ja")),
+            ("coreano", Some("ko")),
+            ("holandês", Some("nl")),
+            ("neerlandês", Some("nl")),
+            ("polonês", Some("pl")),
+            ("português", Some("pt")),
+            ("vietnamita", Some("vi")),
+            ("chinês", Some("zh")),
+            ("mandarim", Some("zh")),
+            ("auto", None),
+            ("automático", None),
+        ],
+    },
+    LangCommands {
+        code: "vi",
+        commands: &[
+            ("xuống dòng", Cmd::NewLine),
+            ("dòng mới", Cmd::NewLine),
+            ("đoạn mới", Cmd::NewParagraph),
+            ("đoạn văn mới", Cmd::NewParagraph),
+            ("xóa cái đó", Cmd::DeleteThat),
+            ("xóa câu đó", Cmd::DeleteThat),
+            ("hoàn tác", Cmd::Undo),
+            ("chọn câu cuối", Cmd::SelectLastSentence),
+            ("viết hoa", Cmd::CapitalizeThat),
+            ("ngừng nghe", Cmd::StopListening),
+            ("dừng nghe", Cmd::StopListening),
+            ("dừng đọc chính tả", Cmd::StopListening),
+            ("gửi", Cmd::Send),
+        ],
+        switch_prefixes: &["chuyển sang ", "đổi sang "],
+        switch_suffixes: &[],
+        names: &[
+            ("tiếng ả rập", Some("ar")),
+            ("tiếng đức", Some("de")),
+            ("tiếng hy lạp", Some("el")),
+            ("tiếng anh", Some("en")),
+            ("tiếng tây ban nha", Some("es")),
+            ("tiếng pháp", Some("fr")),
+            ("tiếng ý", Some("it")),
+            ("tiếng nhật", Some("ja")),
+            ("tiếng hàn", Some("ko")),
+            ("tiếng hà lan", Some("nl")),
+            ("tiếng ba lan", Some("pl")),
+            ("tiếng bồ đào nha", Some("pt")),
+            ("tiếng việt", Some("vi")),
+            ("tiếng trung", Some("zh")),
+            ("tự động", None),
+            ("auto", None),
+        ],
+    },
+    LangCommands {
+        code: "zh",
+        commands: &[
+            ("换行", Cmd::NewLine),
+            ("新行", Cmd::NewLine),
+            ("新段落", Cmd::NewParagraph),
+            ("分段", Cmd::NewParagraph),
+            ("删除那个", Cmd::DeleteThat),
+            ("删掉刚才那句", Cmd::DeleteThat),
+            ("撤销", Cmd::Undo),
+            ("选择上一句", Cmd::SelectLastSentence),
+            ("选中上一句", Cmd::SelectLastSentence),
+            ("首字母大写", Cmd::CapitalizeThat),
+            ("停止聆听", Cmd::StopListening),
+            ("停止听写", Cmd::StopListening),
+            ("停止识别", Cmd::StopListening),
+            ("发送", Cmd::Send),
+        ],
+        switch_prefixes: &["切换到", "切换为", "换成"],
+        switch_suffixes: &[],
+        names: &[
+            ("阿拉伯语", Some("ar")),
+            ("德语", Some("de")),
+            ("希腊语", Some("el")),
+            ("英文", Some("en")),
+            ("英语", Some("en")),
+            ("西班牙语", Some("es")),
+            ("法语", Some("fr")),
+            ("意大利语", Some("it")),
+            ("日语", Some("ja")),
+            ("韩语", Some("ko")),
+            ("荷兰语", Some("nl")),
+            ("波兰语", Some("pl")),
+            ("葡萄牙语", Some("pt")),
+            ("越南语", Some("vi")),
+            ("中文", Some("zh")),
+            ("汉语", Some("zh")),
+            ("普通话", Some("zh")),
+            ("自动", None),
+            ("自动检测", None),
+        ],
+    },
+];
+
 fn is_outer_punct(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '.' | ',' | '!' | '?' | '"' | '\'' | '“' | '”' | '‘' | '’')
+    c.is_whitespace()
+        || matches!(
+            c,
+            '.' | ','
+                | '!'
+                | '?'
+                | '"'
+                | '\''
+                | ';'
+                | '“'
+                | '”'
+                | '‘'
+                | '’'
+                | '«'
+                | '»'
+                | '。'
+                | '、'
+                | '！'
+                | '？'
+                | '：'
+                | '，'
+                | '「'
+                | '」'
+                | '؟'
+                | '،'
+        )
+}
+
+fn normalize_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
 fn strip_wake_prefix(s: &str) -> &str {
     for prefix in ["hey cadence", "cadence"] {
         if let Some(rest) = s.strip_prefix(prefix) {
-            if rest.starts_with(|c: char| c.is_whitespace() || c == ',' || c == ':') {
+            if rest.starts_with(|c: char| {
+                c.is_whitespace() || matches!(c, ',' | ':' | '，' | '：' | '、' | '،')
+            }) {
                 return rest
                     .trim_start_matches(|c: char| is_outer_punct(c) || c == ':')
                     .trim_matches(is_outer_punct);
@@ -33,26 +700,51 @@ fn strip_wake_prefix(s: &str) -> &str {
     s
 }
 
-fn parse_language(lang: &str) -> Option<Option<String>> {
-    let code = match lang {
-        "arabic" => Some("ar"),
-        "german" => Some("de"),
-        "greek" => Some("el"),
-        "english" => Some("en"),
-        "spanish" => Some("es"),
-        "french" => Some("fr"),
-        "italian" => Some("it"),
-        "japanese" => Some("ja"),
-        "korean" => Some("ko"),
-        "dutch" => Some("nl"),
-        "polish" => Some("pl"),
-        "portuguese" => Some("pt"),
-        "vietnamese" => Some("vi"),
-        "chinese" | "mandarin" | "mandarin chinese" => Some("zh"),
-        "auto" | "automatic" | "detect automatically" | "auto detect" | "auto-detect" => return Some(None),
-        _ => return None,
+fn base_lang(code: &str) -> String {
+    code.split(['-', '_']).next().unwrap_or(code).to_ascii_lowercase()
+}
+
+fn lang_matches(filter: &str, active: Option<&str>) -> bool {
+    let f = filter.trim();
+    if f.is_empty() {
+        return true;
+    }
+    let Some(a) = active.map(str::trim).filter(|s| !s.is_empty()) else {
+        return f.eq_ignore_ascii_case("auto");
     };
-    Some(code.map(str::to_string))
+    if f.eq_ignore_ascii_case(a) {
+        return true;
+    }
+    base_lang(f) == base_lang(a) && !(f.contains(['-', '_']) && a.contains(['-', '_']))
+}
+
+fn match_lang_table(table: &LangCommands, phrase: &str) -> Option<Command> {
+    for &(pat, cmd) in table.commands {
+        if phrase == pat {
+            return Some(cmd.into_command());
+        }
+    }
+    for &prefix in table.switch_prefixes {
+        if let Some(rest) = phrase.strip_prefix(prefix) {
+            let target = rest.trim();
+            for &(name, code) in table.names {
+                if target == name {
+                    return Some(Command::SwitchLanguage(code.map(str::to_string)));
+                }
+            }
+        }
+    }
+    for &suffix in table.switch_suffixes {
+        if let Some(rest) = phrase.strip_suffix(suffix) {
+            let target = rest.trim();
+            for &(name, code) in table.names {
+                if target == name {
+                    return Some(Command::SwitchLanguage(code.map(str::to_string)));
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn language_name(code: &str) -> &str {
@@ -75,23 +767,55 @@ pub fn language_name(code: &str) -> &str {
     }
 }
 
-/// Parses an entire spoken utterance into a `Command`, returning `None` for normal dictation.
+/// Parses an entire spoken utterance into a `Command` using English built-ins.
 pub fn parse(text: &str) -> Option<Command> {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    parse_with_options(text, Some("en"), &[])
+}
+
+/// Parses an entire spoken utterance into a `Command`, checking user-defined custom triggers
+/// before built-in commands for `active_lang` (or all 14 Nano languages when `None`/`"auto"`).
+pub fn parse_with_options(
+    text: &str,
+    active_lang: Option<&str>,
+    custom: &[CustomCommand],
+) -> Option<Command> {
+    let collapsed = normalize_text(text);
     let trimmed = collapsed.trim_matches(is_outer_punct);
     let phrase = strip_wake_prefix(trimmed);
-
-    match phrase {
-        "new line" | "newline" => Some(Command::NewLine),
-        "new paragraph" => Some(Command::NewParagraph),
-        "delete that" | "scratch that" => Some(Command::DeleteThat),
-        "undo" | "undo that" => Some(Command::Undo),
-        "select last sentence" => Some(Command::SelectLastSentence),
-        "capitalize that" | "capitalise that" => Some(Command::CapitalizeThat),
-        "stop listening" | "stop dictation" => Some(Command::StopListening),
-        "send" => Some(Command::Send),
-        _ => phrase.strip_prefix("switch to ").and_then(parse_language).map(Command::SwitchLanguage),
+    if phrase.is_empty() {
+        return None;
     }
+
+    for rule in custom {
+        if rule
+            .language
+            .as_deref()
+            .is_some_and(|filter| !lang_matches(filter, active_lang))
+        {
+            continue;
+        }
+        let norm_rule = normalize_text(&rule.phrase);
+        let rule_phrase = strip_wake_prefix(norm_rule.trim_matches(is_outer_punct));
+        if !rule_phrase.is_empty() && phrase == rule_phrase {
+            return Some(match &rule.action {
+                CustomAction::StopListening => Command::StopListening,
+                CustomAction::SwitchLanguage(lang) => Command::SwitchLanguage(lang.clone()),
+            });
+        }
+    }
+
+    let check_all = active_lang
+        .map(str::trim)
+        .is_none_or(|l| l.is_empty() || l.eq_ignore_ascii_case("auto"));
+    if check_all {
+        return LANG_COMMANDS.iter().find_map(|table| match_lang_table(table, phrase));
+    }
+
+    let base = base_lang(active_lang.unwrap().trim());
+    LANG_COMMANDS
+        .iter()
+        .find(|table| table.code == base)
+        .and_then(|table| match_lang_table(table, phrase))
 }
 
 /// Short human-readable label for the UI / last-action display.
@@ -252,5 +976,181 @@ mod tests {
         assert_eq!(capitalize_first("123!?"), "123!?");
         assert_eq!(capitalize_first("Already capitalized"), "Already capitalized");
         assert_eq!(capitalize_first("école"), "École");
+    }
+
+    #[test]
+    fn parses_stop_listening_and_switch_language_in_all_14_nano_languages() {
+        let cases: &[(&str, &str, &str, &str)] = &[
+            ("ar", "توقف عن الاستماع؟", "سطر جديد،", "«التبديل إلى الإنجليزية»"),
+            ("de", "Diktat stoppen!", "Neue Zeile.", "Wechsle zu Englisch!"),
+            ("el", "Σταμάτα να ακούς;", "Νέα γραμμή.", "Αλλαγή σε αγγλικά;"),
+            ("en", "Stop listening!", "New line.", "Switch to English."),
+            ("es", "Deja de escuchar!", "Nueva línea.", "Cambia a inglés."),
+            ("fr", "«Arrête d'écouter»!", "Nouvelle ligne.", "Passe en anglais."),
+            ("it", "Smetti di ascoltare!", "Nuova riga.", "Passa all'inglese."),
+            ("ja", "「聞き取り停止！」", "改行。", "英語に切り替え！"),
+            ("ko", "듣기 중지！", "줄바꿈。", "영어로 전환."),
+            ("nl", "Stop met luisteren!", "Nieuwe regel.", "Schakel over naar Engels."),
+            ("pl", "Przestań słuchać!", "Nowa linia.", "Przełącz na angielski."),
+            ("pt", "Para de ouvir!", "Nova linha.", "Mudar para inglês."),
+            ("vi", "Ngừng nghe!", "Xuống dòng.", "Chuyển sang tiếng Anh."),
+            ("zh", "「停止听写。」", "换行！", "切换到英文，"),
+        ];
+
+        assert_eq!(cases.len(), 14);
+        for &(lang, stop, newline, switch_en) in cases {
+            assert_eq!(
+                parse_with_options(stop, Some(lang), &[]),
+                Some(Command::StopListening),
+                "stop failed for {lang}: {stop:?}"
+            );
+            assert_eq!(
+                parse_with_options(newline, Some(lang), &[]),
+                Some(Command::NewLine),
+                "newline failed for {lang}: {newline:?}"
+            );
+            assert_eq!(
+                parse_with_options(switch_en, Some(lang), &[]),
+                Some(Command::SwitchLanguage(Some("en".into()))),
+                "switch_en failed for {lang}: {switch_en:?}"
+            );
+            // Auto/None mode recognizes commands across all 14 languages.
+            assert_eq!(
+                parse_with_options(stop, None, &[]),
+                Some(Command::StopListening),
+                "auto(None) stop failed for {lang}: {stop:?}"
+            );
+            assert_eq!(
+                parse_with_options(switch_en, Some("auto"), &[]),
+                Some(Command::SwitchLanguage(Some("en".into()))),
+                "auto switch_en failed for {lang}: {switch_en:?}"
+            );
+        }
+
+        // Region subtags map to their base ISO code.
+        assert_eq!(
+            parse_with_options("Hey Cadence： 换行。", Some("zh-CN"), &[]),
+            Some(Command::NewLine)
+        );
+        assert_eq!(
+            parse_with_options("Cadence، توقف عن الاستماع؟", Some("ar-SA"), &[]),
+            Some(Command::StopListening)
+        );
+        // Auto language switching works in localized forms.
+        assert_eq!(
+            parse_with_options("자동으로 전환。", Some("ko"), &[]),
+            Some(Command::SwitchLanguage(None))
+        );
+        assert_eq!(
+            parse_with_options("Passa in automatico.", Some("it"), &[]),
+            Some(Command::SwitchLanguage(None))
+        );
+        // Non-English phrases do not misfire when locked to English.
+        assert_eq!(parse_with_options("Nouvelle ligne.", Some("en"), &[]), None);
+    }
+
+    #[test]
+    fn rejects_partial_sentences_in_non_english_languages() {
+        let cases = [
+            ("fr", "Je vais envoyer le mail"),
+            ("de", "Bitte mach eine neue Zeile am Ende"),
+            ("ja", "今日は新しい段落を書きます"),
+            ("es", "Voy a dejar de escuchar la radio"),
+            ("zh", "我想切换到英文模式写邮件"),
+            ("ko", "내일 영어로 전환 할 예정입니다"),
+            ("ar", "أريد كتابة سطر جديد في الرسالة"),
+            ("el", "Θέλω να γράψω μια νέα γραμμή εδώ"),
+            ("it", "Domani passa all'inglese per la riunione"),
+            ("nl", "Kun je een nieuwe regel toevoegen?"),
+            ("pl", "Proszę przełącz na angielski później"),
+            ("pt", "Vou mudar para inglês agora mesmo"),
+            ("vi", "Tôi sẽ chuyển sang tiếng Anh sau"),
+            ("fr", "«Je vais envoyer le mail.»"),
+            ("xx", "stop listening"),
+        ];
+
+        for (lang, text) in cases {
+            assert_eq!(
+                parse_with_options(text, Some(lang), &[]),
+                None,
+                "false positive for ({lang}, {text:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_triggers_match_exact_normalized_phrase_and_respect_language_filter() {
+        let rules = [
+            CustomCommand {
+                phrase: "  Wrap Up! ".into(),
+                action: CustomAction::StopListening,
+                language: Some("EN".into()),
+            },
+            CustomCommand {
+                phrase: "mode français。".into(),
+                action: CustomAction::SwitchLanguage(Some("fr".into())),
+                language: None,
+            },
+            CustomCommand {
+                // Overrides built-in "new line" when active language matches.
+                phrase: "new line".into(),
+                action: CustomAction::StopListening,
+                language: Some("en-US".into()),
+            },
+            CustomCommand {
+                phrase: "all done".into(),
+                action: CustomAction::SwitchLanguage(None),
+                language: Some("auto".into()),
+            },
+        ];
+
+        // Exact normalized match with wake prefix and Unicode punctuation.
+        assert_eq!(
+            parse_with_options("Hey Cadence, «wrap   up»！", Some("en"), &rules),
+            Some(Command::StopListening)
+        );
+        // Language filter matches region subtag when rule only specifies base code.
+        assert_eq!(
+            parse_with_options("wrap up?", Some("en-GB"), &rules),
+            Some(Command::StopListening)
+        );
+        // Language filter blocks non-matching active languages and auto/None.
+        assert_eq!(parse_with_options("wrap up", Some("fr"), &rules), None);
+        assert_eq!(parse_with_options("wrap up", None, &rules), None);
+        assert_eq!(parse_with_options("wrap up", Some("auto"), &rules), None);
+
+        // Unfiltered custom rule matches any active language.
+        assert_eq!(
+            parse_with_options("Mode   Français!", Some("ja"), &rules),
+            Some(Command::SwitchLanguage(Some("fr".into())))
+        );
+
+        // Custom rule takes precedence over built-in commands for matching locale.
+        assert_eq!(
+            parse_with_options("new line", Some("en-us"), &rules),
+            Some(Command::StopListening)
+        );
+        // Non-matching region subtag does not trigger en-US custom rule; falls back to built-in.
+        assert_eq!(
+            parse_with_options("new line", Some("en-GB"), &rules),
+            Some(Command::NewLine)
+        );
+
+        // "auto" filter matches None and "auto".
+        assert_eq!(
+            parse_with_options("All done.", None, &rules),
+            Some(Command::SwitchLanguage(None))
+        );
+        assert_eq!(
+            parse_with_options("All done.", Some("auto"), &rules),
+            Some(Command::SwitchLanguage(None))
+        );
+        assert_eq!(parse_with_options("All done.", Some("en"), &rules), None);
+
+        // Partial utterances never trigger custom rules.
+        assert_eq!(
+            parse_with_options("let's wrap up the meeting", Some("en"), &rules),
+            None
+        );
     }
 }
