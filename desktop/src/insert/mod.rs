@@ -27,7 +27,7 @@ impl DeliveryError {
 mod macos;
 #[cfg(target_os = "macos")]
 #[allow(unused_imports)]
-pub(crate) use macos::{bundle_id, capture_selection, frontmost_app_metadata, replace_selection};
+pub(crate) use macos::{bundle_id, capture_selection, expose_fields_on_activation, frontmost_app_metadata, replace_selection};
 #[cfg(target_os = "macos")]
 pub use macos::{
     accessibility_trusted, capture_target, clipboard_text, request_accessibility, Target,

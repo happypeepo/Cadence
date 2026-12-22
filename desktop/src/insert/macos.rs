@@ -5,15 +5,17 @@ use std::ptr;
 use std::time::{Duration, Instant};
 
 use super::DeliveryError;
-use objc2::msg_send;
 use objc2::rc::{autoreleasepool, Retained};
-use objc2::runtime::{AnyClass, AnyObject, Bool};
+use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject};
+use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass};
+use objc2_foundation::NSString;
 
 type Ref = *const c_void;
 const CF_UTF8: u32 = 0x0800_0100;
 const AX_RANGE: u32 = 4;
 const AX_ATTRIBUTE_UNSUPPORTED: i32 = -25205;
 const AX_NO_VALUE: i32 = -25212;
+const ACTIVATED: &str = "NSWorkspaceDidActivateApplicationNotification";
 
 #[repr(C)]
 #[derive(Default, PartialEq)]
@@ -248,6 +250,63 @@ fn frontmost_pid() -> Option<i32> {
     })
 }
 
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "CadenceActivationWatcher"]
+    #[ivars = fn()]
+    struct Watcher;
+
+    impl Watcher {
+        #[unsafe(method(appActivated:))]
+        fn app_activated(&self, _note: &AnyObject) {
+            self.ivars()();
+        }
+    }
+);
+
+fn workspace_center() -> Option<Retained<AnyObject>> {
+    unsafe {
+        let workspace: Retained<AnyObject> = msg_send![AnyClass::get(c"NSWorkspace")?, sharedWorkspace];
+        Some(msg_send![&*workspace, notificationCenter])
+    }
+}
+
+fn watch(on_activate: fn()) -> Option<Retained<Watcher>> {
+    let center = workspace_center()?;
+    let watcher = Watcher::alloc().set_ivars(on_activate);
+    unsafe {
+        let watcher: Retained<Watcher> = msg_send![super(watcher), init];
+        let _: () = msg_send![&*center, addObserver: &*watcher, selector: sel!(appActivated:),
+            name: &*NSString::from_str(ACTIVATED), object: None::<&AnyObject>];
+        Some(watcher)
+    }
+}
+
+/// Electron apps (Claude, Cursor, VS Code) and Chromium ones (Codex) report no focused field until an assistive
+/// app asks, then take seconds to build the tree. Native apps reject the first request and need neither.
+fn expose_fields(app: &Element) {
+    let ask = |key| Owned::string(key)
+        .is_some_and(|key| unsafe { AXUIElementSetAttributeValue(app.raw(), key.0, kCFBooleanTrue) == 0 });
+    if !ask("AXManualAccessibility") && app.attr("AXFocusedUIElement").is_err() {
+        ask("AXEnhancedUserInterface"); // Chromium reports an error here even when it obeys
+    }
+}
+
+fn expose_frontmost() {
+    if !accessibility_trusted() { return; }
+    if let Some(app) = frontmost_pid().and_then(|pid| {
+        Element::for_pid(Owned::new(unsafe { AXUIElementCreateApplication(pid) })?, pid)
+    }) {
+        expose_fields(&app);
+    }
+}
+
+/// Asks each app for its text fields as it comes to the front, so they are there before the shortcut is pressed.
+pub(crate) fn expose_fields_on_activation() {
+    expose_frontmost();
+    std::mem::forget(watch(expose_frontmost)); // lives as long as the app
+}
+
 #[derive(PartialEq)]
 pub struct Target {
     pid: i32,
@@ -262,7 +321,11 @@ pub fn capture_target() -> Option<Target> {
     }
     let pid = frontmost_pid()?;
     let app = Element::for_pid(Owned::new(unsafe { AXUIElementCreateApplication(pid) })?, pid)?;
-    let field = Element::for_pid(app.attr("AXFocusedUIElement").ok()?, pid)?;
+    let Ok(focused) = app.attr("AXFocusedUIElement") else {
+        expose_fields(&app); // it may have been too early in its launch to hear the first request
+        return None;
+    };
+    let field = Element::for_pid(focused, pid)?;
     field.editable()?;
     let window = Element::for_pid(field.attr("AXWindow").ok()?, pid)?;
     if app.attr("AXFocusedWindow").ok()? != window.0 {
@@ -454,6 +517,7 @@ pub fn clipboard_text() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn selection_is_exact_bounded_and_unicode_safe() {
@@ -480,6 +544,19 @@ mod tests {
         let chunks = key_chunks(text);
         assert!(chunks.iter().all(|c| c.len() <= 20 && String::from_utf16(c).is_ok()));
         assert_eq!(String::from_utf16(&chunks.concat()).unwrap(), text);
+    }
+
+    #[test]
+    fn hears_when_another_app_comes_to_the_front() {
+        static HEARD: AtomicUsize = AtomicUsize::new(0);
+        let watcher = watch(|| { HEARD.fetch_add(1, Ordering::Relaxed); }).unwrap();
+        let before = HEARD.load(Ordering::Relaxed);
+        unsafe {
+            let center = workspace_center().unwrap();
+            let _: () = msg_send![&*center, postNotificationName: &*NSString::from_str(ACTIVATED), object: None::<&AnyObject>];
+            assert_eq!(HEARD.load(Ordering::Relaxed), before + 1);
+            let _: () = msg_send![&*center, removeObserver: &*watcher];
+        }
     }
 
     #[test]

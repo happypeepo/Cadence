@@ -2,6 +2,11 @@
 
 All notable changes to Cadence are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- macOS: dictation now finds the text box in Electron and Chromium desktop apps such as Claude and Codex. Cadence asks each app to expose its text fields when it comes to the front.
+
 ## [0.3.0] - 2026-12-18
 
 **License:** PolyForm Noncommercial 1.0.0 · **Tag:** `v0.3.0` (`9cd6904`, merged to `main` at `b50ccf9`)

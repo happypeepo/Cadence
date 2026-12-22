@@ -3903,6 +3903,8 @@ fn uncovered() -> bool {
 }
 
 pub fn run() -> Result<(), cpui::Error> {
+    #[cfg(target_os = "macos")]
+    insert::expose_fields_on_activation();
     cpui::run_in_background(window_options(), Cadence::new())
 }
 
