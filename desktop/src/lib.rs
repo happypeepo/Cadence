@@ -611,7 +611,6 @@ pub struct Cadence {
     words: String,
     new_words: usize,
     show_words: Arc<AtomicBool>,
-    #[cfg(target_os = "macos")]
     profile_id: String,
     correction_edit: Option<String>,
     last_timing: Option<String>,
@@ -777,7 +776,6 @@ impl Cadence {
             words: String::new(),
             new_words: 0,
             show_words: Arc::default(),
-            #[cfg(target_os = "macos")]
             profile_id: String::new(),
             correction_edit: None,
             last_timing: None,
