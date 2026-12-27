@@ -28,9 +28,11 @@ use rustfft::{num_complex::Complex, Fft, FftPlanner};
 pub const MODEL_FILENAME: &str = "speaker_embed.onnx";
 pub const SAMPLE_RATE: usize = 16_000;
 pub const FBANK_BINS: usize = 80;
-pub const DEFAULT_COSINE_THRESHOLD: f32 = 0.65;
+pub const DEFAULT_COSINE_THRESHOLD: f32 = 0.60;
 pub const DEFAULT_MAX_SPEAKERS: usize = 8;
 pub const MIN_EMBED_DURATION_S: f64 = 0.6;
+// Kaldi / WeSpeaker FBank expects 16-bit PCM amplitude range so quiet speech stays well above log floor.
+const PCM_SCALE: f32 = 32768.0;
 
 const WIN_LEN: usize = 400; // 25 ms at 16 kHz
 const HOP_LEN: usize = 160; // 10 ms at 16 kHz
@@ -54,11 +56,11 @@ pub fn find_model_path(models_root: &Path, config_dir: &Path) -> Option<PathBuf>
     .find(|p| p.is_file())
 }
 
-/// Actionable error message when `--diarize` is requested without an installed embedding model.
+/// Actionable error message when diarization is requested without an installed embedding model.
 pub fn model_install_message(config_dir: &Path) -> String {
     let dest = config_dir.join("models/pipeline").join(MODEL_FILENAME);
     format!(
-        "Speaker diarization model not installed. Place an Apache-2.0/MIT 16 kHz 80-bin log-mel ONNX speaker embedding model (e.g. WeSpeaker ResNet34-LM or ECAPA-TDNN with [1, T, 80] f32 input) at {}",
+        "Speaker diarization model not installed. Enable Identify speakers while online to download WeSpeaker ResNet34-LM (~26.5 MB, CC-BY-4.0) automatically to {}",
         dest.display()
     )
 }
@@ -146,12 +148,12 @@ pub fn log_mel_fbank_80(pcm_16k: &[f32]) -> (usize, Vec<f32>) {
     for frame in 0..n_frames {
         let start = frame * HOP_LEN;
         let frame_slice = &samples[start..start + WIN_LEN];
-        let mean = frame_slice.iter().copied().sum::<f32>() / WIN_LEN as f32;
+        let mean = frame_slice.iter().copied().sum::<f32>() / WIN_LEN as f32 * PCM_SCALE;
 
         fft_buf.fill(Complex::new(0.0, 0.0));
-        let mut prev = frame_slice[0] - mean;
+        let mut prev = frame_slice[0] * PCM_SCALE - mean;
         for (i, &s) in frame_slice.iter().enumerate() {
-            let cur = s - mean;
+            let cur = s * PCM_SCALE - mean;
             let pre = if i == 0 {
                 cur * (1.0 - PRE_EMPHASIS)
             } else {
@@ -396,6 +398,92 @@ pub fn cluster_speakers(
     out
 }
 
+/// Online centroid-matching diarizer for live Notetaker segments, retaining embeddings
+/// (~1 KB per segment, zero audio) so `finalize_clusters()` can refine the whole note at stop.
+pub struct OnlineDiarizer {
+    threshold: f32,
+    max_speakers: usize,
+    centroids: Vec<(Vec<f32>, usize)>,
+    segment_ids: Vec<u64>,
+    embeddings: Vec<Vec<f32>>,
+    durations_s: Vec<f64>,
+    last_label: usize,
+}
+
+impl OnlineDiarizer {
+    pub fn new(threshold: f32, max_speakers: usize) -> Self {
+        Self {
+            threshold,
+            max_speakers: max_speakers.max(1),
+            centroids: Vec::new(),
+            segment_ids: Vec::new(),
+            embeddings: Vec::new(),
+            durations_s: Vec::new(),
+            last_label: 0,
+        }
+    }
+
+    /// Assigns an immediate 0-based speaker cluster ID for a live segment.
+    pub fn assign_live(&mut self, seg_id: u64, embedding: Vec<f32>, duration_s: f64) -> usize {
+        self.segment_ids.push(seg_id);
+        self.durations_s.push(duration_s);
+        if duration_s < MIN_EMBED_DURATION_S && !self.centroids.is_empty() {
+            self.embeddings.push(embedding);
+            return self.last_label;
+        }
+        let label = if self.centroids.is_empty() {
+            self.centroids.push((embedding.clone(), 1));
+            0
+        } else {
+            let mut best_idx = 0usize;
+            let mut best_sim = f32::NEG_INFINITY;
+            for (idx, (centroid, _)) in self.centroids.iter().enumerate() {
+                let s = cosine_similarity(centroid, &embedding);
+                if s > best_sim {
+                    best_sim = s;
+                    best_idx = idx;
+                }
+            }
+            if best_sim >= self.threshold || self.centroids.len() >= self.max_speakers {
+                let (centroid, count) = &mut self.centroids[best_idx];
+                let w = *count as f32;
+                let mut updated = Vec::with_capacity(centroid.len());
+                for (&c, &e) in centroid.iter().zip(embedding.iter()) {
+                    updated.push(c * w + e);
+                }
+                *centroid = l2_normalize(&updated);
+                *count += 1;
+                best_idx
+            } else {
+                let idx = self.centroids.len();
+                self.centroids.push((embedding.clone(), 1));
+                idx
+            }
+        };
+        self.embeddings.push(embedding);
+        self.last_label = label;
+        label
+    }
+
+    /// Runs full-meeting average-linkage clustering and returns `(seg_id, cluster_idx)` pairs.
+    pub fn finalize_clusters(&self) -> Vec<(u64, usize)> {
+        if self.embeddings.is_empty() {
+            return Vec::new();
+        }
+        let labels = cluster_speakers(
+            &self.embeddings,
+            &self.durations_s,
+            self.threshold,
+            self.max_speakers,
+        );
+        self.segment_ids
+            .iter()
+            .copied()
+            .zip(labels)
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,5 +547,68 @@ mod tests {
         // When every segment is < 0.6 s, all deterministically share cluster 0.
         let all_short = cluster_speakers(&embs[..2], &[0.2, 0.3], DEFAULT_COSINE_THRESHOLD, 4);
         assert_eq!(all_short, vec![0, 0]);
+    }
+
+    #[test]
+    fn online_diarizer_assigns_live_and_refines_on_finalize() {
+        let mut d = OnlineDiarizer::new(DEFAULT_COSINE_THRESHOLD, DEFAULT_MAX_SPEAKERS);
+        assert_eq!(d.assign_live(10, vec![1.0, 0.0, 0.0], 2.0), 0);
+        // Short < 0.6 s utterance inherits previous speaker live.
+        assert_eq!(d.assign_live(11, vec![0.1, 0.99, 0.0], 0.3), 0);
+        assert_eq!(d.assign_live(12, vec![0.0, 1.0, 0.0], 2.1), 1);
+        assert_eq!(d.assign_live(13, vec![0.97, 0.24, 0.0], 1.8), 0);
+
+        let refined = d.finalize_clusters();
+        assert_eq!(refined, vec![(10, 0), (11, 1), (12, 1), (13, 0)]);
+    }
+
+    #[test]
+    fn log_mel_fbank_80_handles_quiet_speech_without_floor_collapse() {
+        // -35 dBFS harmonic signal should stay well above 1e-10 floor after PCM_SCALE.
+        let amp = 10.0_f32.powf(-35.0 / 20.0);
+        let quiet: Vec<f32> = (0..SAMPLE_RATE)
+            .map(|i| {
+                let t = i as f32 / SAMPLE_RATE as f32;
+                amp * ((2.0 * std::f32::consts::PI * 220.0 * t).sin()
+                    + 0.5 * (2.0 * std::f32::consts::PI * 440.0 * t).sin())
+            })
+            .collect();
+        let (frames, feats) = log_mel_fbank_80(&quiet);
+        assert!(frames > 50);
+        let max_abs = feats.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+        assert!(max_abs > 0.1, "expected dynamic FBank variance, got max_abs={max_abs}");
+    }
+
+    #[test]
+    #[ignore = "downloads 26.5 MB WeSpeaker ONNX model from Hugging Face into a temp dir"]
+    fn real_wespeaker_onnx_download_and_embed() {
+        let dir = std::env::temp_dir().join(format!("cadence-diarize-smoke-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let model_path = crate::engine::ensure_diarize_model(&dir, |_, _| {})
+            .expect("download & verify speaker_embed.onnx");
+        let mut embedder = SpeakerEmbedder::load(&model_path).expect("load speaker_embed.onnx");
+
+        let synth = |f0: f32| -> Vec<f32> {
+            (0..(2 * SAMPLE_RATE))
+                .map(|i| {
+                    let t = i as f32 / SAMPLE_RATE as f32;
+                    0.15 * ((2.0 * std::f32::consts::PI * f0 * t).sin()
+                        + 0.6 * (2.0 * std::f32::consts::PI * f0 * 2.0 * t).sin()
+                        + 0.3 * (2.0 * std::f32::consts::PI * f0 * 3.0 * t).sin())
+                })
+                .collect()
+        };
+        let e1 = embedder.embed(&synth(150.0)).expect("embed 150 Hz");
+        let e2 = embedder.embed(&synth(320.0)).expect("embed 320 Hz");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(e1.len(), 256);
+        assert_eq!(e2.len(), 256);
+        let norm1 = e1.iter().map(|x| x * x).sum::<f32>().sqrt();
+        let norm2 = e2.iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!((norm1 - 1.0).abs() < 1e-4, "norm1={norm1}");
+        assert!((norm2 - 1.0).abs() < 1e-4, "norm2={norm2}");
+        assert!(e1.iter().all(|v| v.is_finite()) && e2.iter().all(|v| v.is_finite()));
+        eprintln!("WeSpeaker OK: dim={}, cos(150Hz, 320Hz)={:.4}", e1.len(), cosine_similarity(&e1, &e2));
     }
 }

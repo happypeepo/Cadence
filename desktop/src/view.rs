@@ -382,6 +382,18 @@ fn draw_tools(app: &mut Cadence, ui: &mut Ui<'_>) {
                     app.start_tool(false);
                 }
             });
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                let mut diarize = app.tools.diarize;
+                if ui.switch(&mut diarize, "Identify speakers (diarization)").clicked() {
+                    app.tools.diarize = diarize;
+                    if diarize {
+                        app.ensure_diarize_model_async();
+                    }
+                }
+                if app.diarize_downloading {
+                    ui.text("Downloading diarizer (26.5 MB)…").muted().text_sm();
+                }
+            });
         });
         if app.tools.active.is_some() && ui.button("Cancel job").clicked() { app.tools.cancel(); }
         if !app.tools.status.is_empty() { ui.text(&app.tools.status).muted(); }
@@ -1452,6 +1464,12 @@ fn screen_and_notes_settings(app: &mut Cadence, ui: &mut Ui<'_>, next: &mut crat
             }
             toggle(
                 ui,
+                "Identify speakers (diarization)",
+                "Labels Speaker 1/2 (or Remote 1/2 in Mic + Device mode) locally with a 26.5 MB WeSpeaker ONNX model (CC-BY-4.0).",
+                &mut next.notetaker_diarize,
+            );
+            toggle(
+                ui,
                 "Auto-capture screenshots",
                 "Captures your screen only when slides or shared views meaningfully change.",
                 &mut next.notetaker_auto_screenshots,
@@ -1600,6 +1618,15 @@ fn draw_notes(app: &mut Cadence, ui: &mut Ui<'_>) {
                     let mut next = app.settings.clone();
                     next.notetaker_auto_screenshots = auto;
                     app.apply(next);
+                }
+                let mut diarize = app.settings.notetaker_diarize;
+                if ui.switch(&mut diarize, "Identify speakers").clicked() {
+                    let mut next = app.settings.clone();
+                    next.notetaker_diarize = diarize;
+                    app.apply(next);
+                    if diarize {
+                        app.ensure_diarize_model_async();
+                    }
                 }
                 ui.spacer();
                 let (n_count, s_count, bytes) = app.note_disk_usage;

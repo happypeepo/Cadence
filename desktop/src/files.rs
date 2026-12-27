@@ -699,8 +699,12 @@ pub(super) fn run_timed_with_options(
     let p = paths();
     let cfg_dir = config_dir();
     let mut embedder = if diarize {
-        let model_path = crate::diarize::find_model_path(&p.models, &cfg_dir)
-            .ok_or_else(|| anyhow::anyhow!(crate::diarize::model_install_message(&cfg_dir)))?;
+        let model_path = match crate::diarize::find_model_path(&p.models, &cfg_dir) {
+            Some(path) => path,
+            None => crate::engine::ensure_diarize_model(&cfg_dir, |_, _| {}).map_err(|e| {
+                anyhow::anyhow!("{} ({e:#})", crate::diarize::model_install_message(&cfg_dir))
+            })?,
+        };
         Some(crate::diarize::SpeakerEmbedder::load(&model_path)?)
     } else {
         None

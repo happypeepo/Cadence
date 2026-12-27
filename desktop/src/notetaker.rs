@@ -902,6 +902,7 @@ pub(crate) fn start_notetaker_workers(
     auto_screenshots: bool,
     audio_mode: crate::system_audio::NotetakerAudioMode,
     audio_apps: Vec<String>,
+    diarize: bool,
     sensitivity: CaptureSensitivity,
     manager: Arc<EngineManager>,
     capturer: Arc<dyn ScreenCapturer>,
@@ -917,6 +918,42 @@ pub(crate) fn start_notetaker_workers(
     let send_audio = send.clone();
     let paused_audio = privacy_paused.clone();
     let audio_thread = std::thread::spawn(move || {
+        let diarizer = if diarize {
+            let p = crate::paths();
+            let cfg_dir = crate::config_dir();
+            let model_path = match crate::diarize::find_model_path(&p.models, &cfg_dir) {
+                Some(path) => Ok(path),
+                None => {
+                    send_audio(Msg::NoteSystemAudioStatus(
+                        session_id,
+                        "Downloading speaker diarizer (26.5 MB)…".into(),
+                    ));
+                    crate::engine::ensure_diarize_model(&cfg_dir, |_, _| {})
+                }
+            };
+            match model_path.and_then(|mp| crate::diarize::SpeakerEmbedder::load(&mp)) {
+                Ok(embedder) => {
+                    send_audio(Msg::DiarizeModelReady(Ok(cfg_dir.join("models/pipeline").join(crate::diarize::MODEL_FILENAME))));
+                    Some((
+                        embedder,
+                        crate::diarize::OnlineDiarizer::new(
+                            crate::diarize::DEFAULT_COSINE_THRESHOLD,
+                            crate::diarize::DEFAULT_MAX_SPEAKERS,
+                        ),
+                    ))
+                }
+                Err(e) => {
+                    send_audio(Msg::NoteSystemAudioStatus(
+                        session_id,
+                        format!("Speaker diarization unavailable ({e:#}); continuing without speaker clusters."),
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let rec = if audio_mode.uses_mic() {
             match capture::start_controlled(mic.as_deref(), ctrl_audio, || {}) {
                 Ok(r) => {
@@ -981,6 +1018,7 @@ pub(crate) fn start_notetaker_workers(
             session_id,
             rec,
             sys_cap,
+            diarizer,
             stop_rx,
             paused_audio,
             language,
@@ -1049,6 +1087,7 @@ fn run_notetaker_audio(
     session_id: u64,
     rec: Option<capture::Recording>,
     sys_cap: Option<crate::system_audio::SystemAudioCapture>,
+    mut diarizer: Option<(crate::diarize::SpeakerEmbedder, crate::diarize::OnlineDiarizer)>,
     stop_rx: Receiver<()>,
     privacy_paused: Arc<AtomicBool>,
     language: Option<String>,
@@ -1069,6 +1108,24 @@ fn run_notetaker_audio(
     const SYS_RECENT: usize = 30 * capture::SR as usize;
 
     let mut seg_id = 1u64;
+
+    let mut label_with_diarizer = |id: u64, slice: &[f32], dur_s: f64, is_remote: bool| -> Option<Speaker> {
+        if let Some((embedder, online)) = diarizer.as_mut() {
+            if let Ok(emb) = embedder.embed(slice) {
+                let cluster = online.assign_live(id, emb, dur_s).min(u8::MAX as usize) as u8;
+                return Some(if is_remote {
+                    Speaker::RemoteCluster(cluster)
+                } else {
+                    Speaker::Cluster(cluster)
+                });
+            }
+        }
+        if is_remote {
+            dual.then_some(Speaker::Remote)
+        } else {
+            None
+        }
+    };
 
     loop {
         match stop_rx.recv_timeout(Duration::from_millis(60)) {
@@ -1095,7 +1152,7 @@ fn run_notetaker_audio(
                     sys_recent.drain(..sys_recent.len() - SYS_RECENT);
                 }
 
-                // 1. Microphone stream (labeled `Me` when dual capture is active).
+                // 1. Microphone stream (labeled `Me` when dual capture is active; diarized in mic-only mode).
                 if !chunk.is_empty() {
                     append_bounded_pcm(&mut streamed, &mut consumed, &chunk, MAX_BUFFERED_PCM_SAMPLES);
                     for cut in segmenter.push(&chunk) {
@@ -1121,6 +1178,13 @@ fn run_notetaker_audio(
                         match transcribe_with_restart(&manager, slice, language.as_deref()) {
                             Ok(t) => {
                                 let text = t["text"].as_str().unwrap_or_default().trim().to_string();
+                                let speaker = if dual {
+                                    Some(Speaker::Me)
+                                } else if !text.is_empty() {
+                                    label_with_diarizer(seg_id, slice, seg_end_s - seg_start_s, false)
+                                } else {
+                                    None
+                                };
                                 streamed.drain(..local_cut);
                                 consumed = cut;
                                 if !text.is_empty() {
@@ -1132,7 +1196,7 @@ fn run_notetaker_audio(
                                             end_s: seg_end_s,
                                             raw_text: text.clone(),
                                             text,
-                                            speaker: dual.then_some(Speaker::Me),
+                                            speaker,
                                         },
                                     ));
                                     seg_id += 1;
@@ -1152,7 +1216,7 @@ fn run_notetaker_audio(
                     }
                 }
 
-                // 2. System / browser audio stream (labeled `Remote` only in dual mic+device mode).
+                // 2. System / browser audio stream (`Remote`/`Remote N` in dual mode; `Speaker N` in device-only mode).
                 if sys_cap.is_some() {
                     if !schunk.is_empty() {
                         append_bounded_pcm(
@@ -1168,13 +1232,19 @@ fn run_notetaker_audio(
                             let local_cut = (cut - sys_consumed).min(sys_streamed.len());
                             let seg_start_s = sys_consumed as f64 / capture::SR as f64;
                             let seg_end_s = cut as f64 / capture::SR as f64;
+                            let slice = &sys_streamed[..local_cut];
                             match transcribe_with_restart(
                                 &manager,
-                                &sys_streamed[..local_cut],
+                                slice,
                                 language.as_deref(),
                             ) {
                                 Ok(t) => {
                                     let text = t["text"].as_str().unwrap_or_default().trim().to_string();
+                                    let speaker = if !text.is_empty() {
+                                        label_with_diarizer(seg_id, slice, seg_end_s - seg_start_s, dual)
+                                    } else {
+                                        None
+                                    };
                                     sys_streamed.drain(..local_cut);
                                     sys_consumed = cut;
                                     if !text.is_empty() {
@@ -1186,7 +1256,7 @@ fn run_notetaker_audio(
                                                 end_s: seg_end_s,
                                                 raw_text: text.clone(),
                                                 text,
-                                                speaker: dual.then_some(Speaker::Remote),
+                                                speaker,
                                             },
                                         ));
                                         seg_id += 1;
@@ -1211,12 +1281,19 @@ fn run_notetaker_audio(
     let mut sys_tail_err = None;
     if let Some(sys) = sys_cap {
         let tail = sys.finish();
+        append_bounded_pcm(&mut sys_streamed, &mut sys_consumed, &tail, MAX_BUFFERED_PCM_SAMPLES);
+        let dur_s = sys_streamed.len() as f64 / capture::SR as f64;
+        let tail_speaker = if !sys_streamed.is_empty() {
+            label_with_diarizer(seg_id, &sys_streamed, dur_s, dual)
+        } else {
+            dual.then_some(Speaker::Remote)
+        };
         if let Err(e) = flush_channel_tail(
             session_id,
             &mut sys_streamed,
             sys_consumed,
-            &tail,
-            dual.then_some(Speaker::Remote),
+            &[],
+            tail_speaker,
             language.as_deref(),
             &mut seg_id,
             &mut |audio, lang| transcribe_with_restart(&manager, audio, lang),
@@ -1233,36 +1310,61 @@ fn run_notetaker_audio(
         }
     }
 
+    let mut mic_tail_err = None;
     if let Some(rec) = rec {
         match rec.finish() {
             Ok(tail_audio) => {
-                let tail_res = flush_channel_tail(
+                append_bounded_pcm(&mut streamed, &mut consumed, &tail_audio, MAX_BUFFERED_PCM_SAMPLES);
+                let dur_s = streamed.len() as f64 / capture::SR as f64;
+                let tail_speaker = if dual {
+                    Some(Speaker::Me)
+                } else if !streamed.is_empty() {
+                    label_with_diarizer(seg_id, &streamed, dur_s, false)
+                } else {
+                    None
+                };
+                if let Err(e) = flush_channel_tail(
                     session_id,
                     &mut streamed,
                     consumed,
-                    &tail_audio,
-                    dual.then_some(Speaker::Me),
+                    &[],
+                    tail_speaker,
                     language.as_deref(),
                     &mut seg_id,
                     &mut |audio, lang| transcribe_with_restart(&manager, audio, lang),
                     send,
-                );
-                let _ = segment::join_segments(std::iter::empty::<&str>(), language.as_deref());
-                match tail_res {
-                    Ok(()) => {
-                        let duration_s = started_at.elapsed().as_secs_f64();
-                        send(Msg::NoteFinished(session_id, Ok(duration_s)));
-                    }
-                    Err(e) => {
-                        send(Msg::NoteFinished(session_id, Err(format!("{e:#}"))));
-                    }
+                ) {
+                    mic_tail_err = Some(format!("{e:#}"));
                 }
+                let _ = segment::join_segments(std::iter::empty::<&str>(), language.as_deref());
             }
             Err(e) => {
-                send(Msg::NoteFinished(session_id, Err(format!("{e:#}"))));
+                mic_tail_err = Some(format!("{e:#}"));
             }
         }
-    } else if let Some(err) = sys_tail_err {
+    }
+
+    // Refine all live speaker labels with full-meeting agglomerative clustering before finishing.
+    if let Some((_, online)) = diarizer.as_ref() {
+        let refined = online.finalize_clusters();
+        if !refined.is_empty() {
+            let updates: Vec<(u64, Speaker)> = refined
+                .into_iter()
+                .map(|(id, cluster)| {
+                    let idx = cluster.min(u8::MAX as usize) as u8;
+                    let spk = if dual {
+                        Speaker::RemoteCluster(idx)
+                    } else {
+                        Speaker::Cluster(idx)
+                    };
+                    (id, spk)
+                })
+                .collect();
+            send(Msg::NoteSpeakersRelabeled(session_id, updates));
+        }
+    }
+
+    if let Some(err) = mic_tail_err.or(sys_tail_err) {
         send(Msg::NoteFinished(session_id, Err(err)));
     } else {
         let duration_s = started_at.elapsed().as_secs_f64();

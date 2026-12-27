@@ -13,6 +13,7 @@ pub(super) struct Tools {
     pub segments: Vec<files::TimedSegment>,
     pub status: String,
     pub save_path: String,
+    pub diarize: bool,
     pub active: Option<Arc<AtomicBool>>,
     pub learn: learn::LearnState,
 }
@@ -130,6 +131,7 @@ impl Cadence {
         let send = self.send();
         let engine = self.settings.engine.clone();
         let lang = self.settings.language.clone();
+        let diarize = self.tools.diarize;
         let (task, source) = if rewrite {
             (self.tools.task.clone(), self.tools.source.clone())
         } else {
@@ -144,7 +146,7 @@ impl Cadence {
                 local_rewrite(&source, &task, &job)
                     .map(|text| files::FileTranscript { text, segments: Vec::new(), ..Default::default() })
             } else {
-                files::run_timed(&path, &engine, lang.as_deref(), |seconds| {
+                files::run_timed_with_options(&path, &engine, lang.as_deref(), diarize, |seconds| {
                     ensure!(!job.load(Ordering::Acquire), "Cancelled");
                     send(Msg::FileProgress(job.clone(), seconds));
                     Ok(())

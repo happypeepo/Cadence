@@ -79,6 +79,7 @@ pub struct Settings {
     pub notetaker_system_audio: bool,
     pub notetaker_audio_mode: crate::system_audio::NotetakerAudioMode,
     pub notetaker_audio_apps: Vec<String>,
+    pub notetaker_diarize: bool,
     pub notetaker_sensitivity: crate::visual_diff::CaptureSensitivity,
     pub allow_notes_read: bool,
     pub privacy_blacklist_enabled: bool,
@@ -143,6 +144,7 @@ impl Default for Settings {
             notetaker_system_audio: false,
             notetaker_audio_mode: crate::system_audio::NotetakerAudioMode::MicOnly,
             notetaker_audio_apps: Vec::new(),
+            notetaker_diarize: false,
             notetaker_sensitivity: crate::visual_diff::CaptureSensitivity::Balanced,
             allow_notes_read: false,
             privacy_blacklist_enabled: true,
@@ -284,6 +286,7 @@ impl Settings {
         safe.draw_enabled &= self.draw_enabled;
         safe.notetaker_enabled &= self.notetaker_enabled;
         safe.notetaker_system_audio &= self.notetaker_system_audio;
+        safe.notetaker_diarize &= self.notetaker_diarize;
         if !safe.notetaker_system_audio {
             safe.notetaker_audio_mode = crate::system_audio::NotetakerAudioMode::MicOnly;
         } else if !self.notetaker_audio_mode.uses_system() {
@@ -685,5 +688,14 @@ mod tests {
             loaded.notetaker_audio_apps,
             vec!["com.google.Chrome".to_string(), "com.apple.Safari".to_string()]
         );
+    }
+
+    #[test]
+    fn notetaker_diarize_defaults_false_and_roundtrips() {
+        assert!(!Settings::default().notetaker_diarize);
+        let mut s = Settings::default();
+        s.notetaker_diarize = true;
+        let loaded = Settings::parse(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(loaded.notetaker_diarize);
     }
 }

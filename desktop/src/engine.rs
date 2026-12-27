@@ -203,6 +203,30 @@ pub struct PipelinePaths {
 const HEY_CADENCE_SHA256: &str =
     "f56a17dbf05dc61db9bc227d11150787158de6df8b0b600c8c2ceeda90e0161d";
 
+/// Optional WeSpeaker ResNet34-LM ONNX speaker embedding model (~26.5 MB, CC-BY-4.0 / VoxCeleb2).
+/// Downloaded on demand only when the user enables speaker diarization.
+pub const SPEAKER_EMBED_FILE: (&str, &str, &str) = (
+    "speaker_embed.onnx",
+    "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/f0c48c298fd835726c27956a5d617bad7115627e/voxceleb_resnet34_LM.onnx",
+    "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068",
+);
+
+/// Ensures the optional WeSpeaker speaker-embedding ONNX model exists and matches its SHA-256.
+pub fn ensure_diarize_model(models_root: &Path, progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
+    let dir = models_root.join("models").join("pipeline");
+    let path = dir.join(SPEAKER_EMBED_FILE.0);
+    if path.is_file() && verify_file(&path, SPEAKER_EMBED_FILE.2).is_ok() {
+        return Ok(path);
+    }
+    let files = [(
+        SPEAKER_EMBED_FILE.0.to_string(),
+        SPEAKER_EMBED_FILE.1.to_string(),
+        SPEAKER_EMBED_FILE.2,
+    )];
+    download_verified(&dir, &files, progress)?;
+    Ok(path)
+}
+
 const PIPELINE_FILES: [(&str, &str, &str); 4] = [
     (
         "silero_vad.onnx",

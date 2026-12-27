@@ -282,6 +282,8 @@ pub(crate) enum Msg {
     NoteSystemOpened(u64, Arc<std::sync::atomic::AtomicU32>, String),
     NoteSystemAudioStatus(u64, String),
     NoteSegmentAdded(u64, notetaker::NoteSegment),
+    NoteSpeakersRelabeled(u64, Vec<(u64, notetaker::Speaker)>),
+    DiarizeModelReady(Result<PathBuf, String>),
     NoteShotCaptured(u64, notetaker::NoteShot, Vec<u8>),
     NoteShotError(u64, String),
     NoteFinished(u64, Result<f64, String>),
@@ -652,6 +654,7 @@ pub struct Cadence {
     pub note_summarizing: Option<Arc<AtomicBool>>,
     pub note_disk_usage: (usize, usize, u64),
     pub audio_apps: Vec<system_audio::AudioAppSource>,
+    pub diarize_downloading: bool,
     pub note_edit_id: Option<String>,
     pub note_edit_title: String,
     pub note_edit_thoughts: String,
@@ -815,6 +818,7 @@ impl Cadence {
             note_summarizing: None,
             note_disk_usage,
             audio_apps: Vec::new(),
+            diarize_downloading: false,
             note_edit_id: None,
             note_edit_title: String::new(),
             note_edit_thoughts: String::new(),
@@ -1732,6 +1736,22 @@ impl Cadence {
         mode == system_audio::NotetakerAudioMode::MicOnly
     }
 
+    pub fn ensure_diarize_model_async(&mut self) {
+        if self.diarize_downloading
+            || diarize::find_model_path(&paths().models, &config_dir()).is_some()
+        {
+            return;
+        }
+        self.diarize_downloading = true;
+        self.note_status = Some("Downloading speaker diarizer (26.5 MB)…".into());
+        let send = self.send();
+        std::thread::spawn(move || {
+            let res = engine::ensure_diarize_model(&config_dir(), |_, _| {})
+                .map_err(|e| format!("{e:#}"));
+            send(Msg::DiarizeModelReady(res));
+        });
+    }
+
     pub fn start_notetaker(&mut self) {
         let lang = self.settings.language.clone();
         if let Err(e) = self.can_start(lang.as_deref()) {
@@ -1792,6 +1812,7 @@ impl Cadence {
             auto_shots,
             self.settings.notetaker_audio_mode,
             self.settings.notetaker_audio_apps.clone(),
+            self.settings.notetaker_diarize,
             self.settings.notetaker_sensitivity,
             self.manager.clone(),
             capturer,
@@ -3170,6 +3191,26 @@ impl Cadence {
                 active.note.segments.sort_by(|a, b| a.offset_s.total_cmp(&b.offset_s));
                 let snapshot = active.note.clone();
                 self.persist_note(snapshot);
+            }
+            Msg::NoteSpeakersRelabeled(sid, updates) => {
+                if let Some(active) = &mut self.active_note {
+                    if active.session_id == sid {
+                        for (id, spk) in updates {
+                            if let Some(seg) = active.note.segments.iter_mut().find(|s| s.id == id) {
+                                seg.speaker = Some(spk);
+                            }
+                        }
+                        let snapshot = active.note.clone();
+                        self.persist_note(snapshot);
+                    }
+                }
+            }
+            Msg::DiarizeModelReady(res) => {
+                self.diarize_downloading = false;
+                match res {
+                    Ok(_) => self.note_status = Some("Speaker diarizer ready (local ONNX).".into()),
+                    Err(e) => self.note_status = Some(format!("Speaker diarizer download failed: {e}")),
+                }
             }
             Msg::NoteShotCaptured(sid, shot, png) => {
                 let Some(active) = &mut self.active_note else {
@@ -4859,5 +4900,58 @@ mod tests {
         assert!(!Cadence::should_engage_media_guard_for_notetaker(
             NotetakerAudioMode::SystemOnly
         ));
+    }
+
+    #[test]
+    fn note_speakers_relabeled_updates_active_note_segments() {
+        let mut app = Cadence::new();
+        let note = notetaker::NoteSession {
+            id: "note-diar".into(),
+            title: "Test".into(),
+            created_at_ms: 1,
+            ended_at_ms: None,
+            duration_s: 0.0,
+            engine: "nano-q3".into(),
+            language: Some("en".into()),
+            auto_screenshots: false,
+            segments: vec![
+                notetaker::NoteSegment {
+                    id: 1,
+                    offset_s: 0.0,
+                    end_s: 2.0,
+                    raw_text: "hello".into(),
+                    text: "hello".into(),
+                    speaker: Some(notetaker::Speaker::Cluster(0)),
+                },
+                notetaker::NoteSegment {
+                    id: 2,
+                    offset_s: 2.5,
+                    end_s: 4.5,
+                    raw_text: "hi there".into(),
+                    text: "hi there".into(),
+                    speaker: Some(notetaker::Speaker::Cluster(0)),
+                },
+            ],
+            screenshots: Vec::new(),
+            my_thoughts: String::new(),
+            summary: None,
+        };
+        app.active_note = Some(ActiveNotetaker {
+            session_id: 99,
+            started: Instant::now(),
+            stopping: false,
+            note,
+            workers: None,
+        });
+        app.handle_state(Msg::NoteSpeakersRelabeled(
+            99,
+            vec![
+                (1, notetaker::Speaker::Cluster(0)),
+                (2, notetaker::Speaker::Cluster(1)),
+            ],
+        ));
+        let segs = &app.active_note.as_ref().unwrap().note.segments;
+        assert_eq!(segs[0].speaker, Some(notetaker::Speaker::Cluster(0)));
+        assert_eq!(segs[1].speaker, Some(notetaker::Speaker::Cluster(1)));
     }
 }
