@@ -900,7 +900,8 @@ pub(crate) fn start_notetaker_workers(
     mic: Option<String>,
     language: Option<String>,
     auto_screenshots: bool,
-    system_audio: bool,
+    audio_mode: crate::system_audio::NotetakerAudioMode,
+    audio_apps: Vec<String>,
     sensitivity: CaptureSensitivity,
     manager: Arc<EngineManager>,
     capturer: Arc<dyn ScreenCapturer>,
@@ -916,24 +917,56 @@ pub(crate) fn start_notetaker_workers(
     let send_audio = send.clone();
     let paused_audio = privacy_paused.clone();
     let audio_thread = std::thread::spawn(move || {
-        let rec = match capture::start_controlled(mic.as_deref(), ctrl_audio, || {}) {
-            Ok(r) => r,
-            Err(e) => {
-                send_audio(Msg::NoteFinished(session_id, Err(format!("microphone: {e:#}"))));
-                return;
+        let rec = if audio_mode.uses_mic() {
+            match capture::start_controlled(mic.as_deref(), ctrl_audio, || {}) {
+                Ok(r) => {
+                    send_audio(Msg::NoteOpened(session_id, r.reader(), r.device.clone()));
+                    Some(r)
+                }
+                Err(e) => {
+                    send_audio(Msg::NoteFinished(session_id, Err(format!("microphone: {e:#}"))));
+                    return;
+                }
             }
+        } else {
+            None
         };
-        send_audio(Msg::NoteOpened(session_id, rec.reader(), rec.device.clone()));
-        let sys_cap = if system_audio {
-            match crate::system_audio::SystemAudioCapture::start() {
+
+        let sys_cap = if audio_mode.uses_system() {
+            match crate::system_audio::SystemAudioCapture::start_for_apps(&audio_apps) {
                 Ok(cap) => {
-                    send_audio(Msg::NoteSystemAudioStatus(
-                        session_id,
-                        format!("Recording Mic + {} (local only — inform participants).", cap.source_name()),
-                    ));
+                    if !audio_mode.uses_mic() {
+                        send_audio(Msg::NoteSystemOpened(
+                            session_id,
+                            cap.rms_bits(),
+                            cap.source_name().to_string(),
+                        ));
+                        send_audio(Msg::NoteSystemAudioStatus(
+                            session_id,
+                            format!(
+                                "Recording {} only (local only — inform participants if recording a call).",
+                                cap.source_name()
+                            ),
+                        ));
+                    } else {
+                        send_audio(Msg::NoteSystemAudioStatus(
+                            session_id,
+                            format!(
+                                "Recording Mic + {} (local only — inform participants).",
+                                cap.source_name()
+                            ),
+                        ));
+                    }
                     Some(cap)
                 }
                 Err(e) => {
+                    if !audio_mode.uses_mic() {
+                        send_audio(Msg::NoteFinished(
+                            session_id,
+                            Err(format!("device audio: {e:#}")),
+                        ));
+                        return;
+                    }
                     send_audio(Msg::NoteSystemAudioStatus(
                         session_id,
                         format!("Recording mic only ({e:#})."),
@@ -1014,7 +1047,7 @@ pub(crate) fn flush_channel_tail(
 #[allow(clippy::too_many_arguments)]
 fn run_notetaker_audio(
     session_id: u64,
-    rec: capture::Recording,
+    rec: Option<capture::Recording>,
     sys_cap: Option<crate::system_audio::SystemAudioCapture>,
     stop_rx: Receiver<()>,
     privacy_paused: Arc<AtomicBool>,
@@ -1023,7 +1056,7 @@ fn run_notetaker_audio(
     manager: Arc<EngineManager>,
     send: &dyn Fn(Msg),
 ) {
-    let dual = sys_cap.is_some();
+    let dual = rec.is_some() && sys_cap.is_some();
     let mut segmenter = Segmenter::new();
     let mut streamed = Vec::new();
     let mut consumed = 0usize;
@@ -1041,11 +1074,11 @@ fn run_notetaker_audio(
         match stop_rx.recv_timeout(Duration::from_millis(60)) {
             Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if rec.is_finished() {
+                if rec.as_ref().is_some_and(|r| r.is_finished()) {
                     break;
                 }
                 let schunk = sys_cap.as_ref().map(|s| s.drain_16k()).unwrap_or_default();
-                let chunk = rec.drain_16k();
+                let chunk = rec.as_ref().map(|r| r.drain_16k()).unwrap_or_default();
                 if privacy_paused.load(Ordering::Acquire) {
                     if !streamed.is_empty() {
                         streamed.clear();
@@ -1106,7 +1139,9 @@ fn run_notetaker_audio(
                                 }
                             }
                             Err(e) => {
-                                let _ = rec.finish();
+                                if let Some(r) = rec {
+                                    let _ = r.finish();
+                                }
                                 if let Some(s) = sys_cap {
                                     let _ = s.finish();
                                 }
@@ -1117,7 +1152,7 @@ fn run_notetaker_audio(
                     }
                 }
 
-                // 2. System / meeting audio stream (labeled `Remote`).
+                // 2. System / browser audio stream (labeled `Remote` only in dual mic+device mode).
                 if sys_cap.is_some() {
                     if !schunk.is_empty() {
                         append_bounded_pcm(
@@ -1151,7 +1186,7 @@ fn run_notetaker_audio(
                                                 end_s: seg_end_s,
                                                 raw_text: text.clone(),
                                                 text,
-                                                speaker: Some(Speaker::Remote),
+                                                speaker: dual.then_some(Speaker::Remote),
                                             },
                                         ));
                                         seg_id += 1;
@@ -1173,6 +1208,7 @@ fn run_notetaker_audio(
         }
     }
 
+    let mut sys_tail_err = None;
     if let Some(sys) = sys_cap {
         let tail = sys.finish();
         if let Err(e) = flush_channel_tail(
@@ -1180,46 +1216,57 @@ fn run_notetaker_audio(
             &mut sys_streamed,
             sys_consumed,
             &tail,
-            Some(Speaker::Remote),
+            dual.then_some(Speaker::Remote),
             language.as_deref(),
             &mut seg_id,
             &mut |audio, lang| transcribe_with_restart(&manager, audio, lang),
             send,
         ) {
-            send(Msg::NoteSystemAudioStatus(
-                session_id,
-                format!("System audio tail error ({e:#}); earlier segments preserved."),
-            ));
+            if rec.is_some() {
+                send(Msg::NoteSystemAudioStatus(
+                    session_id,
+                    format!("System audio tail error ({e:#}); earlier segments preserved."),
+                ));
+            } else {
+                sys_tail_err = Some(format!("{e:#}"));
+            }
         }
     }
 
-    match rec.finish() {
-        Ok(tail_audio) => {
-            let tail_res = flush_channel_tail(
-                session_id,
-                &mut streamed,
-                consumed,
-                &tail_audio,
-                dual.then_some(Speaker::Me),
-                language.as_deref(),
-                &mut seg_id,
-                &mut |audio, lang| transcribe_with_restart(&manager, audio, lang),
-                send,
-            );
-            let _ = segment::join_segments(std::iter::empty::<&str>(), language.as_deref());
-            match tail_res {
-                Ok(()) => {
-                    let duration_s = started_at.elapsed().as_secs_f64();
-                    send(Msg::NoteFinished(session_id, Ok(duration_s)));
-                }
-                Err(e) => {
-                    send(Msg::NoteFinished(session_id, Err(format!("{e:#}"))));
+    if let Some(rec) = rec {
+        match rec.finish() {
+            Ok(tail_audio) => {
+                let tail_res = flush_channel_tail(
+                    session_id,
+                    &mut streamed,
+                    consumed,
+                    &tail_audio,
+                    dual.then_some(Speaker::Me),
+                    language.as_deref(),
+                    &mut seg_id,
+                    &mut |audio, lang| transcribe_with_restart(&manager, audio, lang),
+                    send,
+                );
+                let _ = segment::join_segments(std::iter::empty::<&str>(), language.as_deref());
+                match tail_res {
+                    Ok(()) => {
+                        let duration_s = started_at.elapsed().as_secs_f64();
+                        send(Msg::NoteFinished(session_id, Ok(duration_s)));
+                    }
+                    Err(e) => {
+                        send(Msg::NoteFinished(session_id, Err(format!("{e:#}"))));
+                    }
                 }
             }
+            Err(e) => {
+                send(Msg::NoteFinished(session_id, Err(format!("{e:#}"))));
+            }
         }
-        Err(e) => {
-            send(Msg::NoteFinished(session_id, Err(format!("{e:#}"))));
-        }
+    } else if let Some(err) = sys_tail_err {
+        send(Msg::NoteFinished(session_id, Err(err)));
+    } else {
+        let duration_s = started_at.elapsed().as_secs_f64();
+        send(Msg::NoteFinished(session_id, Ok(duration_s)));
     }
 }
 

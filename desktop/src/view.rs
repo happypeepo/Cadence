@@ -145,7 +145,10 @@ pub fn draw(app: &mut Cadence, ui: &mut Ui<'_>) {
 
         if prev_tab != app.tab {
             match app.tab {
-                Tab::Notes => app.refresh_note_usage(),
+                Tab::Notes => {
+                    app.refresh_note_usage();
+                    app.refresh_audio_apps();
+                }
                 Tab::History => app.refresh_clip_usage(),
                 Tab::Dictionary => {
                     app.dictionary.reload_if_changed();
@@ -552,7 +555,10 @@ fn hero(app: &mut Cadence, ui: &mut Ui<'_>, keys: &str) {
                     if ui.button("Cancel").clicked() { app.cancel_dictation(); }
                     if can_stop && main_button(ui, "Stop", true) { app.stop_dictation(); }
                 } else if app.active_note.is_some() {
-                    if ui.button("Open Notes").clicked() { app.tab = Tab::Notes; }
+                    if ui.button("Open Notes").clicked() {
+                        app.refresh_audio_apps();
+                        app.tab = Tab::Notes;
+                    }
                     if main_button(ui, "Stop note", true) { app.stop_notetaker(); }
                 } else {
                     let ready = app.can_start(app.settings.language.as_deref()).is_ok();
@@ -1421,12 +1427,29 @@ fn screen_and_notes_settings(app: &mut Cadence, ui: &mut Ui<'_>, next: &mut crat
             &mut next.notetaker_enabled,
         );
         if next.notetaker_enabled {
-            toggle(
+            let modes = crate::system_audio::NotetakerAudioMode::ALL.map(|m| (m, m.label()));
+            choice(
                 ui,
-                "Capture meeting / system audio",
-                "Also capture remote callers (Zoom, Google Meet, Teams) locally and label Me vs Remote. Inform participants before recording.",
-                &mut next.notetaker_system_audio,
+                "Notetaker audio",
+                "Record mic only, mic + device/browser audio (Me vs Remote), or device/browser audio only (no mic).",
+                &mut next.notetaker_audio_mode,
+                &modes,
             );
+            next.notetaker_system_audio = next.notetaker_audio_mode.uses_system();
+            if next.notetaker_audio_mode.uses_system() {
+                let src = if next.notetaker_audio_apps.is_empty() {
+                    "All device audio".to_string()
+                } else {
+                    next.notetaker_audio_apps
+                        .iter()
+                        .map(|id| crate::system_audio::app_display_info(id).0)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                ui.text(format_args!("Source: {src} (choose specific browsers in the Notes tab)."))
+                    .muted()
+                    .text_sm();
+            }
             toggle(
                 ui,
                 "Auto-capture screenshots",
@@ -1578,12 +1601,6 @@ fn draw_notes(app: &mut Cadence, ui: &mut Ui<'_>) {
                     next.notetaker_auto_screenshots = auto;
                     app.apply(next);
                 }
-                let mut sys_audio = app.settings.notetaker_system_audio;
-                if ui.switch(&mut sys_audio, "System audio").clicked() {
-                    let mut next = app.settings.clone();
-                    next.notetaker_system_audio = sys_audio;
-                    app.apply(next);
-                }
                 ui.spacer();
                 let (n_count, s_count, bytes) = app.note_disk_usage;
                 if n_count > 0 {
@@ -1595,10 +1612,108 @@ fn draw_notes(app: &mut Cadence, ui: &mut Ui<'_>) {
                     }
                 }
             });
-            if app.settings.notetaker_system_audio {
-                ui.text("System audio capture is 100% local (Me vs Remote). Remind meeting participants before recording.")
-                    .muted()
-                    .text_sm();
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                ui.text("Audio:").muted().text_sm();
+                for mode in crate::system_audio::NotetakerAudioMode::ALL {
+                    let selected = app.settings.notetaker_audio_mode == mode;
+                    let clicked = if selected {
+                        ui.button(mode.label()).primary().small().clicked()
+                    } else {
+                        ui.button(mode.label()).ghost().small().clicked()
+                    };
+                    if clicked && !selected {
+                        let mut next = app.settings.clone();
+                        next.notetaker_audio_mode = mode;
+                        next.notetaker_system_audio = mode.uses_system();
+                        app.apply(next);
+                        if mode.uses_system() {
+                            app.refresh_audio_apps();
+                        }
+                    }
+                }
+            });
+            if app.settings.notetaker_audio_mode.uses_system() {
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    ui.text("Source:").muted().text_sm();
+                    let all_selected = app.settings.notetaker_audio_apps.is_empty();
+                    let all_clicked = if all_selected {
+                        ui.button("All device audio").primary().small().clicked()
+                    } else {
+                        ui.button("All device audio").ghost().small().clicked()
+                    };
+                    if all_clicked && !all_selected {
+                        let mut next = app.settings.clone();
+                        next.notetaker_audio_apps.clear();
+                        app.apply(next);
+                    }
+                    if crate::system_audio::supports_app_audio_capture() {
+                        for src in app.audio_apps.clone() {
+                            let selected = app
+                                .settings
+                                .notetaker_audio_apps
+                                .iter()
+                                .any(|id| id.eq_ignore_ascii_case(&src.id));
+                            let chip_label = if src.is_playing {
+                                format!("{} (playing)", src.label)
+                            } else {
+                                src.label.clone()
+                            };
+                            let clicked = if selected {
+                                ui.button(&chip_label).primary().small().clicked()
+                            } else {
+                                ui.button(&chip_label).ghost().small().clicked()
+                            };
+                            if clicked {
+                                let mut next = app.settings.clone();
+                                if selected {
+                                    next.notetaker_audio_apps
+                                        .retain(|id| !id.eq_ignore_ascii_case(&src.id));
+                                } else {
+                                    next.notetaker_audio_apps.push(src.id.clone());
+                                }
+                                app.apply(next);
+                            }
+                        }
+                        // Also show any saved app IDs that are not currently running so the user can remove them.
+                        let saved_offline: Vec<String> = app
+                            .settings
+                            .notetaker_audio_apps
+                            .iter()
+                            .filter(|id| {
+                                !app.audio_apps
+                                    .iter()
+                                    .any(|src| src.id.eq_ignore_ascii_case(id))
+                            })
+                            .cloned()
+                            .collect();
+                        for id in saved_offline {
+                            let lbl = format!("{} (closed)", crate::system_audio::app_display_info(&id).0);
+                            if ui.button(&lbl).primary().small().clicked() {
+                                let mut next = app.settings.clone();
+                                next.notetaker_audio_apps
+                                    .retain(|cur| !cur.eq_ignore_ascii_case(&id));
+                                app.apply(next);
+                            }
+                        }
+                        if ui.button("Refresh").ghost().small().clicked() {
+                            app.refresh_audio_apps();
+                        }
+                    }
+                });
+                if crate::system_audio::supports_app_audio_capture() && app.audio_apps.is_empty() {
+                    ui.text("Play audio in a browser (Chrome, Safari, Arc, Firefox...) and click Refresh to capture it individually.")
+                        .muted()
+                        .text_sm();
+                }
+                let hint = match app.settings.notetaker_audio_mode {
+                    crate::system_audio::NotetakerAudioMode::SystemOnly => {
+                        "Recording device/browser audio locally — microphone stays off. Remind participants before recording a call."
+                    }
+                    _ => {
+                        "Recording Mic + device/browser audio locally (Me vs Remote). Remind meeting participants before recording."
+                    }
+                };
+                ui.text(hint).muted().text_sm();
             }
             ui.text_input(&mut app.note_query)
                 .placeholder("Search notes, transcripts, and thoughts")

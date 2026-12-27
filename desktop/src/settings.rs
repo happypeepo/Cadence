@@ -77,6 +77,8 @@ pub struct Settings {
     pub notetaker_enabled: bool,
     pub notetaker_auto_screenshots: bool,
     pub notetaker_system_audio: bool,
+    pub notetaker_audio_mode: crate::system_audio::NotetakerAudioMode,
+    pub notetaker_audio_apps: Vec<String>,
     pub notetaker_sensitivity: crate::visual_diff::CaptureSensitivity,
     pub allow_notes_read: bool,
     pub privacy_blacklist_enabled: bool,
@@ -139,6 +141,8 @@ impl Default for Settings {
             notetaker_enabled: false,
             notetaker_auto_screenshots: true,
             notetaker_system_audio: false,
+            notetaker_audio_mode: crate::system_audio::NotetakerAudioMode::MicOnly,
+            notetaker_audio_apps: Vec::new(),
             notetaker_sensitivity: crate::visual_diff::CaptureSensitivity::Balanced,
             allow_notes_read: false,
             privacy_blacklist_enabled: true,
@@ -221,6 +225,12 @@ impl Settings {
             s.history_enabled = false;
             s.audio_retention = AudioRetention::Off;
         }
+        if s.notetaker_system_audio
+            && s.notetaker_audio_mode == crate::system_audio::NotetakerAudioMode::MicOnly
+        {
+            s.notetaker_audio_mode = crate::system_audio::NotetakerAudioMode::MicAndSystem;
+        }
+        s.notetaker_system_audio = s.notetaker_audio_mode.uses_system();
         Ok(s)
     }
 
@@ -274,6 +284,11 @@ impl Settings {
         safe.draw_enabled &= self.draw_enabled;
         safe.notetaker_enabled &= self.notetaker_enabled;
         safe.notetaker_system_audio &= self.notetaker_system_audio;
+        if !safe.notetaker_system_audio {
+            safe.notetaker_audio_mode = crate::system_audio::NotetakerAudioMode::MicOnly;
+        } else if !self.notetaker_audio_mode.uses_system() {
+            safe.notetaker_audio_mode = crate::system_audio::NotetakerAudioMode::MicOnly;
+        }
         safe.allow_notes_read &= self.allow_notes_read;
         if self.audio_retention.duration() < old.audio_retention.duration() {
             safe.audio_retention = self.audio_retention;
@@ -641,5 +656,34 @@ mod tests {
         assert!(s.authorize(&NotesList { query: None, limit: 10 }, None).is_ok());
         assert!(s.authorize(&NoteGet { id: "n1".into() }, None).is_ok());
         assert!(s.authorize(&LastDraw, None).is_ok());
+    }
+
+    #[test]
+    fn legacy_notetaker_system_audio_true_migrates_to_mic_and_system() {
+        let json = br#"{"schema_version":1,"notetaker_enabled":true,"notetaker_system_audio":true}"#;
+        let s = Settings::parse(json).unwrap();
+        assert_eq!(
+            s.notetaker_audio_mode,
+            crate::system_audio::NotetakerAudioMode::MicAndSystem
+        );
+        assert!(s.notetaker_system_audio);
+    }
+
+    #[test]
+    fn notetaker_audio_apps_roundtrips_json() {
+        let mut s = Settings::default();
+        s.notetaker_audio_mode = crate::system_audio::NotetakerAudioMode::SystemOnly;
+        s.notetaker_audio_apps = vec!["com.google.Chrome".into(), "com.apple.Safari".into()];
+        let data = serde_json::to_vec(&s).unwrap();
+        let loaded = Settings::parse(&data).unwrap();
+        assert_eq!(
+            loaded.notetaker_audio_mode,
+            crate::system_audio::NotetakerAudioMode::SystemOnly
+        );
+        assert!(loaded.notetaker_system_audio);
+        assert_eq!(
+            loaded.notetaker_audio_apps,
+            vec!["com.google.Chrome".to_string(), "com.apple.Safari".to_string()]
+        );
     }
 }

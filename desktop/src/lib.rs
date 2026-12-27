@@ -279,6 +279,7 @@ pub(crate) enum Msg {
     DrawCopyAll,
     DrawDismiss,
     NoteOpened(u64, capture::AudioReader, String),
+    NoteSystemOpened(u64, Arc<std::sync::atomic::AtomicU32>, String),
     NoteSystemAudioStatus(u64, String),
     NoteSegmentAdded(u64, notetaker::NoteSegment),
     NoteShotCaptured(u64, notetaker::NoteShot, Vec<u8>),
@@ -650,6 +651,7 @@ pub struct Cadence {
     pub note_status: Option<String>,
     pub note_summarizing: Option<Arc<AtomicBool>>,
     pub note_disk_usage: (usize, usize, u64),
+    pub audio_apps: Vec<system_audio::AudioAppSource>,
     pub note_edit_id: Option<String>,
     pub note_edit_title: String,
     pub note_edit_thoughts: String,
@@ -812,6 +814,7 @@ impl Cadence {
             note_status: None,
             note_summarizing: None,
             note_disk_usage,
+            audio_apps: Vec::new(),
             note_edit_id: None,
             note_edit_title: String::new(),
             note_edit_thoughts: String::new(),
@@ -1446,6 +1449,7 @@ impl Cadence {
 
     /// Applies a settings change at once and saves it; a rejected hotkey keeps the old one.
     pub fn apply(&mut self, mut new: Settings) {
+        new.notetaker_system_audio = new.notetaker_audio_mode.uses_system();
         new.sync_retention(&self.settings);
         if (self.session.is_some() || self.retranscribing_id.is_some() || self.switching || self.calibration != CalibrationState::Idle)
             && (new.engine != self.settings.engine || new.language != self.settings.language
@@ -1720,6 +1724,14 @@ impl Cadence {
         }
     }
 
+    pub fn refresh_audio_apps(&mut self) {
+        self.audio_apps = system_audio::list_audio_apps();
+    }
+
+    pub fn should_engage_media_guard_for_notetaker(mode: system_audio::NotetakerAudioMode) -> bool {
+        mode == system_audio::NotetakerAudioMode::MicOnly
+    }
+
     pub fn start_notetaker(&mut self) {
         let lang = self.settings.language.clone();
         if let Err(e) = self.can_start(lang.as_deref()) {
@@ -1778,7 +1790,8 @@ impl Cadence {
             self.settings.microphone.clone(),
             lang,
             auto_shots,
-            self.settings.notetaker_system_audio,
+            self.settings.notetaker_audio_mode,
+            self.settings.notetaker_audio_apps.clone(),
             self.settings.notetaker_sensitivity,
             self.manager.clone(),
             capturer,
@@ -1792,8 +1805,11 @@ impl Cadence {
             workers: Some(workers),
         });
         self.selected_note_id = Some(id);
-        self.media_guard =
-            MediaGuard::engage(self.settings.media_action, self.settings.duck_volume);
+        self.media_guard = if Self::should_engage_media_guard_for_notetaker(self.settings.notetaker_audio_mode) {
+            MediaGuard::engage(self.settings.media_action, self.settings.duck_volume)
+        } else {
+            None
+        };
         self.show_indicator(Phase::Recording);
         self.play_cue(SoundCue::Start);
         self.refresh_privacy_state();
@@ -3122,6 +3138,16 @@ impl Cadence {
                     if let Some(bits) = self.reader.as_ref().map(|r| r.rms_bits()) {
                         self.start_meter(bits);
                     }
+                }
+            }
+            Msg::NoteSystemOpened(sid, rms_bits, source) => {
+                if self.active_note.as_ref().is_some_and(|n| n.session_id == sid) {
+                    self.actual_mic = Some(source);
+                    self.reader = None;
+                    #[cfg(target_os = "macos")]
+                    self.start_meter(rms_bits);
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = rms_bits;
                 }
             }
             Msg::NoteSystemAudioStatus(sid, status) => {
@@ -4819,5 +4845,19 @@ mod tests {
         assert_eq!(resp["entries"][0]["attachments"].as_array().unwrap().len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notetaker_system_audio_modes_do_not_engage_media_duck_or_pause() {
+        use system_audio::NotetakerAudioMode;
+        assert!(Cadence::should_engage_media_guard_for_notetaker(
+            NotetakerAudioMode::MicOnly
+        ));
+        assert!(!Cadence::should_engage_media_guard_for_notetaker(
+            NotetakerAudioMode::MicAndSystem
+        ));
+        assert!(!Cadence::should_engage_media_guard_for_notetaker(
+            NotetakerAudioMode::SystemOnly
+        ));
     }
 }
