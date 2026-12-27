@@ -838,7 +838,11 @@ fn draw_home(app: &mut Cadence, ui: &mut Ui<'_>, keys_text: &str) {
             advanced_settings(app, ui, &mut next);
         }
         if next != app.settings {
+            let enabling_diarize = next.notetaker_diarize && !app.settings.notetaker_diarize;
             app.apply(next);
+            if enabling_diarize {
+                app.ensure_diarize_model_async();
+            }
         }
     });
 }

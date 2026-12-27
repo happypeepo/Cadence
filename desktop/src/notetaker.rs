@@ -1917,4 +1917,62 @@ mod tests {
         assert_eq!(segs[1].speaker, Some(Speaker::Cluster(1)));
         assert_eq!(segs[2].speaker, Some(Speaker::Cluster(1)));
     }
+
+    #[test]
+    fn markdown_export_renders_speaker_and_remote_clusters() {
+        let mut device_note = test_note();
+        device_note.segments = vec![
+            NoteSegment {
+                id: 1,
+                offset_s: 2.0,
+                end_s: 5.0,
+                raw_text: "Welcome everyone.".into(),
+                text: "Welcome everyone.".into(),
+                speaker: Some(Speaker::Cluster(0)),
+            },
+            NoteSegment {
+                id: 2,
+                offset_s: 6.0,
+                end_s: 9.0,
+                raw_text: "Thanks for hosting.".into(),
+                text: "Thanks for hosting.".into(),
+                speaker: Some(Speaker::Cluster(1)),
+            },
+        ];
+        let md_dev = to_markdown(&device_note, None);
+        assert!(md_dev.contains("**[00:02] Speaker 1:** Welcome everyone."), "{md_dev}");
+        assert!(md_dev.contains("**[00:06] Speaker 2:** Thanks for hosting."), "{md_dev}");
+
+        let mut dual_note = test_note();
+        dual_note.segments = vec![
+            NoteSegment {
+                id: 1,
+                offset_s: 1.0,
+                end_s: 3.0,
+                raw_text: "Checking audio.".into(),
+                text: "Checking audio.".into(),
+                speaker: Some(Speaker::Me),
+            },
+            NoteSegment {
+                id: 2,
+                offset_s: 4.0,
+                end_s: 7.0,
+                raw_text: "Loud and clear.".into(),
+                text: "Loud and clear.".into(),
+                speaker: Some(Speaker::RemoteCluster(0)),
+            },
+            NoteSegment {
+                id: 3,
+                offset_s: 8.0,
+                end_s: 11.0,
+                raw_text: "I can hear you too.".into(),
+                text: "I can hear you too.".into(),
+                speaker: Some(Speaker::RemoteCluster(1)),
+            },
+        ];
+        let md_dual = to_markdown(&dual_note, None);
+        assert!(md_dual.contains("**[00:01] Me:** Checking audio."), "{md_dual}");
+        assert!(md_dual.contains("**[00:04] Remote 1:** Loud and clear."), "{md_dual}");
+        assert!(md_dual.contains("**[00:08] Remote 2:** I can hear you too."), "{md_dual}");
+    }
 }

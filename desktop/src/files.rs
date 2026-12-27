@@ -680,15 +680,6 @@ pub fn transcribe_timed_with_options(
     })
 }
 
-pub(super) fn run_timed(
-    input: &str,
-    engine: &str,
-    language: Option<&str>,
-    progress: impl FnMut(f64) -> Result<()>,
-) -> Result<FileTranscript> {
-    run_timed_with_options(input, engine, language, false, progress)
-}
-
 pub(super) fn run_timed_with_options(
     input: &str,
     engine: &str,

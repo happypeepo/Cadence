@@ -611,4 +611,145 @@ mod tests {
         assert!(e1.iter().all(|v| v.is_finite()) && e2.iter().all(|v| v.is_finite()));
         eprintln!("WeSpeaker OK: dim={}, cos(150Hz, 320Hz)={:.4}", e1.len(), cosine_similarity(&e1, &e2));
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "downloads 26.5 MB WeSpeaker ONNX model and synthesizes 3 macOS voices in a temp dir"]
+    fn real_multispeaker_voice_diarization_accuracy() {
+        use std::process::Command;
+
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("cadence-diarize-eval-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = Cleanup(dir.clone());
+
+        let list_out = Command::new("say").args(["-v", "?"]).output().expect("run say -v ?");
+        let list_txt = String::from_utf8_lossy(&list_out.stdout);
+        let available: Vec<String> = list_txt
+            .lines()
+            .filter_map(|l| l.split("  ").next().map(|s| s.trim().to_string()))
+            .collect();
+        let pick_voice = |candidates: &[&str]| -> String {
+            candidates
+                .iter()
+                .find(|c| available.iter().any(|v| v == **c))
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| panic!("none of voices {candidates:?} installed"))
+        };
+        let voice_a = pick_voice(&["Samantha", "Flo (English (US))", "Reed (English (US))"]);
+        let voice_b = pick_voice(&["Daniel", "Eddy (English (UK))", "Albert"]);
+        let voice_c = pick_voice(&["Aman (English (India))", "Fred", "Rocko (English (US))"]);
+        eprintln!("Testing voices: A={voice_a:?}, B={voice_b:?}, C={voice_c:?}");
+
+        let turns: Vec<(usize, &str, &str)> = vec![
+            (0, &voice_a, "Good morning everyone, let us review the deployment timeline for the next release."),
+            (1, &voice_b, "Thanks for setting this up. The Linux packaging checks passed on Ubuntu earlier today."),
+            (2, &voice_c, "I also verified the Windows installer build and updated the documentation links."),
+            (0, &voice_a, "Sounds great. Should we ship the portable bundle right after the hardware checks finish?"),
+            (1, &voice_b, "Yes, waiting for one clean run on PipeWire and WASAPI loopback makes sense to me."),
+            (2, &voice_c, "Agreed. I will prepare the release checklist and ping the team once everything is green."),
+            (0, &voice_a, "Perfect, thank you both for the thorough review. Let us wrap up here."),
+        ];
+
+        let synth_wav = |name: &str, voice: &str, text: &str| -> Vec<f32> {
+            let aiff = dir.join(format!("{name}.aiff"));
+            let wav = dir.join(format!("{name}.wav"));
+            let st1 = Command::new("say")
+                .args(["-v", voice, "-o"])
+                .arg(&aiff)
+                .arg(text)
+                .status()
+                .expect("say failed");
+            assert!(st1.success(), "say failed for {voice}");
+            let st2 = Command::new("/usr/bin/afconvert")
+                .args(["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"])
+                .arg(&aiff)
+                .arg(&wav)
+                .status()
+                .expect("afconvert failed");
+            assert!(st2.success(), "afconvert failed for {voice}");
+            let bytes = std::fs::read(&wav).unwrap();
+            let mut pos = 12usize;
+            while pos + 8 <= bytes.len() {
+                let id = &bytes[pos..pos + 4];
+                let sz = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+                if id == b"data" {
+                    let body = &bytes[pos + 8..(pos + 8 + sz).min(bytes.len())];
+                    return body
+                        .chunks_exact(2)
+                        .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+                        .collect();
+                }
+                pos += 8 + sz + (sz & 1);
+            }
+            panic!("WAV missing data chunk: {}", wav.display());
+        };
+
+        let model_path = crate::engine::ensure_diarize_model(&dir, |_, _| {})
+            .expect("download & verify speaker_embed.onnx");
+        let mut embedder = SpeakerEmbedder::load(&model_path).expect("load speaker_embed.onnx");
+
+        let mut embs = Vec::new();
+        let mut durs = Vec::new();
+        let mut expected = Vec::new();
+        let mut online = OnlineDiarizer::new(DEFAULT_COSINE_THRESHOLD, DEFAULT_MAX_SPEAKERS);
+        let mut live_labels = Vec::new();
+
+        for (i, (spk, voice, text)) in turns.iter().enumerate() {
+            let pcm = synth_wav(&format!("t{i}"), voice, text);
+            let dur_s = pcm.len() as f64 / SAMPLE_RATE as f64;
+            let emb = embedder.embed(&pcm).expect("embed turn");
+            live_labels.push(online.assign_live(i as u64 + 1, emb.clone(), dur_s));
+            embs.push(emb);
+            durs.push(dur_s);
+            expected.push(*spk);
+        }
+
+        let mut min_same = f32::INFINITY;
+        let mut max_cross = f32::NEG_INFINITY;
+        eprintln!("Cosine similarity matrix (7 turns, 3 real voices):");
+        for i in 0..embs.len() {
+            let row: Vec<String> = (0..embs.len())
+                .map(|j| {
+                    let s = cosine_similarity(&embs[i], &embs[j]);
+                    if i < j {
+                        if expected[i] == expected[j] {
+                            min_same = min_same.min(s);
+                        } else {
+                            max_cross = max_cross.max(s);
+                        }
+                    }
+                    format!("{s:+.3}")
+                })
+                .collect();
+            eprintln!("  t{i} (spk {}): {}", expected[i], row.join(" "));
+        }
+        let margin = min_same - max_cross;
+        eprintln!("min_same={min_same:.4} max_cross={max_cross:.4} margin={margin:.4} threshold={DEFAULT_COSINE_THRESHOLD:.2}");
+
+        let finalized: Vec<usize> = online.finalize_clusters().into_iter().map(|(_, l)| l).collect();
+        let batch = cluster_speakers(&embs, &durs, DEFAULT_COSINE_THRESHOLD, DEFAULT_MAX_SPEAKERS);
+        eprintln!("expected={expected:?} live={live_labels:?} finalized={finalized:?} batch={batch:?}");
+
+        assert_eq!(live_labels, expected, "live labels mismatch (min_same={min_same:.4}, max_cross={max_cross:.4})");
+        assert_eq!(finalized, expected, "finalized labels mismatch");
+        assert_eq!(batch, expected, "batch labels mismatch");
+
+        // Short < 0.6 s turn inheritance check.
+        let short_pcm = synth_wav("short_b", &voice_b, "Yes.");
+        let short_dur = short_pcm.len() as f64 / SAMPLE_RATE as f64;
+        eprintln!("short turn duration: {short_dur:.3}s");
+        let short_emb = embedder.embed(&short_pcm).expect("embed short turn");
+        let short_live = online.assign_live(99, short_emb, short_dur);
+        if short_dur < MIN_EMBED_DURATION_S {
+            assert_eq!(short_live, 0, "short turn should inherit previous live speaker (A=0)");
+        }
+    }
 }

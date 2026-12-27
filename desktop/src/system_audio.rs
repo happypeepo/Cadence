@@ -443,29 +443,14 @@ impl Drop for SystemAudioCapture {
     }
 }
 
-fn open_cpal_input(
+fn build_stream_for_config(
     device: &cpal::Device,
-    source: String,
-    #[cfg(target_os = "macos")] tap_guard: Option<macos_tap::TapGuard>,
-) -> Result<SystemAudioCapture> {
-    let config = device
-        .default_input_config()
-        // A Windows output device has no input config; cpal opens its input stream as WASAPI loopback.
-        .or_else(|_| device.default_output_config())
-        .context("Failed to read system audio input config")?;
-    let rate = config.sample_rate();
-    let channels = config.channels() as usize;
-    let rms_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
-    let state = Arc::new(Mutex::new(CaptureState {
-        resampler: StreamResampler::new(rate)?,
-        pcm_16k: Vec::new(),
-        channels,
-        rms_bits: rms_bits.clone(),
-    }));
+    config: &cpal::SupportedStreamConfig,
+    state: &Arc<Mutex<CaptureState>>,
+) -> Result<cpal::Stream> {
     let st = state.clone();
     let err_fn = |err| eprintln!("cadence: system audio stream error: {err}");
     let stream_cfg: cpal::StreamConfig = config.clone().into();
-
     let stream = match config.sample_format() {
         cpal::SampleFormat::F32 => device.build_input_stream(
             stream_cfg,
@@ -493,19 +478,90 @@ fn open_cpal_input(
         )?,
         other => bail!("Unsupported system audio sample format: {other:?}"),
     };
-    stream.play().context("Failed to start system audio stream")?;
-    Ok(SystemAudioCapture {
-        backend: Some(Backend::Cpal {
-            _stream: stream,
-            #[cfg(target_os = "macos")]
-            _tap_guard: tap_guard,
-        }),
-        pcm_16k: state,
-        rms_bits,
-        source,
-        #[cfg(target_os = "linux")]
-        parec_buf: Arc::new(Mutex::new(Vec::new())),
-    })
+    Ok(stream)
+}
+
+fn candidate_input_configs(
+    device: &cpal::Device,
+    primary: cpal::SupportedStreamConfig,
+) -> Vec<cpal::SupportedStreamConfig> {
+    let mut out = vec![primary];
+    let preferred = [16_000u32, 48_000, 44_100, 24_000];
+    if let Ok(ranges) = device.supported_input_configs() {
+        for r in ranges {
+            let mut add = |sr: u32| {
+                let cfg = r.with_sample_rate(sr);
+                if !out.iter().any(|c| {
+                    c.sample_rate() == cfg.sample_rate()
+                        && c.channels() == cfg.channels()
+                        && c.sample_format() == cfg.sample_format()
+                }) {
+                    out.push(cfg);
+                }
+            };
+            for sr in preferred {
+                if sr >= r.min_sample_rate() && sr <= r.max_sample_rate() {
+                    add(sr);
+                }
+            }
+            add(r.max_sample_rate());
+            add(r.min_sample_rate());
+        }
+    }
+    out
+}
+
+fn open_cpal_input(
+    device: &cpal::Device,
+    source: String,
+    #[cfg(target_os = "macos")] tap_guard: Option<macos_tap::TapGuard>,
+) -> Result<SystemAudioCapture> {
+    let primary = device
+        .default_input_config()
+        // A Windows output device has no input config; cpal opens its input stream as WASAPI loopback.
+        .or_else(|_| device.default_output_config())
+        .context("Failed to read system audio input config")?;
+    let candidates = candidate_input_configs(device, primary);
+    let mut last_err = None;
+    for config in candidates {
+        let rate = config.sample_rate();
+        let channels = config.channels() as usize;
+        let resampler = match StreamResampler::new(rate) {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = Some(e);
+                continue;
+            }
+        };
+        let rms_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let state = Arc::new(Mutex::new(CaptureState {
+            resampler,
+            pcm_16k: Vec::new(),
+            channels,
+            rms_bits: rms_bits.clone(),
+        }));
+        match build_stream_for_config(device, &config, &state) {
+            Ok(stream) => {
+                stream.play().context("Failed to start system audio stream")?;
+                return Ok(SystemAudioCapture {
+                    backend: Some(Backend::Cpal {
+                        _stream: stream,
+                        #[cfg(target_os = "macos")]
+                        _tap_guard: tap_guard,
+                    }),
+                    pcm_16k: state,
+                    rms_bits,
+                    source,
+                    #[cfg(target_os = "linux")]
+                    parec_buf: Arc::new(Mutex::new(Vec::new())),
+                });
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("No supported system audio input config")))
 }
 
 fn device_label(d: &cpal::Device) -> Option<String> {
@@ -1129,5 +1185,57 @@ Sink Input #57
         // Should not panic and never include Cadence itself or OS daemons.
         assert!(!apps.iter().any(|a| a.id.eq_ignore_ascii_case("dev.cadence.desktop")));
         eprintln!("Detected macOS audio apps ({}): {:?}", apps.len(), apps);
+    }
+
+    #[test]
+    fn start_for_apps_missing_app_returns_actionable_error() {
+        let err = SystemAudioCapture::start_for_apps(&["com.cadence.NonExistentBrowser".into()])
+            .err()
+            .expect("missing app must fail rather than falling back to all device audio");
+        let msg = format!("{err:#}");
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            assert!(
+                msg.contains("has no active audio stream yet")
+                    || msg.contains("has no active PipeWire/PulseAudio stream yet"),
+                "unexpected error: {msg}"
+            );
+        } else {
+            assert!(msg.contains("not yet supported on Windows"), "unexpected error: {msg}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "exercises real macOS CoreAudio Process Tap (requires Screen & System Audio Recording TCC)"]
+    fn macos_live_tap_creation_smoke() {
+        // 1. All device audio tap.
+        match SystemAudioCapture::start_for_apps(&[]) {
+            Ok(cap) => {
+                eprintln!("Global tap opened: {}", cap.source_name());
+                let _bits = cap.rms_bits();
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                let samples = cap.finish();
+                eprintln!("Global tap drained {} samples (16 kHz mono)", samples.len());
+            }
+            Err(e) => {
+                eprintln!("Global tap unavailable (TCC or audio device): {e:#}");
+            }
+        }
+        // 2. Per-browser tap if a browser is currently registered with CoreAudio.
+        if let Some(browser) = list_audio_apps().into_iter().find(|a| a.is_browser) {
+            match SystemAudioCapture::start_for_apps(std::slice::from_ref(&browser.id)) {
+                Ok(cap) => {
+                    eprintln!("Per-browser tap opened: {} ({})", cap.source_name(), browser.id);
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    let samples = cap.finish();
+                    eprintln!("Per-browser tap drained {} samples (16 kHz mono)", samples.len());
+                }
+                Err(e) => {
+                    eprintln!("Per-browser tap failed for {}: {e:#}", browser.id);
+                }
+            }
+        } else {
+            eprintln!("No browser currently exposing a CoreAudio process object");
+        }
     }
 }
