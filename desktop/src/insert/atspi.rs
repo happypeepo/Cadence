@@ -265,16 +265,39 @@ pub(super) fn deliver(target: &Target, text: &str) -> Result<(), DeliveryError> 
     if text.is_empty() || text.len() > 65535 || text.chars().any(char::is_control) {
         return Err(DeliveryError::Unavailable);
     }
-    let editable = proxy(&target.bus, &s.field, "org.a11y.atspi.EditableText")
-        .ok_or(DeliveryError::Unavailable)?;
     if focused(&target.bus).as_ref() != Some(s) {
         return Err(DeliveryError::Changed);
     }
-    let result: zbus::Result<bool> =
-        editable.call("InsertText", &(s.caret, text, text.len() as i32));
-    if matches!(result, Ok(true)) {
-        Ok(())
-    } else {
-        Err(DeliveryError::Uncertain)
+    if let Some(editable) = proxy(&target.bus, &s.field, "org.a11y.atspi.EditableText") {
+        let result: zbus::Result<bool> =
+            editable.call("InsertText", &(s.caret, text, text.len() as i32));
+        if matches!(result, Ok(true)) {
+            return Ok(());
+        }
     }
+
+    // Fallback on Wayland (or headless Mutter test sessions): re-verify the exact focused field
+    // right before sending keyboard events over libei (RemoteDesktop portal / Mutter EIS).
+    if !super::wayland_ei::is_fallback_eligible() {
+        return Err(DeliveryError::Uncertain);
+    }
+    if focused(&target.bus).as_ref() != Some(s) {
+        return Err(DeliveryError::Changed);
+    }
+    if super::wayland_ei::deliver_text(text).is_err() {
+        return Err(DeliveryError::Unavailable);
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(120);
+    while Instant::now() < deadline {
+        if let Some(t) = proxy(&target.bus, &s.field, TEXT) {
+            let new_len: i32 = t.get_property("CharacterCount").unwrap_or(s.length);
+            let new_caret: i32 = t.get_property("CaretOffset").unwrap_or(s.caret);
+            if new_len > s.length || new_caret != s.caret {
+                return Ok(());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err(DeliveryError::Uncertain)
 }

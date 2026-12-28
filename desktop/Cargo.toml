@@ -50,6 +50,7 @@ signal-hook = "0.3"
 [target.'cfg(target_os = "linux")'.dependencies]
 atspi-common = { version = "0.13", default-features = false }
 zbus = "5.19"
+reis = "0.7"
 x11rb = { version = "0.13", default-features = false }
 # PulseAudio (also served by PipeWire) lists the ".monitor" sources system audio is captured from; ALSA has none.
 cpal = { version = "0.18.2", features = ["pulseaudio"] }

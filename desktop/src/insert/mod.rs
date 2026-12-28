@@ -39,6 +39,8 @@ pub use macos::{
 mod atspi;
 #[cfg(target_os = "linux")]
 pub(crate) use atspi::{capture_selection, replace_selection};
+#[cfg(any(target_os = "linux", test))]
+mod wayland_ei;
 #[cfg(test)]
 mod linux;
 #[cfg(windows)]
