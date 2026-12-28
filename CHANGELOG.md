@@ -2,10 +2,19 @@
 
 All notable changes to Cadence are documented in this file.
 
-## [Unreleased]
+## [Unreleased] (v0.4)
+
+### Added
+- **Apple Speech `DictationTranscriber` fallback (macOS 26):** `CadenceCore` prefers `SpeechTranscriber` and falls back to `DictationTranscriber` for locales only supported there (expanding `apple-speech` from 30 to 54 locales, including Arabic, Greek, Hindi, Dutch, Polish, and Vietnamese).
+- **Linux Wayland verified `libei` delivery fallback:** Pure-Rust `reis` + `zbus` client (`desktop/src/insert/wayland_ei.rs`) connecting via XDG RemoteDesktop Portal (with `0600` saved restore token) or Mutter EIS (`CADENCE_LINUX_INPUT=mutter`) as a fallback behind AT-SPI focus verification when `EditableText.InsertText` fails on Wayland.
+- **Headless GNOME Shell Wayland E2E harness:** Isolated `tools/linux-test/wayland-session.sh` and `tools/linux-test/wayland-e2e.sh` (plus `desktop/examples/insert_linux.rs` and CI contract tests) to test Linux AT-SPI + Wayland `libei` insertion without touching a live desktop.
+- **Speaker diarization & Notetaker device-only capture:** Pinned WeSpeaker ONNX acoustic diarizer wired into Notetaker and Tools, plus Notetaker device-only mode, per-browser/app audio capture, and Bluetooth tap sample-rate fallback.
+- **Voice commands, endpointing & Whisper Mode:** 14-language voice commands with custom triggers, dictation-tuned endpointing, cross-engine Whisper Mode, and VAD speech-aligned SRT/VTT subtitle cues.
+- **Cross-platform editing & testing suite:** Cross-OS per-app writing-style overrides and Windows/Linux selection rewrites, plus the contributor Windows/Linux testing suite and CLI smoke harness (`tools/testing/run_smoke.py`).
 
 ### Fixed
-- macOS: dictation now finds the text box in Electron and Chromium desktop apps such as Claude and Codex. Cadence asks each app to expose its text fields when it comes to the front.
+- **macOS Electron/Chromium text box discovery:** Dictation now finds the text box in Electron and Chromium desktop apps such as Claude and Codex by asking each app to expose its text fields on activation.
+- **v0.3.x hardening:** Eliminated `dev_syntax` prose false positives, hardened bias-hint trie roots/caching and Apple Speech `contextualStrings`, bounded Notetaker PCM buffers with atomic Markdown export and `0700` note dirs, propagated `ffmpeg` exit failures with SRT/VTT escaping, and switched Linux's default hotkey to `Control+Alt+Space`.
 
 ## [0.3.0] - 2026-12-18
 
