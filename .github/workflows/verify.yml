@@ -32,10 +32,11 @@ jobs:
           cargo test --locked -p cadence-desktop -p cadence-notch -p cadence-mcp -p cadence-gguf
       - name: Apple host tests
         run: swift test --package-path apple
-      - name: Packaging contract tests
+      - name: Packaging and Linux harness contract tests
         run: |
           bash -n desktop/scripts/release.sh
           .venv/bin/python -m unittest discover -s desktop/scripts -p 'test_*.py'
+          .venv/bin/python -m unittest discover -s tools/linux-test -p 'test_*.py'
 
   portable:
     strategy:
@@ -64,7 +65,7 @@ jobs:
         run: |
           cargo build --locked -p cadence-desktop -p cadence-mcp -p cadence-gguf
           cargo test --locked -p cadence-mcp
-          cargo test --locked -p cadence-desktop --lib insert::tests
+          cargo test --locked -p cadence-desktop --lib insert
           cargo test --locked -p cadence-desktop --lib settings::tests
       - name: Open the Linux window
         if: runner.os == 'Linux'

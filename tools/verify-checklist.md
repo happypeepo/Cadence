@@ -35,8 +35,10 @@ Record the exact build commit, OS version, desktop environment / display server,
 
 ## Linux Wayland-Specific Notes
 
+- Run the isolated headless GNOME Shell Wayland insertion harness (`tools/linux-test/wayland-e2e.sh`) on Linux desktops with `gnome-shell`, `at-spi2-core`, and `python3-gi` to verify AT-SPI + `libei` Mutter delivery without touching the live session.
+- Confirm RemoteDesktop portal consent (`libei` via `reis`) saves a `0600` restore token under `$XDG_STATE_HOME/cadence/remote-desktop-token` (or `~/.local/state/cadence/remote-desktop-token`) and reconnects without re-prompting.
 - Confirm global hotkey behavior under GNOME, KDE, or wlroots compositor (note compositor portal limitations if `Control+Alt+Space` cannot be grabbed globally).
-- Confirm `wl-copy` / `wtype` / `ydotool` / `dotool` fallback messaging when insertion helpers are absent.
+- Confirm `wl-copy` / `wl-paste` non-ASCII Wayland fallback messaging when insertion helpers are absent.
 - Confirm PipeWire `.monitor` source detection works (`pactl list sources short` shows `*.monitor`) without manual routing hacks.
 
 ## Windows-Specific Notes
