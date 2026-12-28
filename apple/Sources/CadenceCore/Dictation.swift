@@ -16,44 +16,129 @@ private struct ConverterKey: Hashable, Sendable {
     let dstInterleaved: Bool
 }
 
+/// Which macOS 26 Speech module backs a resolved locale.
+public enum TranscriberBackend: String, Sendable, Equatable {
+    case speech
+    case dictation
+}
+
+/// A resolved locale paired with the Speech module that supports it.
+public struct ResolvedLocale: Sendable, Equatable {
+    public let backend: TranscriberBackend
+    public let locale: Locale
+
+    public init(backend: TranscriberBackend, locale: Locale) {
+        self.backend = backend
+        self.locale = locale
+    }
+}
+
 private actor SpeechCache {
+    private var speechSupportedCache: [Locale]?
+    private var dictationSupportedCache: [Locale]?
     private var supportedLocalesCache: [Locale]?
-    private var resolvedLocales: [String: Locale] = [:]
+    private var resolvedLocales: [String: ResolvedLocale] = [:]
+    private var backendByBcp47: [String: TranscriberBackend] = [:]
     private var installedLocales: Set<String> = []
     private var formats: [String: AVAudioFormat] = [:]
     private var converters: [ConverterKey: SendableBox<(src: AVAudioFormat, converter: AVAudioConverter)>] = [:]
 
-    func supportedLocales() async -> [Locale] {
-        if let cached = supportedLocalesCache { return cached }
+    func speechSupportedLocales() async -> [Locale] {
+        if let cached = speechSupportedCache { return cached }
         let locales = await SpeechTranscriber.supportedLocales
-        supportedLocalesCache = locales
+        speechSupportedCache = locales
         return locales
     }
 
-    func resolvedLocale(for requested: Locale) async -> Locale? {
+    func dictationSupportedLocales() async -> [Locale] {
+        if let cached = dictationSupportedCache { return cached }
+        let locales = await DictationTranscriber.supportedLocales
+        dictationSupportedCache = locales
+        return locales
+    }
+
+    func supportedLocales() async -> [Locale] {
+        if let cached = supportedLocalesCache { return cached }
+        let speech = await speechSupportedLocales()
+        let dictation = await dictationSupportedLocales()
+        var seen = Set<String>()
+        var merged: [Locale] = []
+        merged.reserveCapacity(speech.count + dictation.count)
+        for loc in speech + dictation {
+            if seen.insert(loc.identifier(.bcp47)).inserted {
+                merged.append(loc)
+            }
+        }
+        supportedLocalesCache = merged
+        return merged
+    }
+
+    func installedLocalesList() async -> [Locale] {
+        let speech = await SpeechTranscriber.installedLocales
+        let dictation = await DictationTranscriber.installedLocales
+        var seen = Set<String>()
+        var merged: [Locale] = []
+        for loc in speech + dictation {
+            if seen.insert(loc.identifier(.bcp47)).inserted {
+                merged.append(loc)
+            }
+        }
+        return merged
+    }
+
+    func resolvedLocale(for requested: Locale) async -> ResolvedLocale? {
         let key = requested.identifier
         if let cached = resolvedLocales[key] { return cached }
-        let all = await supportedLocales()
-        let match: Locale?
-        if let equiv = await SpeechTranscriber.supportedLocale(equivalentTo: requested),
-           all.contains(where: { $0.identifier(.bcp47) == equiv.identifier(.bcp47) }) {
-            match = equiv
-        } else {
-            match = all.sorted { $0.identifier < $1.identifier }
-                .first { $0.language.languageCode == requested.language.languageCode }
+        let speechAll = await speechSupportedLocales()
+        let speechEquiv = await SpeechTranscriber.supportedLocale(equivalentTo: requested)
+        let dictationAll = await dictationSupportedLocales()
+        let dictationEquiv = await DictationTranscriber.supportedLocale(equivalentTo: requested)
+        let match = AppleSpeech.resolveLocale(
+            requested: requested,
+            speechSupported: speechAll,
+            dictationSupported: dictationAll,
+            speechEquivalent: speechEquiv,
+            dictationEquivalent: dictationEquiv
+        )
+        if let match {
+            resolvedLocales[key] = match
+            backendByBcp47[match.locale.identifier(.bcp47)] = match.backend
         }
-        if let match { resolvedLocales[key] = match }
         return match
+    }
+
+    func backend(for locale: Locale) async -> TranscriberBackend {
+        let id = locale.identifier(.bcp47)
+        if let cached = backendByBcp47[id] { return cached }
+        let speechAll = await speechSupportedLocales()
+        if speechAll.contains(where: { $0.identifier(.bcp47) == id }) {
+            backendByBcp47[id] = .speech
+            return .speech
+        }
+        let dictationAll = await dictationSupportedLocales()
+        if dictationAll.contains(where: { $0.identifier(.bcp47) == id }) {
+            backendByBcp47[id] = .dictation
+            return .dictation
+        }
+        return .speech
     }
 
     func status(for locale: Locale) async -> AssetInventory.Status {
         let id = locale.identifier(.bcp47)
         if installedLocales.contains(id) { return .installed }
-        if await SpeechTranscriber.installedLocales.contains(where: { $0.identifier(.bcp47) == id }) {
+        let kind = await backend(for: locale)
+        let installed: [Locale] = switch kind {
+        case .speech: await SpeechTranscriber.installedLocales
+        case .dictation: await DictationTranscriber.installedLocales
+        }
+        if installed.contains(where: { $0.identifier(.bcp47) == id }) {
             installedLocales.insert(id)
             return .installed
         }
-        let s = await AssetInventory.status(forModules: [AppleSpeech.transcriber(locale)])
+        let s: AssetInventory.Status = switch kind {
+        case .speech: await AssetInventory.status(forModules: [AppleSpeech.speechModule(locale)])
+        case .dictation: await AssetInventory.status(forModules: [AppleSpeech.dictationModule(locale)])
+        }
         if s == .installed { installedLocales.insert(id) }
         return s
     }
@@ -61,9 +146,16 @@ private actor SpeechCache {
     func audioFormat(for locale: Locale) async -> AVAudioFormat? {
         let id = locale.identifier(.bcp47)
         if let cached = formats[id] { return cached }
-        if let f = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [AppleSpeech.transcriber(locale)]) {
-            formats[id] = f
-            return f
+        let kind = await backend(for: locale)
+        let format: AVAudioFormat? = switch kind {
+        case .speech:
+            await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [AppleSpeech.speechModule(locale)])
+        case .dictation:
+            await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [AppleSpeech.dictationModule(locale)])
+        }
+        if let format {
+            formats[id] = format
+            return format
         }
         return nil
     }
@@ -73,10 +165,14 @@ private actor SpeechCache {
             let id = locale.identifier(.bcp47)
             installedLocales.remove(id)
             formats.removeValue(forKey: id)
+            backendByBcp47.removeValue(forKey: id)
         } else {
             installedLocales.removeAll()
             formats.removeAll()
             resolvedLocales.removeAll()
+            backendByBcp47.removeAll()
+            speechSupportedCache = nil
+            dictationSupportedCache = nil
             supportedLocalesCache = nil
         }
         converters.removeAll()
@@ -166,22 +262,62 @@ public enum VocabularyHints {
     }
 }
 
-/// Apple's on-device speech stack (SpeechAnalyzer + SpeechTranscriber, macOS 26).
+/// Apple's on-device speech stack (SpeechAnalyzer + SpeechTranscriber with DictationTranscriber fallback, macOS 26).
 public enum AppleSpeech {
     private static let cache = SpeechCache()
 
-    static func transcriber(_ locale: Locale) -> SpeechTranscriber {
+    static func speechModule(_ locale: Locale) -> SpeechTranscriber {
         SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
+    }
+
+    static func dictationModule(_ locale: Locale) -> DictationTranscriber {
+        DictationTranscriber(locale: locale, preset: .longDictation)
+    }
+
+    private static func matchLocale(
+        requested: Locale,
+        supported: [Locale],
+        equivalent: Locale?
+    ) -> Locale? {
+        if let equivalent,
+           supported.contains(where: { $0.identifier(.bcp47) == equivalent.identifier(.bcp47) }) {
+            return equivalent
+        }
+        guard let wantedLang = requested.language.languageCode else { return nil }
+        return supported
+            .sorted { $0.identifier < $1.identifier }
+            .first { $0.language.languageCode == wantedLang }
+    }
+
+    /// Pure locale resolution: prefers `SpeechTranscriber` and falls back to `DictationTranscriber`.
+    public static func resolveLocale(
+        requested: Locale,
+        speechSupported: [Locale],
+        dictationSupported: [Locale],
+        speechEquivalent: Locale?,
+        dictationEquivalent: Locale?
+    ) -> ResolvedLocale? {
+        if let loc = matchLocale(requested: requested, supported: speechSupported, equivalent: speechEquivalent) {
+            return ResolvedLocale(backend: .speech, locale: loc)
+        }
+        if let loc = matchLocale(requested: requested, supported: dictationSupported, equivalent: dictationEquivalent) {
+            return ResolvedLocale(backend: .dictation, locale: loc)
+        }
+        return nil
     }
 
     public static func supportedLocales() async -> [Locale] {
         await cache.supportedLocales()
     }
 
-    /// The supported locale closest to `locale`, if any. supportedLocale(equivalentTo:) alone also answers for
-    /// languages Apple doesn't transcribe (ar -> ar-SA on macOS 26.5), so check it against supportedLocales.
+    public static func installedLocales() async -> [Locale] {
+        await cache.installedLocalesList()
+    }
+
+    /// The supported locale closest to `locale`, if any. Checks `SpeechTranscriber` first, then falls back
+    /// to `DictationTranscriber` for locales only available there (e.g. ar-SA, hi-IN, nl-NL, pl-PL, el-GR, vi-VN).
     public static func supported(_ locale: Locale) async -> Locale? {
-        await cache.resolvedLocale(for: locale)
+        await cache.resolvedLocale(for: locale)?.locale
     }
 
     /// `.installed` when the locale's model is on the Mac. AssetInventory.status alone says `.supported` for models
@@ -198,8 +334,15 @@ public enum AppleSpeech {
 
     /// Downloads Apple's model for `locale` if it isn't installed yet. `progress` is set before the download starts.
     public static func install(_ locale: Locale, progress: @Sendable (Progress) -> Void) async throws {
+        let kind = await cache.backend(for: locale)
         await cache.invalidate(locale: locale)
-        if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber(locale)]) {
+        let request: AssetInstallationRequest? = switch kind {
+        case .speech:
+            try await AssetInventory.assetInstallationRequest(supporting: [speechModule(locale)])
+        case .dictation:
+            try await AssetInventory.assetInstallationRequest(supporting: [dictationModule(locale)])
+        }
+        if let request {
             progress(request.progress)
             try await request.downloadAndInstall()
             await cache.invalidate(locale: locale)
@@ -224,17 +367,30 @@ public enum AppleSpeech {
               let out = try await cache.convert(samples: samples, sampleRate: sampleRate, to: format)?.value
         else { return ("", false) }
 
-        let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let kind = await cache.backend(for: locale)
+        let collected = Collected()
+        let analyzer: SpeechAnalyzer
+        let results: Task<Void, Error>
+        switch kind {
+        case .speech:
+            let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
+            analyzer = SpeechAnalyzer(modules: [transcriber])
+            results = Task {
+                defer { collected.end() }
+                for try await r in transcriber.results where r.isFinal { collected.add(String(r.text.characters)) }
+            }
+        case .dictation:
+            let transcriber = dictationModule(locale)
+            analyzer = SpeechAnalyzer(modules: [transcriber])
+            results = Task {
+                defer { collected.end() }
+                for try await r in transcriber.results where r.isFinal { collected.add(String(r.text.characters)) }
+            }
+        }
         var appliedVocabulary = false
         if let context = VocabularyHints.analysisContext(for: vocabulary) {
             try await analyzer.setContext(context)
             appliedVocabulary = true
-        }
-        let collected = Collected()
-        let results = Task {
-            defer { collected.end() }
-            for try await r in transcriber.results where r.isFinal { collected.add(String(r.text.characters)) }
         }
         let (stream, feed) = AsyncStream.makeStream(of: AnalyzerInput.self)
         feed.yield(AnalyzerInput(buffer: out))

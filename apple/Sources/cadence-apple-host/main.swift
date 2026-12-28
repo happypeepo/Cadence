@@ -52,9 +52,10 @@ func fail(_ message: String) -> Never {
 
 // MARK: Languages
 
-/// Nano's language codes -> the locale Apple's transcriber uses for them (as the step 2 benchmark did).
+/// Nano's language codes -> the locale Apple's transcriber uses for them (plus Hindi).
 let preferred = ["en": "en-US", "fr": "fr-FR", "de": "de-DE", "it": "it-IT", "es": "es-ES", "pt": "pt-BR",
-                 "zh": "zh-CN", "ja": "ja-JP", "ko": "ko-KR"]
+                 "zh": "zh-CN", "ja": "ja-JP", "ko": "ko-KR", "ar": "ar-SA", "el": "el-GR", "hi": "hi-IN",
+                 "nl": "nl-NL", "pl": "pl-PL", "vi": "vi-VN"]
 
 @Sendable func resolveLocale(for language: String?) async -> Locale? {
     let requested = language.map { Locale(identifier: preferred[$0] ?? $0) } ?? .current
@@ -97,7 +98,7 @@ if args.contains("--rewrite") {
 if args.contains("--status") {
     let out = try blocking {
         let supported = await AppleSpeech.supportedLocales().map { $0.identifier(.bcp47) }.sorted()
-        let installed = await SpeechTranscriber.installedLocales.map { $0.identifier(.bcp47) }.sorted()
+        let installed = await AppleSpeech.installedLocales().map { $0.identifier(.bcp47) }.sorted()
         return ["supported": supported, "installed": installed]
     }
     print(String(decoding: try JSONSerialization.data(withJSONObject: out), as: UTF8.self))

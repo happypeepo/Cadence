@@ -1,4 +1,5 @@
 import CadenceCore
+import Foundation
 import Testing
 
 @Test func collectedReturnsImmediatelyWhenEnded() async throws {
@@ -58,4 +59,65 @@ import Testing
 
     let context = VocabularyHints.analysisContext(for: raw)
     #expect(context?.contextualStrings[.general] == ["Siobhan", okTerm])
+}
+
+@Test func resolveLocalePrefersSpeechTranscriberOverDictation() {
+    let enUS = Locale(identifier: "en-US")
+    let frFR = Locale(identifier: "fr-FR")
+    let hiIN = Locale(identifier: "hi-IN")
+
+    let resolved = AppleSpeech.resolveLocale(
+        requested: Locale(identifier: "en"),
+        speechSupported: [enUS, frFR],
+        dictationSupported: [enUS, frFR, hiIN],
+        speechEquivalent: enUS,
+        dictationEquivalent: enUS
+    )
+    #expect(resolved?.backend == .speech)
+    #expect(resolved?.locale.identifier(.bcp47) == "en-US")
+}
+
+@Test func resolveLocaleFallsBackToDictationTranscriber() {
+    let enUS = Locale(identifier: "en-US")
+    let hiIN = Locale(identifier: "hi-IN")
+    let arSA = Locale(identifier: "ar-SA")
+    let nlNL = Locale(identifier: "nl-NL")
+
+    let hiResolved = AppleSpeech.resolveLocale(
+        requested: Locale(identifier: "hi"),
+        speechSupported: [enUS],
+        dictationSupported: [enUS, hiIN, arSA, nlNL],
+        speechEquivalent: nil,
+        dictationEquivalent: hiIN
+    )
+    #expect(hiResolved?.backend == .dictation)
+    #expect(hiResolved?.locale.identifier(.bcp47) == "hi-IN")
+
+    // Language-code fallback when equivalentTo returns nil or an unsupported locale
+    let arResolved = AppleSpeech.resolveLocale(
+        requested: Locale(identifier: "ar-EG"),
+        speechSupported: [enUS],
+        dictationSupported: [enUS, arSA],
+        speechEquivalent: Locale(identifier: "ar-SA"),
+        dictationEquivalent: nil
+    )
+    #expect(arResolved?.backend == .dictation)
+    #expect(arResolved?.locale.identifier(.bcp47) == "ar-SA")
+}
+
+@Test func resolveLocaleReturnsNilWhenUnsupportedByBoth() {
+    let resolved = AppleSpeech.resolveLocale(
+        requested: Locale(identifier: "zu-ZA"),
+        speechSupported: [Locale(identifier: "en-US")],
+        dictationSupported: [Locale(identifier: "en-US"), Locale(identifier: "hi-IN")],
+        speechEquivalent: nil,
+        dictationEquivalent: nil
+    )
+    #expect(resolved == nil)
+}
+
+@Test func supportedLocalesIncludesDictationFallbackLocalesOnMacOS26() async {
+    let supported = await AppleSpeech.supportedLocales().map { $0.identifier(.bcp47) }
+    #expect(supported.contains("en-US"))
+    #expect(supported.contains("hi-IN") || supported.contains("ar-SA") || supported.contains("nl-NL"))
 }
