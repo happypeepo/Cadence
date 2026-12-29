@@ -32,11 +32,13 @@ jobs:
           cargo test --locked -p cadence-desktop -p cadence-notch -p cadence-mcp -p cadence-gguf
       - name: Apple host tests
         run: swift test --package-path apple
-      - name: Packaging and Linux harness contract tests
+      - name: Packaging and harness contract tests
         run: |
           bash -n desktop/scripts/release.sh
           .venv/bin/python -m unittest discover -s desktop/scripts -p 'test_*.py'
           .venv/bin/python -m unittest discover -s tools/linux-test -p 'test_*.py'
+          .venv/bin/python -m unittest discover -s tools/testing -p 'test_*.py'
+          .venv/bin/python -m unittest discover -s tools/gguf-q3 -p 'test_*.py'
 
   portable:
     strategy:
@@ -54,22 +56,65 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           toolchain: "1.95.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ". -> ${{ env.CARGO_TARGET_DIR }}"
       - name: Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libxdo-dev libasound2-dev libx11-dev libxkbcommon-dev libssl-dev \
             xvfb xdotool dbus libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
-      - name: Build portable targets and test IPC and manual delivery
+      - name: Build and test Linux targets and harnesses
+        if: runner.os == 'Linux'
         shell: bash
         run: |
-          cargo build --locked -p cadence-desktop -p cadence-mcp -p cadence-gguf
+          cargo build --locked -p cadence-desktop --bins --example insert_linux
+          cargo build --locked -p cadence-mcp -p cadence-gguf
           cargo test --locked -p cadence-mcp
           cargo test --locked -p cadence-desktop --lib insert
-          cargo test --locked -p cadence-desktop --lib settings::tests
+          cargo test --locked -p cadence-desktop --lib -- --skip engine::tests --skip insert
+          python3 -m unittest discover -s tools/linux-test -p 'test_*.py'
+          python3 -m unittest discover -s tools/testing -p 'test_*.py'
+          python3 tools/testing/run_smoke.py --bin "$CARGO_TARGET_DIR/debug/cadence-desktop" --skip-network
+      - name: Build and test Windows targets and harnesses
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --locked -p cadence-desktop --bins --example insert_windows
+          cargo build --locked -p cadence-mcp -p cadence-gguf
+          cargo test --locked -p cadence-mcp
+          cargo test --locked -p cadence-desktop --lib -- --skip engine::tests --skip files::tests::ffmpeg_nonzero_exit_propagates_error_instead_of_partial_success
+          python -m unittest discover -s tools/testing -p 'test_*.py'
+          python tools/testing/run_smoke.py --bin "$CARGO_TARGET_DIR/debug/cadence-desktop.exe" --skip-network
       - name: Open the Linux window
         if: runner.os == 'Linux'
         run: |
           xvfb-run dbus-run-session -- bash -c '
             target/debug/cadence-desktop & app=$!
             timeout 60 xdotool search --sync --onlyvisible --name "^Cadence$" && sleep 5 && kill $app'
+
+  linux-wayland:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: "1.95.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install headless GNOME Wayland and AT-SPI dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            libxdo-dev libasound2-dev libx11-dev libxkbcommon-dev libssl-dev \
+            gnome-shell at-spi2-core python3-gi gir1.2-gtk-3.0 dbus-x11 \
+            libglib2.0-bin libgl1-mesa-dri wl-clipboard
+      - name: Build Linux insertion example
+        run: cargo build --locked -p cadence-desktop --example insert_linux
+      - name: Verify headless Wayland harness contracts and E2E insertion
+        run: |
+          python3 -m unittest discover -s tools/linux-test -p 'test_*.py'
+          timeout 120 tools/linux-test/wayland-e2e.sh "Hello from Cadence Wayland"

@@ -32,6 +32,8 @@ class WaylandHarnessContractTests(unittest.TestCase):
             "toolkit-accessibility=true",
             "CADENCE_EXPERIMENTAL_INSERT=1",
             "CADENCE_LINUX_INPUT=mutter",
+            "LIBGL_ALWAYS_SOFTWARE",
+            "NO_AT_BRIDGE=0",
             "fusermount3",
             "trap ",
         ):

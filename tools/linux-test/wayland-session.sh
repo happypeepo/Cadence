@@ -32,6 +32,13 @@ toolkit-accessibility=true
 enable-hot-corners=false
 EOF
 
+    # Headless cloud runners (e.g. GitHub Actions ubuntu-24.04) lack GPU render nodes;
+    # fall back to Mesa llvmpipe software rendering unless caller overrides it.
+    sw_gl="${LIBGL_ALWAYS_SOFTWARE:-}"
+    if [ -z "$sw_gl" ] && ! ls /dev/dri/renderD* >/dev/null 2>&1; then
+        sw_gl=1
+    fi
+
     exec env -i \
         HOME="$HOME" \
         PATH="$PATH" \
@@ -44,6 +51,9 @@ EOF
         XDG_RUNTIME_DIR="$tmp_root/run" \
         XDG_CONFIG_HOME="$tmp_root/config" \
         XDG_DATA_HOME="$tmp_root/data" \
+        XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" \
+        LIBGL_ALWAYS_SOFTWARE="${sw_gl:-0}" \
+        NO_AT_BRIDGE=0 \
         GSETTINGS_BACKEND=keyfile \
         CADENCE_WAYLAND_TEST_DIR="$tmp_root" \
         dbus-run-session -- "$0" "$@"

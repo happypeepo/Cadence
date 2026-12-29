@@ -13,13 +13,13 @@ Cadence is developed primarily on Apple Silicon macOS, so **native Windows x64 a
 
 **Option A — Prebuilt Release (fastest)**
 Download the latest build from [GitHub Releases](https://github.com/happypeepo/Cadence/releases/latest):
-- **Windows x64:** `cadence-desktop_*_x64-setup.exe` (downloads the 335 MB Q4 GGUF model on first run) or the `v0.2.2` portable Q3 `.zip` (228 MB bundled).
+- **Windows x64:** `cadence-desktop_*_x64-setup.exe` (downloads the 335 MB Q4 GGUF model on first run) or the `v0.4` portable Q3 `.zip` (228 MB bundled, includes `hey_cadence.onnx`).
 - **Ubuntu / Debian x64:** `cadence-desktop_*_amd64.deb`
 - **Other Linux x64:** `Cadence_*_x86_64-linux.tar.gz`
 
 > Unsigned public preview: Windows SmartScreen may ask you to click **More info → Run anyway**.
 
-**Option B — Build from `main` (tests latest `v0.3.1`–`v0.4.0` changes)**
+**Option B — Build from `v0.4` / `main` (tests latest `v0.4` changes)**
 Requires Rust 1.95 and platform audio/GUI libraries listed in [CONTRIBUTING.md](../../CONTRIBUTING.md):
 
 ```bash
@@ -31,7 +31,7 @@ cargo build --release -p cadence-desktop -p cadence-gguf
 
 ## 2. Run the Automated CLI Smoke Harness (2 minutes)
 
-The smoke harness runs safe, non-destructive CLI checks using a **temporary isolated profile** (`XDG_CONFIG_HOME` / `APPDATA`). It never modifies your real Cadence settings, history, or notes, and cleans up all temporary files on exit.
+The smoke harness runs safe, non-destructive CLI checks (`--version`, `--help`, `--status`, `permissions`, `look`, Draw/Notetaker/privacy defaults, `--transcribe` error/diarize paths, and updater checks) using a **temporary isolated profile** (`XDG_CONFIG_HOME` / `XDG_STATE_HOME` / `APPDATA`). It never modifies your real Cadence settings, history, notes, or Wayland restore tokens, and cleans up all temporary files on exit.
 
 **Linux (bash):**
 ```bash
@@ -44,7 +44,7 @@ python tools/testing/run_smoke.py --bin .\target\release\cadence-desktop.exe
 ```
 
 Useful flags:
-- `--groups 1,6,8` — run only specific test groups (default: `all`).
+- `--groups 1,4,5,6,7,8` — run only specific test groups (default: `all`).
 - `--skip-network` — skip `--check-update --json` when testing fully offline.
 - `--md-out report.md` — save a copy-ready Markdown report for pasting into a GitHub issue comment.
 - `--json-out report.json` — save machine-readable results.

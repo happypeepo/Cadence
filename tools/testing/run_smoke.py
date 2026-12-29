@@ -2,8 +2,9 @@
 """Safe, isolated CLI smoke harness for Cadence Windows & Linux contributor testing.
 
 Runs non-destructive checks against a `cadence-desktop` binary using a temporary
-isolated config/profile directory (never touches your real profile, history, or notes).
-Pure Python 3 stdlib — runs identically on Windows, Linux, and macOS.
+isolated config/state/profile directory (never touches your real profile, history,
+notes, or Wayland restore token). Pure Python 3 stdlib — runs identically on
+Windows, Linux, and macOS without requiring interactive hardware.
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -45,8 +47,10 @@ def collect_env() -> dict[str, str]:
     }
     if platform.system() == "Linux":
         env["wl_copy"] = "present" if shutil.which("wl-copy") else "missing"
+        env["wl_paste"] = "present" if shutil.which("wl-paste") else "missing"
         env["wtype"] = "present" if shutil.which("wtype") else "missing"
         env["xdotool"] = "present" if shutil.which("xdotool") else "missing"
+        env["xkb_layout"] = os.environ.get("XKB_DEFAULT_LAYOUT", "unset")
         if shutil.which("pactl"):
             try:
                 proc = subprocess.run(
@@ -65,11 +69,12 @@ def collect_env() -> dict[str, str]:
 
 
 def isolated_env(profile_dir: Path) -> dict[str, str]:
-    """Return a copy of os.environ pointing Cadence config/data to a temp dir."""
+    """Return a copy of os.environ pointing Cadence config/data/state to a temp dir."""
     child_env = dict(os.environ)
     child_env["XDG_CONFIG_HOME"] = str(profile_dir / "config")
     child_env["XDG_DATA_HOME"] = str(profile_dir / "data")
     child_env["XDG_CACHE_HOME"] = str(profile_dir / "cache")
+    child_env["XDG_STATE_HOME"] = str(profile_dir / "state")
     child_env["APPDATA"] = str(profile_dir / "appdata")
     child_env["LOCALAPPDATA"] = str(profile_dir / "localappdata")
     return child_env
@@ -110,7 +115,7 @@ def make_truncated_mp4(path: Path) -> None:
 
 def parse_groups(spec: str) -> set[int]:
     if spec.strip().lower() == "all":
-        return {1, 5, 6, 8}
+        return {1, 4, 5, 6, 7, 8}
     groups = set()
     for part in spec.split(","):
         val = int(part.strip())
@@ -118,6 +123,38 @@ def parse_groups(spec: str) -> set[int]:
             raise ValueError(f"Group out of range (1-8): {val}")
         groups.add(val)
     return groups
+
+
+def _help_advertises(help_text: str, subcommand: str) -> bool:
+    return bool(re.search(rf"(?:^|\s){re.escape(subcommand)}(?:\s|$)", help_text))
+
+
+def _is_unknown_subcommand(output: str) -> bool:
+    low = output.lower()
+    return "unknown option" in low or "unknown command" in low or "unrecognized" in low
+
+
+def _probe_help(binary: Path, env: dict[str, str]) -> tuple[int | None, str]:
+    try:
+        p = run_cmd(binary, ["--help"], env)
+        return p.returncode, p.stdout + p.stderr
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, str(exc)[:160]
+
+
+def _read_settings_if_present(profile_dir: Path) -> dict | None:
+    for candidate in (
+        profile_dir / "config" / "dev.cadence.desktop" / "settings.json",
+        profile_dir / "appdata" / "dev.cadence.desktop" / "settings.json",
+    ):
+        if candidate.is_file():
+            try:
+                data = json.loads(candidate.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except (OSError, json.JSONDecodeError):
+                return None
+    return None
 
 
 def run_checks(binary: Path, groups: set[int], skip_network: bool = False) -> tuple[dict[str, str], list[CheckResult]]:
@@ -129,10 +166,13 @@ def run_checks(binary: Path, groups: set[int], skip_network: bool = False) -> tu
 
     with tempfile.TemporaryDirectory(prefix="cadence-smoke-") as tmp:
         tmp_path = Path(tmp)
-        proc_env = isolated_env(tmp_path / "profile")
+        profile_dir = tmp_path / "profile"
+        proc_env = isolated_env(profile_dir)
+
+        help_code, help_text = _probe_help(binary, proc_env)
 
         if 1 in groups:
-            # T1.1: --version
+            # T1.1a: --version
             try:
                 p = run_cmd(binary, ["--version"], proc_env)
                 ok = p.returncode == 0 and bool((p.stdout + p.stderr).strip())
@@ -140,15 +180,70 @@ def run_checks(binary: Path, groups: set[int], skip_network: bool = False) -> tu
             except (OSError, subprocess.SubprocessError) as exc:
                 results.append(CheckResult(1, "T1.1a", "`--version` exits 0", "FAIL", str(exc)[:160]))
 
-            # T1.1: --help
+            # T1.1b: --help
+            if help_code is None:
+                results.append(CheckResult(1, "T1.1b", "`--help` lists core CLI flags", "FAIL", help_text))
+            else:
+                has_flags = all(flag in help_text for flag in ("--toggle", "--transcribe", "--notes", "--check-update"))
+                status = "PASS" if help_code == 0 and has_flags else "WARN" if help_code == 0 else "FAIL"
+                results.append(CheckResult(1, "T1.1b", "`--help` lists core CLI flags", status, "flags present" if has_flags else first_line(help_text), help_code))
+
+            # T1.6: --status --json fails cleanly when app is not running (no GUI spawn/hang)
             try:
-                p = run_cmd(binary, ["--help"], proc_env)
-                combined = p.stdout + p.stderr
-                has_flags = all(flag in combined for flag in ("--toggle", "--transcribe", "--notes"))
-                status = "PASS" if p.returncode == 0 and has_flags else "WARN" if p.returncode == 0 else "FAIL"
-                results.append(CheckResult(1, "T1.1b", "`--help` lists core CLI flags", status, "flags present" if has_flags else first_line(combined), p.returncode))
+                p = run_cmd(binary, ["--status", "--json"], proc_env)
+                combined = (p.stdout + p.stderr).strip()
+                clean_offline = p.returncode == 2 or (
+                    p.returncode != 0 and any(k in combined.lower() for k in ("not running", "failed to connect", "pipe", "socket"))
+                )
+                results.append(
+                    CheckResult(
+                        1,
+                        "T1.6",
+                        "`--status --json` reports not-running cleanly",
+                        "PASS" if clean_offline else "FAIL",
+                        first_line(combined) or f"exit {p.returncode}",
+                        p.returncode,
+                    )
+                )
             except (OSError, subprocess.SubprocessError) as exc:
-                results.append(CheckResult(1, "T1.1b", "`--help` lists core CLI flags", "FAIL", str(exc)[:160]))
+                results.append(CheckResult(1, "T1.6", "`--status --json` reports not-running cleanly", "FAIL", str(exc)[:160]))
+
+            # T1.9: `permissions` diagnostic subcommand (non-interactive, no --ask)
+            advertised_perms = _help_advertises(help_text, "permissions")
+            try:
+                p = run_cmd(binary, ["permissions"], proc_env)
+                combined = (p.stdout + p.stderr).strip()
+                if p.returncode == 0 and bool(combined):
+                    results.append(CheckResult(1, "T1.9", "`permissions` diagnostic runs non-interactively", "PASS", first_line(combined), p.returncode))
+                elif not advertised_perms and _is_unknown_subcommand(combined):
+                    results.append(CheckResult(1, "T1.9", "`permissions` diagnostic runs non-interactively", "SKIP", "subcommand not present in this build", p.returncode))
+                else:
+                    results.append(CheckResult(1, "T1.9", "`permissions` diagnostic runs non-interactively", "FAIL", first_line(combined) or f"exit {p.returncode}", p.returncode))
+            except (OSError, subprocess.SubprocessError) as exc:
+                results.append(CheckResult(1, "T1.9", "`permissions` diagnostic runs non-interactively", "FAIL", str(exc)[:160]))
+
+        if 4 in groups:
+            # T4.1: Draw disabled by default & --history --json leaks no Draw attachment paths on fresh profile
+            try:
+                p = run_cmd(binary, ["--history", "--json"], proc_env)
+                combined = (p.stdout + p.stderr).strip()
+                settings = _read_settings_if_present(profile_dir)
+                draw_off = settings is None or not bool(settings.get("draw_enabled", False))
+                gated_or_empty = p.returncode != 0 or combined in ("", "[]", '{"entries":[]}') or "attachments" not in combined
+                ok = draw_off and gated_or_empty
+                detail = first_line(combined) or "draw_enabled off by default"
+                results.append(
+                    CheckResult(
+                        4,
+                        "T4.1",
+                        "Draw default-off & `--history --json` safe on fresh profile",
+                        "PASS" if ok else "FAIL",
+                        detail,
+                        p.returncode,
+                    )
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                results.append(CheckResult(4, "T4.1", "Draw default-off & `--history --json` safe on fresh profile", "FAIL", str(exc)[:160]))
 
         if 5 in groups:
             # T5.7: --notes --json must fail closed / stay gated on a fresh private profile
@@ -199,6 +294,21 @@ def run_checks(binary: Path, groups: set[int], skip_network: bool = False) -> tu
             except (OSError, subprocess.SubprocessError) as exc:
                 results.append(CheckResult(6, "T6.7", "`--diarize` flag recognized", "FAIL", str(exc)[:160]))
 
+        if 7 in groups:
+            # T7.6: `look` focus/privacy diagnostic subcommand runs non-interactively without crashing
+            advertised_look = _help_advertises(help_text, "look")
+            try:
+                p = run_cmd(binary, ["look"], proc_env)
+                combined = (p.stdout + p.stderr).strip()
+                if p.returncode == 0 and bool(combined):
+                    results.append(CheckResult(7, "T7.6", "`look` focus & password-field diagnostic", "PASS", first_line(combined), p.returncode))
+                elif not advertised_look and _is_unknown_subcommand(combined):
+                    results.append(CheckResult(7, "T7.6", "`look` focus & password-field diagnostic", "SKIP", "subcommand not present in this build", p.returncode))
+                else:
+                    results.append(CheckResult(7, "T7.6", "`look` focus & password-field diagnostic", "FAIL", first_line(combined) or f"exit {p.returncode}", p.returncode))
+            except (OSError, subprocess.SubprocessError) as exc:
+                results.append(CheckResult(7, "T7.6", "`look` focus & password-field diagnostic", "FAIL", str(exc)[:160]))
+
         if 8 in groups:
             if skip_network:
                 results.append(CheckResult(8, "T8.1", "`--check-update --json`", "SKIP", "--skip-network passed"))
@@ -215,6 +325,20 @@ def run_checks(binary: Path, groups: set[int], skip_network: bool = False) -> tu
                     results.append(CheckResult(8, "T8.1", "`--check-update --json` returns valid JSON", "PASS" if ok else "WARN", detail, p.returncode))
                 except (OSError, subprocess.SubprocessError) as exc:
                     results.append(CheckResult(8, "T8.1", "`--check-update --json` returns valid JSON", "FAIL", str(exc)[:160]))
+
+            # T8.2: Fresh isolated profile keeps automatic update checks off by default
+            settings = _read_settings_if_present(profile_dir)
+            auto_update_off = settings is None or not bool(settings.get("auto_check_updates", False))
+            results.append(
+                CheckResult(
+                    8,
+                    "T8.2",
+                    "Automatic update checks off by default",
+                    "PASS" if auto_update_off else "FAIL",
+                    "auto_check_updates absent/false in isolated profile" if auto_update_off else "auto_check_updates enabled unexpectedly",
+                    0,
+                )
+            )
 
     return env_info, results
 
@@ -234,15 +358,16 @@ def format_markdown(env_info: dict[str, str], results: list[CheckResult]) -> str
         lines.append(f"| {r.group} | `{r.check_id}` | {r.title} | **{r.status}** | `{code}` | {detail} |")
     passed = sum(1 for r in results if r.status == "PASS")
     failed = sum(1 for r in results if r.status == "FAIL")
+    skipped = sum(1 for r in results if r.status == "SKIP")
     lines.append("")
-    lines.append(f"Summary: **{passed} passed**, **{failed} failed**, **{len(results)} total**.")
+    lines.append(f"Summary: **{passed} passed**, **{failed} failed**, **{skipped} skipped**, **{len(results)} total**.")
     return "\n".join(lines) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run safe isolated CLI smoke checks on cadence-desktop.")
     parser.add_argument("--bin", required=True, type=Path, help="Path to cadence-desktop executable.")
-    parser.add_argument("--groups", default="all", help="Comma-separated groups (e.g. 1,5,6,8) or 'all'.")
+    parser.add_argument("--groups", default="all", help="Comma-separated groups (e.g. 1,4,5,6,7,8) or 'all'.")
     parser.add_argument("--skip-network", action="store_true", help="Skip network checks (--check-update).")
     parser.add_argument("--md-out", type=Path, help="Optional path to write Markdown report.")
     parser.add_argument("--json-out", type=Path, help="Optional path to write JSON report.")

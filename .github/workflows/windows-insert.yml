@@ -4,10 +4,12 @@ name: windows-insert
 on:
   workflow_dispatch:
   push:
-    branches: [main, feat/windows-insert]
+    branches: [main, v0.4, feat/windows-insert]
   pull_request:
     paths:
       - "desktop/src/insert/**"
+      - "desktop/src/privacy.rs"
+      - "desktop/src/main.rs"
       - "desktop/examples/insert_windows.rs"
       - ".github/workflows/windows-insert.yml"
 
@@ -33,4 +35,5 @@ jobs:
           workspaces: ". -> C:/t"
           cache-on-failure: true
       - run: cargo test --locked -p cadence-desktop --lib insert::win_edit
+      - run: cargo test --locked -p cadence-desktop --lib privacy::tests
       - run: cargo run --locked -p cadence-desktop --example insert_windows
