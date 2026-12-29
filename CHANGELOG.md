@@ -2,11 +2,15 @@
 
 All notable changes to Cadence are documented in this file.
 
-## [Unreleased] (v0.4)
+## [0.4.0] - 2026-12-29
+
+**License:** PolyForm Noncommercial 1.0.0 · **Tag:** `v0.4.0`
+
+Cadence `v0.4.0` expands local speech engines (**Nano Q3 MLX encoder speedups**, **GPU GGUF `vulkan`/`cuda` backend reporting**, opt-in **Whisper `large-v3-turbo` & Parakeet V3 GGUF** catalog + vocabulary hints, and **Apple Speech 54 locales** via `DictationTranscriber`), adds **opt-in local/BYOK LLM Modes**, **automatic active-repo context**, **natural voice commands with a confirmation gate** (plus 14-language + custom triggers), **WeSpeaker ONNX speaker diarization** with Notetaker device-only & per-browser audio capture, **Linux Wayland verified `libei` delivery** (including non-US keyboard layouts), **universal password-field privacy guard**, **battery-aware throttling**, **One Euro Draw smoothing**, and cross-OS editing & testing harnesses.
 
 ### Added
 - **Nano Q3 MLX encoder speedups (`crates/cadence-nano`):** Load-time `gate/up` and `q/k/v` projection fusion (quantized + dense), load-time BatchNorm folding into `depthwise_conv`, compiled SwiGLU / Conformer GLU / half-step residual chains, and `async_eval` pipelining with zero extra steady-state RAM.
-- **Expanded GGUF engine catalog, GPU reporting & vocabulary hints (`crates/cadence-gguf`, `models.toml`):** Optional `vulkan` and `cuda` build features with truthful active-backend reporting (`metal`/`vulkan`/`cuda`/`cpu`), opt-in pinned **Whisper `large-v3-turbo`** (`whisper-large-v3-turbo-gguf`) and **Parakeet TDT 0.6B v3** (`parakeet-v3-gguf`) catalog entries, native `RunOptions::vocabulary` biasing for Whisper/Parakeet, and conservative post-decode vocabulary correction for Cohere Nano v2 with truthful `hints_used` telemetry.
+- **Expanded GGUF engine catalog, GPU reporting & vocabulary hints (`crates/cadence-gguf`, `models.toml`):** Optional `vulkan` and `cuda` build features with truthful active-backend reporting (`metal`/`vulkan`/`cuda`/`cpu`), opt-in pinned **Whisper `large-v3-turbo`** (`whisper-large-v3-turbo-gguf`) and **Parakeet TDT 0.6B v3** (`parakeet-v3-gguf`) catalog entries, native `RunOptions::vocabulary` biasing for Whisper/Parakeet, and conservative post-decode vocabulary correction for Cohere Nano v2 (preserving verbatim multi-word spans) with truthful `hints_used` telemetry.
 - **Portable Q3 GGUF `v0.4` packaging (`tools/gguf-q3`):** Updated portable Windows/Linux Q3 packager for `v0.4` with bundled `hey_cadence.onnx` (`HEY_CADENCE_SHA256` verified), internal `SHA256SUMS`, and isolated profile launchers.
 - **Opt-in local / BYOK LLM Modes (`desktop/src/llm_modes.rs`):** Strictly opt-in (`settings.llm_modes.enabled = false`) post-dictation cleanup supporting local Ollama, `llama.cpp`, local MLX, and HTTPS BYOK endpoints with loopback/HTTPS URL validation, prompt-injection boundaries, secret redaction, privacy-blacklist gating, and safe fallback to the original transcript.
 - **Opt-in automatic active-repo context (`desktop/src/repo_context.rs`):** Local editor/terminal window detection (VS Code, Cursor, Zed, Ghostty, iTerm2, Terminal, Neovim) and bounded `.git` walk with secret/env exclusions and TTL caching (`< 1 ms` cache hits), merging workspace terms into ASR vocabulary hints when `settings.auto_repo_context` is enabled and the app is not privacy-blacklisted.
@@ -22,6 +26,10 @@ All notable changes to Cadence are documented in this file.
 ### Fixed
 - **macOS Electron/Chromium text box discovery:** Dictation now finds the text box in Electron and Chromium desktop apps such as Claude and Codex by asking each app to expose its text fields on activation.
 - **v0.3.x hardening:** Eliminated `dev_syntax` prose false positives, hardened bias-hint trie roots/caching and Apple Speech `contextualStrings`, bounded Notetaker PCM buffers with atomic Markdown export and `0700` note dirs, propagated `ffmpeg` exit failures with SRT/VTT escaping, and switched Linux's default hotkey to `Control+Alt+Space`.
+
+### Privacy & Known Limits
+- **Private by default:** `llm_modes.enabled`, `auto_repo_context`, `natural_commands`, `draw_enabled`, `notetaker_enabled`, `notetaker_system_audio`, `allow_notes_read`, `dev_syntax`, automatic update checks, and Windows experimental insert all default to `false`. The universal password-field guard and `battery_throttling` are on by default.
+- **Signing & hardware sign-off:** Apple Silicon macOS is verified end-to-end (ad hoc signed, no Apple notarization). Windows x64 and Linux x64 builds are unsigned; Wayland `libei`, Windows UIA, Draw, Notes, system audio, and CLI diagnostics are covered by CI/automated harnesses, with physical Windows/Linux desktop hardware sign-off still pending.
 
 ## [0.3.0] - 2026-12-18
 

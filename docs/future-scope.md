@@ -1,20 +1,20 @@
 # Cadence Feature List & Future Scope Roadmap
 
-**Prepared:** 2026-12-29 (updated for branch **`v0.4`** on top of shipped **`v0.3.0`**, **PolyForm Noncommercial 1.0.0**). `v0.4` implements the complete 12-item roadmap across engines, local AI modes, natural voice intent, OS privacy/power/input hardening, Draw smoothing, and cross-platform CI/packaging — leaving only signing/notarization, physical Windows/Linux desktop hardware sign-off, the paused phone companion, and human field studies.
+**Prepared:** 2026-12-29 (updated for **`v0.4.0`**, **PolyForm Noncommercial 1.0.0**). `v0.4.0` ships the complete 12-item roadmap across engines, local AI modes, natural voice intent, OS privacy/power/input hardening, Draw smoothing, and cross-platform CI/packaging — leaving only signing/notarization, physical Windows/Linux desktop hardware sign-off, the paused phone companion, and human field studies.
 
-> **Remaining `v0.4` release & hardware caveats:**
+> **Remaining `v0.4.0` release & hardware caveats:**
 > 1. **Signing & notarization:** macOS builds remain ad-hoc signed and Windows/Linux builds remain unsigned until Apple Developer ID / Authenticode signing and package-manager tap publishing are completed.
 > 2. **Physical Windows & Linux hardware verification:** Wayland `libei` (including non-US layouts), universal password-field guards, Draw, Notetaker, system audio, battery throttling, Vulkan/CUDA GPU GGUF builds, and portable Q3 bundles are covered by automated/CI tests (including headless GNOME Wayland E2E and Windows UIA CI), with physical native desktop hardware sign-off still pending.
 
 Cadence covers the hard low-level foundations better than most open-source dictation tools: native Rust/Swift desktop engines (**Nano Q3** MLX GPU, **Nano Q3/Q4 GGUF** CPU/Metal, **Apple SpeechAnalyzer** on macOS 26), reproducible benchmarks, process isolation (`EngineManager` hot-swap, crash recovery, idle auto-sleep), pause segmentation, local `"hey cadence"` wake word with Silero VAD / Smart Turn endpointing, deterministic English voice commands, custom dictionary & snippets, local history, local IPC/CLI, optional MCP server, local media/WAV transcription, Cadence Draw, and the Local Notetaker.
 
-Model weights and WER baselines are unchanged in `v0.3.0` ([README](../README.md#benchmarks), [quant_report.md](quant_report.md), [q3-700.csv](q3-700.csv), and [v0.2.1 validation](v0.2.1.md)):
+Model weights and WER baselines are unchanged for the core Nano/Apple models ([README](../README.md#benchmarks), [quant_report.md](quant_report.md), [q3-700.csv](q3-700.csv), and [v0.2.1 validation](v0.2.1.md)):
 
 | Engine | Download | 14-Lang FLEURS (700 clips) | Public En WER (ESB / FLEURS) | Speed / Footprint (Apple M4) |
 |---|---|---|---|---|
 | **Nano Q3 MLX** (macOS default before macOS 26) | ~219 MB | 6.57% | 1.11%–8.62% ESB · 5.50% FLEURS En | 92–156 ms (`101–127×` RTFx) · ~277 MB idle / 297 MB peak (0 MB asleep) |
 | **Nano Q3 GGUF** (portable Win/Linux build, `v0.2.2`) | ~228 MB | 6.48% | 5.98% FLEURS En (50 clips) | Text-only portable Q3_K_M; CPU/Metal |
-| **Nano Q4 GGUF** (Win/Linux `v0.3.0` first-run download) | ~335 MB | — | 5.60% FLEURS En · 5.69% quiet (-30 dB) | 0 / 146 digital-silence hallucinations |
+| **Nano Q4 GGUF** (Win/Linux `v0.4.0` first-run download) | ~335 MB | — | 5.60% FLEURS En · 5.69% quiet (-30 dB) | 0 / 146 digital-silence hallucinations |
 | **Apple Speech** (default on macOS 26) | system | — | 7.87% FLEURS En · 50.57% quiet (-30 dB) | System component; ~6 MB helper |
 
 Desktop app alone idles at ~25 MB physical footprint on Apple Silicon (`v0.2.1` on-device measurement) and ~62 MB RSS in an x86 Linux container (`v0.3` smoke test). The engine host sleeps after 5 minutes idle (default, dropping host RAM/GPU to 0 MB) and pre-wakes in ~690 ms.
@@ -25,7 +25,7 @@ This document compares Cadence with **Superwhisper**, **Wispr Flow**, **Handy** 
 
 ## 1. Competitive Landscape Matrix
 
-| Feature Area | Superwhisper | Wispr Flow | Handy (`cjpais`) | VoiceInk / Aqua / MacWhisper | Cadence Today (`v0.4`) |
+| Feature Area | Superwhisper | Wispr Flow | Handy (`cjpais`) | VoiceInk / Aqua / MacWhisper | Cadence Today (`v0.4.0`) |
 |---|---|---|---|---|---|
 | **Pricing & license** | Closed; Free + Pro (\$8.49/mo, \$249.99 life) | Closed; Free weekly cap + Pro (\$12–\$15/mo) | Open (MIT), Free | VoiceInk ~\$25; Aqua ~\$10/mo; MacWhisper freemium | **PolyForm Noncommercial 1.0.0**, Free (source open); ad hoc signed macOS preview, unsigned Win/Linux |
 | **Offline / privacy** | Hybrid (local Whisper/Parakeet + optional cloud) | Cloud-only (zero-retention agreements) | **100% local** (opt-in Ollama/BYOK cleanup) | VoiceInk & MacWhisper local; Aqua cloud-only | **100% local & offline**; private defaults (history, audio retention, LLM Modes, auto repo context, natural commands, Draw, Notetaker, system audio, dev syntax, auto-updates, external controls off) + **universal password-field guard** (`AXSecureTextField` / AT-SPI `PasswordText` / UIA `IsPassword`) + per-app privacy blacklist |
@@ -47,7 +47,7 @@ This document compares Cadence with **Superwhisper**, **Wispr Flow**, **Handy** 
 
 Detail lives in [v0.2-plan.md](archive/v0.2-plan.md), [v0.2.1.md](v0.2.1.md), and [CHANGELOG.md](../CHANGELOG.md).
 
-| Area | Feature | Status (through `v0.3.0`) |
+| Area | Feature | Status (through `v0.4.0`) |
 |---|---|---|
 | Core UX (`v0.2.0`) | Custom dictionary, voice snippets, workspace vocab overlay | Shipped (`dictionary.rs`, `vocab::scan_workspace`) |
 | Core UX (`v0.2.0`) | Local history, WAV replay, re-transcribe preview, timed WAV retention | Shipped (`history.rs`); verified-complete clip saves, originals preserved |
@@ -70,18 +70,18 @@ Detail lives in [v0.2-plan.md](archive/v0.2-plan.md), [v0.2.1.md](v0.2.1.md), an
 | Distribution & Updates (`v0.3.0`) | **Built-in SHA-256 verified auto-updater** (`--check-update`, opt-in background check) + **Homebrew Cask, Winget, Scoop, AUR, Flatpak, `.deb`** manifests & CI generator | Shipped (`a553632`, `9cd6904`); GitHub Release `v0.3.0` published |
 | Linux & Windows (`v0.3.0`) | **Linux `ksni` tray fix** removing GTK + `x11rb` overlay build fix; **Windows UIA** rich-text field insertion behind `CADENCE_EXPERIMENTAL_INSERT=1` | Shipped (`7cec570`, `2d7c9b7`, `9cd6904`); native Win/Linux desktop testing pending |
 | Evals & Docs (`v0.3.0`) | Published latest **Q3/Q2/Q1 quantization holdout report** & pruned stale `v0.1`/`q4` reports | Shipped (`36f8bcf`, [quant_report.md](quant_report.md)) |
-| Engines & Speed (`v0.4`) | **Nano Q3 MLX** encoder fusion/BN folding/compiled activations/`async_eval`; **GPU GGUF** (`vulkan`/`cuda` features + backend reporting); opt-in **Whisper `large-v3-turbo`** & **Parakeet V3** GGUF catalog entries; GGUF vocabulary hints; Apple Speech `DictationTranscriber` (54 locales); portable Q3 `v0.4` packager | Landed on `v0.4` (`crates/cadence-nano`, `crates/cadence-gguf`, `models.toml`, `tools/gguf-q3`, `apple/`) |
-| AI Modes, Context & Intent (`v0.4`) | Opt-in **local / BYOK LLM Modes**, opt-in **automatic active-repo context**, 14-language + custom voice commands, **opt-in natural voice intent + confirmation gate**, cross-OS per-app writing-style overrides & selection rewrites | Landed on `v0.4` (`llm_modes.rs`, `repo_context.rs`, `intent.rs`, `commands.rs`, `session.rs`, `settings.rs`) |
-| Audio & Notes (`v0.4`) | Pinned **WeSpeaker ONNX acoustic speaker diarization**, Notetaker device-only & per-app audio capture, dictation-tuned endpointing, cross-engine **Whisper Mode**, VAD speech-aligned SRT/VTT cues, Bluetooth tap fallback | Landed on `v0.4` (`diarize.rs`, `notetaker.rs`, `system_audio.rs`, `vad.rs`, `files.rs`) |
-| OS Privacy, Power & Input (`v0.4`) | **Universal password-field guard** (macOS/Linux/Windows), **Linux Wayland verified `libei` fallback** with non-US keyboard layout routing + headless GNOME Wayland E2E harness, **battery-aware throttling**, Draw **One Euro stroke smoothing**, `--diagnose` CLI, macOS Electron/Chromium text-box discovery | Landed on `v0.4` (`privacy.rs`, `insert/wayland_ei.rs`, `power.rs`, `draw.rs`, `tools/linux-test/`) |
+| Engines & Speed (`v0.4.0`) | **Nano Q3 MLX** encoder fusion/BN folding/compiled activations/`async_eval`; **GPU GGUF** (`vulkan`/`cuda` features + backend reporting); opt-in **Whisper `large-v3-turbo`** & **Parakeet V3** GGUF catalog entries; GGUF vocabulary hints; Apple Speech `DictationTranscriber` (54 locales); portable Q3 `v0.4` packager | Shipped (`v0.4.0`; `crates/cadence-nano`, `crates/cadence-gguf`, `models.toml`, `tools/gguf-q3`, `apple/`) |
+| AI Modes, Context & Intent (`v0.4.0`) | Opt-in **local / BYOK LLM Modes**, opt-in **automatic active-repo context**, 14-language + custom voice commands, **opt-in natural voice intent + confirmation gate**, cross-OS per-app writing-style overrides & selection rewrites | Shipped (`v0.4.0`; `llm_modes.rs`, `repo_context.rs`, `intent.rs`, `commands.rs`, `session.rs`, `settings.rs`) |
+| Audio & Notes (`v0.4.0`) | Pinned **WeSpeaker ONNX acoustic speaker diarization**, Notetaker device-only & per-app audio capture, dictation-tuned endpointing, cross-engine **Whisper Mode**, VAD speech-aligned SRT/VTT cues, Bluetooth tap fallback | Shipped (`v0.4.0`; `diarize.rs`, `notetaker.rs`, `system_audio.rs`, `vad.rs`, `files.rs`) |
+| OS Privacy, Power & Input (`v0.4.0`) | **Universal password-field guard** (macOS/Linux/Windows), **Linux Wayland verified `libei` fallback** with non-US keyboard layout routing + headless GNOME Wayland E2E harness, **battery-aware throttling**, Draw **One Euro stroke smoothing**, `--diagnose` CLI, macOS Electron/Chromium text-box discovery | Shipped (`v0.4.0`; `privacy.rs`, `insert/wayland_ei.rs`, `power.rs`, `draw.rs`, `tools/linux-test/`) |
 
 Standalone 2-bit MLX weights (`cohere-transcribe-2.0-nano-2bit`, `191 MB`) remain published on Hugging Face for custom use and are not bundled in the app.
 
 ---
 
-## 3. Remaining Future Scope (Post-`v0.4` Code)
+## 3. Remaining Future Scope (Post-`v0.4.0`)
 
-All `v0.3.1` hardening items and Tiers 1–2 software features are now landed on `v0.4` ([v0.4 roadmap plan](superpowers/plans/2026-12-29-v04-full-roadmap.md)). What genuinely remains is operational release signing, physical non-macOS hardware sign-off, the companion phone app, and human/field studies:
+All `v0.3.1` hardening items and Tiers 1–2 software features are now shipped in `v0.4.0` ([v0.4 roadmap plan](superpowers/plans/2026-12-29-v04-full-roadmap.md)). What genuinely remains is operational release signing, physical non-macOS hardware sign-off, the companion phone app, and human/field studies:
 
 ### 1. Signing, Distribution & Release Infrastructure
 - **Apple Developer ID signing & notarization** for macOS `.dmg`/`.app` releases.
@@ -108,7 +108,7 @@ All `v0.3.1` hardening items and Tiers 1–2 software features are now landed on
 
 | Phase | Focus | Why First |
 |---|---|---|
-| **1. `v0.4` Hardware Sign-Off & Benchmarks** | Run Apple Silicon Nano Q3 latency/WER parity + physical Windows/Linux desktop checklists (`tools/testing/run_smoke.py`, Wayland/UIA/GPU GGUF/portable Q3) | Validates all landed `v0.4` software on real hardware before tagging |
+| **1. `v0.4.0` Hardware Sign-Off & Benchmarks** | Run Apple Silicon Nano Q3 latency/WER parity + physical Windows/Linux desktop checklists (`tools/testing/run_smoke.py`, Wayland/UIA/GPU GGUF/portable Q3) | Validates shipped `v0.4.0` software on real non-macOS hardware |
 | **2. Signing & Package Publishing** | Apple Developer ID notarization, Windows Authenticode signing, publish Homebrew/Winget/Scoop/AUR/Flatpak manifests | Removes Gatekeeper/SmartScreen friction for end users |
 | **3. Field Studies** | Real-speaker noise/recall evals, editing-time study, VoiceOver/keyboard onboarding check | Grounds future UX & accuracy work in measured human usage |
 | **4. Phone Companion** | Resume Flutter app ([phone/](../phone/)) and port LAN receiver into Rust on `AudioBus` | Completes the zero-cloud wireless mic & live remote story |

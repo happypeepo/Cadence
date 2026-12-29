@@ -6,32 +6,32 @@
 
 Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or say **"hey cadence"**, speak, and text types straight into any app. Nothing leaves your computer.
 
-![v0.3.0](https://img.shields.io/badge/release-v0.3.0-0969da)
+![v0.4.0](https://img.shields.io/badge/release-v0.4.0-0969da)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Win%20%7C%20Linux-2da44e)
-![Languages](https://img.shields.io/badge/languages-14-6e7781)
+![Languages](https://img.shields.io/badge/languages-14%20(54%20Apple%20locales)-6e7781)
 ![Offline](https://img.shields.io/badge/privacy-100%25%20offline-8250df)
 ![License](https://img.shields.io/badge/license-PolyForm%20NC%201.0-bf8700)
 
-[Download](#download--quick-start) · [Highlights](#highlights-v030) · [Benchmarks](#benchmarks) · [Compare](#cadence-vs-wispr-flow-vs-superwhisper) · [How it works](#how-it-works)
+[Download](#download--quick-start) · [Highlights](#highlights-v040) · [Benchmarks](#benchmarks) · [Compare](#cadence-vs-wispr-flow-vs-superwhisper) · [How it works](#how-it-works)
 
 </div>
 
 > [!NOTE]
-> **Status (`v0.3.0` public preview):** Apple Silicon macOS is verified end-to-end (ad hoc signed, no Apple notarization). Windows x64 and Linux x64 builds are unsigned; Draw, Notes, system audio, and the updater have passed CI/automated tests there, with native desktop hardware verification still pending. See the [changelog](CHANGELOG.md), [earlier v0.2.1 test report](docs/v0.2.1.md), and [build instructions](CONTRIBUTING.md).
+> **Status (`v0.4.0` public preview):** Apple Silicon macOS is verified end-to-end (ad hoc signed, no Apple notarization). Windows x64 and Linux x64 builds are unsigned; Wayland `libei`, Windows UIA, Draw, Notes, system audio, and CLI diagnostics have passed CI/automated tests there, with physical desktop hardware verification still pending. See the [changelog](CHANGELOG.md), [earlier v0.2.1 test report](docs/v0.2.1.md), and [build instructions](CONTRIBUTING.md).
 
 ## Download & Quick Start
 
 <p>
-  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.3.0/Cadence_0.3.0_aarch64.dmg"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-0969da?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS Apple Silicon .dmg" /></a>
-  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.3.0/cadence-desktop_0.3.0_x64-setup.exe"><img src="https://img.shields.io/badge/Windows_x64-.exe-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 installer" /></a>
-  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.3.0/cadence-desktop_0.3.0_amd64.deb"><img src="https://img.shields.io/badge/Ubuntu_%2F_Debian_x64-.deb-E95420?style=for-the-badge&logo=ubuntu&logoColor=white" alt="Download Ubuntu/Debian .deb" /></a>
-  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.3.0/Cadence_0.3.0_x86_64-linux.tar.gz"><img src="https://img.shields.io/badge/Linux_x64-.tar.gz-555555?style=for-the-badge&logo=linux&logoColor=white" alt="Download Linux x64 tarball" /></a>
-  &nbsp;<a href="https://github.com/happypeepo/Cadence/releases/tag/v0.3.0">All v0.3.0 release assets →</a>
+  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.4.0/Cadence_0.4.0_aarch64.dmg"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-0969da?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS Apple Silicon .dmg" /></a>
+  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.4.0/cadence-desktop_0.4.0_x64-setup.exe"><img src="https://img.shields.io/badge/Windows_x64-.exe-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 installer" /></a>
+  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.4.0/cadence-desktop_0.4.0_amd64.deb"><img src="https://img.shields.io/badge/Ubuntu_%2F_Debian_x64-.deb-E95420?style=for-the-badge&logo=ubuntu&logoColor=white" alt="Download Ubuntu/Debian .deb" /></a>
+  <a href="https://github.com/happypeepo/Cadence/releases/download/v0.4.0/Cadence_0.4.0_x86_64-linux.tar.gz"><img src="https://img.shields.io/badge/Linux_x64-.tar.gz-555555?style=for-the-badge&logo=linux&logoColor=white" alt="Download Linux x64 tarball" /></a>
+  &nbsp;<a href="https://github.com/happypeepo/Cadence/releases/tag/v0.4.0">All v0.4.0 release assets →</a>
 </p>
 
-- **macOS 26 (Apple Silicon, default):** Apple SpeechAnalyzer (`apple-speech`) — **0 MB** download, **~100 MB** RAM, 9 languages.
-- **macOS (Apple Silicon, optional / pre-26 default):** [Cohere Transcribe Nano 3-bit MLX GPU](https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit) (`nano-q3`) — **219 MB** once, **~280 MB** RAM (`297 MB` peak), all 14 languages.
-- **Windows & Linux (x64, `v0.3.0` installers):** Download the **335 MB** Nano Q4 GGUF speech model on first use. The **228 MB** portable `Q3_K_M` bundles (`v0.2.2`, [checksums](https://github.com/happypeepo/Cadence/releases/download/v0.2.2/Cadence-0.2.2-Q3.sha256) · [portable manifest](tools/gguf-q3/q3.toml) · [build guide](tools/gguf-q3/README.md)) remain available and still work until updated for `v0.3.x`.
+- **macOS 26 (Apple Silicon, default):** Apple SpeechAnalyzer + `DictationTranscriber` fallback (`apple-speech`) — **0 MB** download, **~100 MB** RAM, **54 locales** (including Arabic, Greek, Hindi, Dutch, Polish, and Vietnamese).
+- **macOS (Apple Silicon, optional / pre-26 default):** [Cohere Transcribe Nano 3-bit MLX GPU](https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit) (`nano-q3`) — **219 MB** once, **~280 MB** RAM (`297 MB` peak), all 14 languages, with fused encoder projections, folded BatchNorm, compiled activations, and `async_eval` pipelining.
+- **Windows & Linux (x64, `v0.4.0` installers):** Download the **335 MB** Nano Q4 GGUF speech model on first use, or choose opt-in pinned **Whisper `large-v3-turbo`** and **Parakeet V3** GGUF catalog entries (with optional Vulkan/CUDA GPU builds and vocabulary hints). The **228 MB** portable `Q3_K_M` packager ([portable manifest](tools/gguf-q3/q3.toml) · [build guide](tools/gguf-q3/README.md)) is updated for `v0.4` with bundled `hey_cadence.onnx` and `SHA256SUMS`.
 
 **Get started:**
 - **Talk:** Hold **Alt+Space** (Option+Space on macOS, or switch to a bare modifier like **Right ⌥**, **Fn**, or **Caps Lock** in Settings), or enable **"hey cadence"** wake word. Press `Esc` anytime to cancel, or use **Try dictation** inside the app to practice without saving to history.
@@ -44,24 +44,28 @@ Private, local voice dictation for macOS, Windows & Linux — hold a hotkey or s
 
 - **Unsigned builds:** On macOS, open **System Settings → Privacy & Security → Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/Cadence.app`). On Windows SmartScreen, choose **More info → Run anyway**.
 - **Permissions & delivery:** Allow Microphone access everywhere. On macOS, grant **Accessibility** so Cadence can dispatch text directly to the original editable field when app, window, field, and selection still match, listen for global `Esc` cancel, and bind bare-modifier push-to-talk. On unsupported or changed targets, Windows, and Linux, use **Copy** in Cadence.
-- **Linux:** Needs X11 or Wayland libraries, ALSA, and `libxdo` (the `.deb` installs them). Wayland paste uses `wl-copy` with `wtype` / `ydotool` / `dotool`, or bind `cadence-desktop --toggle` / `SIGUSR1`.
+- **Linux:** Needs X11 or Wayland libraries, ALSA, and `libxdo` (the `.deb` installs them). Wayland delivery uses AT-SPI focus verification with a verified `libei` fallback over XDG RemoteDesktop Portal (including automatic clipboard snapshot/restore + `Ctrl+V` routing for non-US keyboard layouts) or `wl-copy` + `wtype`/`ydotool`/`dotool`, or bind `cadence-desktop --toggle` / `SIGUSR1`. Default Linux hotkey is `Control+Alt+Space`.
 - **Privacy by default (`v0.2.1`):** New profiles start with history, WAV saving, wake listening, voice commands, clipboard variables, and external controls **off**. Unsaved text stays on Home until dismissed, replaced, cleared, or quit. Saved audio requires text history, is capped at 5 minutes per dictation, and supports retry previews with original-text restoration for verified complete clips.
 - **External integrations:** [CLI, signals and optional MCP](integrations/README.md) share same-account permissions, with microphone, insertion, history, and vocabulary access gated separately.
 - **Verification & offline behavior:** Models verify against [pinned SHA-256 digests](models.toml) on download and run offline afterward (initial setup, repair, Apple speech assets, or wake-word setup may require network). Standalone 2-bit MLX weights ([`cohere-transcribe-2.0-nano-2bit`](https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-2bit), `191 MB`) are also published on Hugging Face for custom use (not bundled in the app).
 
 </details>
 
-## Highlights (v0.3.0)
+## Highlights (v0.4.0)
 
-- ✨ **New in v0.3.0:** Cadence Draw (multi-display macOS + Win/Linux overlays), Local Notetaker with auto-screenshots and opt-in dual system-audio `Me`/`Remote` labels, general media transcription (`.mp3`/`.mp4`/`.mov`/`.mkv`/`.flac`/`.ogg`/`.webm` → `.srt`/`.vtt`/`.md`/`.json`), Nano MLX BPE prefix-trie bias hints, opt-in spoken dev syntax, explicit History Learn Correction, bundled `hey_cadence.onnx` + 60s custom wake-word enrollment, per-app privacy blacklist, SHA-256 verified auto-updater & package manifests, Linux `ksni` startup crash fix, and opt-in Windows UIA field insertion.
-- 🖋️ **Cadence Draw (opt-in):** Circle anything on your screen while speaking (`⌃⌥D`) to attach crisp, contrast-halo annotated crops directly beside your dictation — ready to drag out from the macOS dock or paste into any app, 100% locally.
-- 📝 **Local Notetaker with Auto-Screenshots (opt-in):** Record continuous timestamped notes in the **Notes** tab with a zero-ML perceptual change detector (`64×36` tile MAD + 64-bit `dHash`, `< 0.1%` CPU at 0.5 Hz) that captures slide and screen-share changes inline beneath your transcript, with dual system-audio `Me`/`Remote` labels, click-to-zoom lightbox, Markdown + asset export, macOS 26 local summaries, and gated `--notes` / MCP access.
-- ⚡ **Zero-downtime engine hot-swap & idle sleep:** `EngineManager` supervises Apple SpeechAnalyzer, 3-bit MLX GPU (`219 MB`), and 3-bit GGUF CPU (`228 MB`) hosts with SHA-256 verification, bounded MLX/GGUF idle caches, and configurable **idle auto-sleep** (default 5 min: drops host RAM/GPU to **0 MB** and wakes in **~690 ms** while you speak).
-- 🎤 **Hands-free & voice commands:** `"hey cadence"` wake word, Silero VAD + Smart Turn v3 endpointing, pause-based segmentation, and local English voice commands (with destructive editing/sending commands disabled).
-- 📖 **Custom dictionary & snippets:** `< 1 ms` word-boundary replacements in `dictionary.toml`, template snippets (`{{date}}`, `{{iso_date}}`, `{{time}}`, `{{clipboard}}` when enabled), and an in-memory workspace vocabulary overlay.
+- ✨ **New in v0.4.0:**
+  - **Faster & broader local engines:** Nano Q3 MLX encoder speedups (projection fusion, folded BatchNorm, compiled activations, `async_eval` pipelining), GPU GGUF (`vulkan`/`cuda` features with truthful backend reporting) + opt-in pinned **Whisper `large-v3-turbo`** & **Parakeet V3** GGUF catalog entries with vocabulary hints, and **Apple Speech 54 locales** via `DictationTranscriber` fallback on macOS 26.
+  - **Opt-in local/BYOK AI, context & natural commands:** Opt-in local (Ollama, `llama.cpp`, MLX) or HTTPS BYOK **LLM Modes** with prompt-injection boundaries, opt-in **automatic active-repo context** (editor/terminal `.git` term extraction with secret exclusions), **14-language + custom voice commands**, and opt-in **natural voice commands with a confirmation gate** so destructive actions (`Send`, `DeleteThat`) never auto-act.
+  - **Notetaker diarization & flexible audio capture:** Pinned **WeSpeaker ONNX speaker diarization** wired into Notetaker & Tools, Notetaker **device-only** and **per-browser/app** audio capture, Bluetooth tap fallback, dictation-tuned endpointing, cross-engine **Whisper Mode**, and VAD speech-aligned `.srt`/`.vtt` cues.
+  - **OS privacy, Wayland `libei` & power polish:** **Universal password-field privacy guard** (`AXSecureTextField` / AT-SPI `PasswordText` / UIA `IsPassword`) across all apps, **Linux Wayland verified `libei` delivery** with non-US keyboard layout routing (AZERTY/QWERTZ/Dvorak) + headless GNOME Wayland E2E harness, **battery-aware throttling**, **One Euro stroke smoothing** in Draw, cross-OS per-app writing styles & selection rewrites, macOS Electron/Chromium text-box discovery, and `--diagnose` CLI.
+- 🖋️ **Cadence Draw (opt-in):** Circle anything on your screen while speaking (`⌃⌥D`) to attach crisp, One Euro-smoothed, contrast-halo annotated crops directly beside your dictation — ready to drag out from the macOS dock or paste into any app, 100% locally.
+- 📝 **Local Notetaker with Auto-Screenshots & Diarization (opt-in):** Record continuous timestamped notes in the **Notes** tab with a battery-aware, zero-ML perceptual change detector (`64×36` tile MAD + 64-bit `dHash`, `< 0.1%` CPU at 0.5 Hz) that captures slide and screen-share changes inline beneath your transcript, with dual/device-only/per-app system audio, WeSpeaker ONNX acoustic speaker diarization, click-to-zoom lightbox, atomic Markdown + asset export, macOS 26 local summaries, and gated `--notes` / MCP access.
+- ⚡ **Zero-downtime engine hot-swap & idle sleep:** `EngineManager` supervises Apple SpeechAnalyzer (54 locales), 3-bit MLX GPU (`219 MB`), and GGUF CPU/GPU hosts (`Nano Q3/Q4`, `Whisper large-v3-turbo`, `Parakeet V3`) with SHA-256 verification, bounded idle caches, and battery-aware **idle auto-sleep** (drops host RAM/GPU to **0 MB** and wakes in **~690 ms** while you speak).
+- 🎤 **Hands-free & voice commands:** `"hey cadence"` wake word + 60s custom enrollment, Silero VAD + dictation-tuned endpointing, cross-engine Whisper Mode, 14-language + custom triggers, and opt-in natural intent confirmation gate.
+- 📖 **Custom dictionary, bias hints & snippets:** `< 1 ms` word-boundary replacements in `dictionary.toml`, Nano MLX BPE prefix-trie & GGUF vocabulary hints, opt-in automatic active-repo context, opt-in spoken dev syntax, explicit History Learn Correction, and template snippets (`{{date}}`, `{{iso_date}}`, `{{time}}`, `{{clipboard}}` when enabled).
 - 🕒 **Local history, retry & timed WAV pruning:** Searchable `history.jsonl` with audio replay, re-transcribe preview with original restoration, 5-minute clip cap, and configurable WAV retention (`off`, `1 week`, `1 month`, `3 months`, `6 months`).
-- 🎧 **Input & audio polish:** Verified field dispatch without clobbering the clipboard, media ducking/auto-pause, synthesized sound cues, launch at login, and macOS notch stop button / cross-platform floating pill UI.
-- 🔌 **CLI, signals & optional MCP:** `--toggle`, `--start`, `--stop`, `--cancel`, `--status`, `--last`, `--history`, `--dictate`, `SIGUSR1`/`SIGUSR2`, plus standalone [`cadence-mcp`](crates/cadence-mcp/Cargo.toml) (`mcp-v0.2.0` / `cargo install --path crates/cadence-mcp`) & plugins in [`integrations/README.md`](integrations/README.md).
+- 🎧 **Input & audio polish:** Verified field dispatch without clobbering the clipboard (macOS Accessibility + Electron/Chromium discovery, Linux Wayland `libei`/AT-SPI, Windows UIA), universal password-field guard, media ducking/auto-pause, synthesized sound cues, launch at login, and macOS notch stop button / cross-platform floating pill UI.
+- 🔌 **CLI, signals & optional MCP:** `--toggle`, `--start`, `--stop`, `--cancel`, `--status`, `--last`, `--history`, `--dictate`, `--transcribe`, `--notes`, `--check-update`, `--diagnose`, `SIGUSR1`/`SIGUSR2`, plus standalone [`cadence-mcp`](crates/cadence-mcp/Cargo.toml) & plugins in [`integrations/README.md`](integrations/README.md).
 
 ## Benchmarks
 
@@ -174,7 +178,7 @@ integrations/         Claude Code, Antigravity, Cursor, Codex CLI, Raycast bundl
 tools/                Portable Q3 GGUF packaging (tools/gguf-q3/) & Linux container test
 bench/ & results/     Public ESB/FLEURS runner, quantization evals, chart generator
 models.toml           Engine manifest (pinned Hub revisions + SHA-256)
-CHANGELOG.md          Full release history through v0.3.0
+CHANGELOG.md          Full release history through v0.4.0
 docs/                 Roadmap, quantization report, Q3 700-clip CSV, v0.2.1 report, archive/
 ```
 
