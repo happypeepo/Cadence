@@ -36,6 +36,8 @@ win = Gtk.Window(title="Cadence Wayland E2E Target")
 win.set_default_size(480, 120)
 win.maximize()
 entry = Gtk.Entry()
+entry.set_hexpand(True)
+entry.set_vexpand(True)
 win.add(entry)
 win.show_all()
 win.present()
@@ -94,14 +96,16 @@ def focus_via_mutter():
                 None, Gio.DBusCallFlags.NONE, 2000, None,
             )
         time.sleep(0.15)
-        bus.call_sync(
-            "org.gnome.Mutter.RemoteDesktop",
-            session_path,
-            "org.gnome.Mutter.RemoteDesktop.Session",
-            "NotifyPointerMotionRelative",
-            GLib.Variant("(dd)", (1.0, 1.0)),
-            None, Gio.DBusCallFlags.NONE, 2000, None,
-        )
+        # Clamp pointer to (0, 0) then move to (640, 400) (center of 1280x800, away from top-left Activities).
+        for dx, dy in ((-2000.0, -2000.0), (640.0, 400.0)):
+            bus.call_sync(
+                "org.gnome.Mutter.RemoteDesktop",
+                session_path,
+                "org.gnome.Mutter.RemoteDesktop.Session",
+                "NotifyPointerMotionRelative",
+                GLib.Variant("(dd)", (dx, dy)),
+                None, Gio.DBusCallFlags.NONE, 2000, None,
+            )
         # BTN_LEFT (0x110 = 272) clicks the maximized Gtk.Entry to activate and focus it.
         for pressed in (True, False):
             bus.call_sync(
