@@ -132,6 +132,13 @@ impl Element {
         Some(range)
     }
 
+    #[cfg(not(test))]
+    fn is_secure_field(&self) -> bool {
+        self.attr("AXSubrole")
+            .ok()
+            .is_some_and(|sub| sub.is("AXSecureTextField"))
+    }
+
     fn editable(&self) -> Option<()> {
         let role = self.attr("AXRole").ok()?;
         if !role.is("AXTextArea") && !role.is("AXTextField") {
@@ -183,6 +190,7 @@ pub fn request_accessibility() -> bool {
     })
 }
 
+#[cfg(not(test))]
 fn nsstring_to_string(s: &AnyObject) -> Option<String> {
     unsafe {
         let ptr: *const c_char = msg_send![s, UTF8String];
@@ -192,18 +200,8 @@ fn nsstring_to_string(s: &AnyObject) -> Option<String> {
     }
 }
 
-pub(crate) fn bundle_id() -> Option<String> {
-    autoreleasepool(|_| unsafe {
-        let workspace: Retained<AnyObject> = msg_send![AnyClass::get(c"NSWorkspace")?, sharedWorkspace];
-        let app: Option<Retained<AnyObject>> = msg_send![&*workspace, frontmostApplication];
-        let id: Option<Retained<AnyObject>> = msg_send![&*app?, bundleIdentifier];
-        let id = id?;
-        nsstring_to_string(&id)
-    })
-}
-
-#[allow(dead_code)]
-pub(crate) fn frontmost_app_metadata() -> Option<(Option<String>, Option<String>, Option<String>)> {
+#[cfg(not(test))]
+pub(crate) fn frontmost_app_metadata() -> Option<(Option<String>, Option<String>, Option<String>, bool)> {
     autoreleasepool(|_| unsafe {
         let workspace: Retained<AnyObject> = msg_send![AnyClass::get(c"NSWorkspace")?, sharedWorkspace];
         let app: Option<Retained<AnyObject>> = msg_send![&*workspace, frontmostApplication];
@@ -217,25 +215,39 @@ pub(crate) fn frontmost_app_metadata() -> Option<(Option<String>, Option<String>
         let bundle = bid.as_deref().and_then(nsstring_to_string);
         let localized = name.as_deref().and_then(nsstring_to_string);
 
-        let title = if accessibility_trusted() {
-            Element::for_pid(Owned::new(AXUIElementCreateApplication(pid))?, pid)
-                .and_then(|ax_app| Element::for_pid(ax_app.attr("AXFocusedWindow").ok()?, pid))
-                .and_then(|win| win.attr("AXTitle").ok())
-                .and_then(|v| {
-                    let len = CFStringGetLength(v.0);
-                    if len <= 0 || CFGetTypeID(v.0) != CFStringGetTypeID() {
-                        return None;
-                    }
-                    let mut buf = [0_u8; 1024];
-                    if CFStringGetCString(v.0, buf.as_mut_ptr().cast(), buf.len() as isize, CF_UTF8) == 0 {
-                        return None;
-                    }
-                    CStr::from_bytes_until_nul(&buf).ok()?.to_str().ok().map(str::to_owned)
-                })
+        let (title, is_secure_field) = if accessibility_trusted() {
+            if let Some(ax_app) = Owned::new(AXUIElementCreateApplication(pid))
+                .and_then(|raw| Element::for_pid(raw, pid))
+            {
+                let title = ax_app
+                    .attr("AXFocusedWindow")
+                    .ok()
+                    .and_then(|win| Element::for_pid(win, pid))
+                    .and_then(|win| win.attr("AXTitle").ok())
+                    .and_then(|v| {
+                        let len = CFStringGetLength(v.0);
+                        if len <= 0 || CFGetTypeID(v.0) != CFStringGetTypeID() {
+                            return None;
+                        }
+                        let mut buf = [0_u8; 1024];
+                        if CFStringGetCString(v.0, buf.as_mut_ptr().cast(), buf.len() as isize, CF_UTF8) == 0 {
+                            return None;
+                        }
+                        CStr::from_bytes_until_nul(&buf).ok()?.to_str().ok().map(str::to_owned)
+                    });
+                let is_secure = ax_app
+                    .attr("AXFocusedUIElement")
+                    .ok()
+                    .and_then(|focused| Element::for_pid(focused, pid))
+                    .is_some_and(|el| el.is_secure_field());
+                (title, is_secure)
+            } else {
+                (None, false)
+            }
         } else {
-            None
+            (None, false)
         };
-        Some((bundle, localized, title))
+        Some((bundle, localized, title, is_secure_field))
     })
 }
 

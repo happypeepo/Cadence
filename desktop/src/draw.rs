@@ -57,6 +57,110 @@ pub struct StrokePoint {
     pub y: f64,
 }
 
+/// One Euro adaptive low-pass filter (Casiez et al., CHI 2012) for 1D coordinates.
+#[derive(Clone, Copy, Debug)]
+struct OneEuroAxis {
+    min_cutoff: f64,
+    beta: f64,
+    d_cutoff: f64,
+    prev_x: Option<f64>,
+    prev_dx: f64,
+}
+
+impl OneEuroAxis {
+    fn new(min_cutoff: f64, beta: f64, d_cutoff: f64) -> Self {
+        Self {
+            min_cutoff: min_cutoff.max(1e-3),
+            beta: beta.max(0.0),
+            d_cutoff: d_cutoff.max(1e-3),
+            prev_x: None,
+            prev_dx: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.prev_x = None;
+        self.prev_dx = 0.0;
+    }
+
+    fn alpha(dt: f64, cutoff: f64) -> f64 {
+        let r = std::f64::consts::TAU * cutoff * dt;
+        r / (r + 1.0)
+    }
+
+    fn filter(&mut self, x: f64, dt_secs: f64) -> f64 {
+        let Some(prev_x) = self.prev_x else {
+            self.prev_x = Some(x);
+            self.prev_dx = 0.0;
+            return x;
+        };
+        if !dt_secs.is_finite() || dt_secs <= 0.0 {
+            return prev_x;
+        }
+        let dt = dt_secs.clamp(1e-4, 1.0);
+        let dx = (x - prev_x) / dt;
+        let a_d = Self::alpha(dt, self.d_cutoff);
+        let edx = a_d * dx + (1.0 - a_d) * self.prev_dx;
+        let cutoff = self.min_cutoff + self.beta * edx.abs();
+        let a = Self::alpha(dt, cutoff);
+        let hat_x = a * x + (1.0 - a) * prev_x;
+        self.prev_x = Some(hat_x);
+        self.prev_dx = edx;
+        hat_x
+    }
+}
+
+/// Adaptive 2D pointer smoother: heavy jitter reduction at low speeds, low lag on fast circles.
+#[derive(Clone, Copy, Debug)]
+pub struct OneEuroFilter {
+    x: OneEuroAxis,
+    y: OneEuroAxis,
+}
+
+impl Default for OneEuroFilter {
+    fn default() -> Self {
+        // Tuned for screen-point pointer streams (~60–120 Hz).
+        Self::new(1.5, 0.007, 1.0)
+    }
+}
+
+impl OneEuroFilter {
+    pub fn new(min_cutoff: f64, beta: f64, d_cutoff: f64) -> Self {
+        Self {
+            x: OneEuroAxis::new(min_cutoff, beta, d_cutoff),
+            y: OneEuroAxis::new(min_cutoff, beta, d_cutoff),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.x.reset();
+        self.y.reset();
+    }
+
+    pub fn filter(&mut self, point: StrokePoint, dt_secs: f64) -> StrokePoint {
+        StrokePoint {
+            x: self.x.filter(point.x, dt_secs),
+            y: self.y.filter(point.y, dt_secs),
+        }
+    }
+}
+
+/// Smooths a sequence of uniformly sampled stroke points with [`OneEuroFilter::default()`],
+/// preserving the start and end points exactly.
+pub fn smooth_stroke_points(points: &[StrokePoint], dt_secs: f64) -> Vec<StrokePoint> {
+    if points.len() <= 2 {
+        return points.to_vec();
+    }
+    let mut filter = OneEuroFilter::default();
+    let mut out = Vec::with_capacity(points.len());
+    out.push(filter.filter(points[0], dt_secs));
+    for &p in &points[1..points.len() - 1] {
+        out.push(filter.filter(p, dt_secs));
+    }
+    out.push(*points.last().unwrap());
+    out
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
     pub points: Vec<StrokePoint>,
@@ -754,5 +858,69 @@ mod tests {
         let dir = session.temp_dir.clone().unwrap();
         session.clear();
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn one_euro_filter_reduces_jitter_at_rest_and_tracks_fast_ramps_with_low_lag() {
+        let dt = 1.0 / 60.0;
+
+        // 1. Stationary target with alternating +-2.0 pt hand jitter at 60 Hz.
+        let mut rest_filter = OneEuroFilter::default();
+        let mut raw_var = 0.0;
+        let mut filt_var = 0.0;
+        let samples = 120usize;
+        for i in 0..samples {
+            let jitter = if i % 2 == 0 { 2.0 } else { -2.0 };
+            let raw = StrokePoint {
+                x: 100.0 + jitter,
+                y: 200.0 - jitter,
+            };
+            let out = rest_filter.filter(raw, dt);
+            if i >= 20 {
+                raw_var += (raw.x - 100.0).powi(2) + (raw.y - 200.0).powi(2);
+                filt_var += (out.x - 100.0).powi(2) + (out.y - 200.0).powi(2);
+            }
+        }
+        assert!(
+            filt_var < raw_var * 0.15,
+            "expected strong jitter reduction at rest (filt_var={filt_var:.3}, raw_var={raw_var:.3})"
+        );
+
+        // 2. Fast linear ramp (1800 pt/s): adaptive cutoff rises so lag stays small compared to fixed low-pass.
+        let mut fast_filter = OneEuroFilter::default();
+        let mut fixed_lowpass = OneEuroFilter::new(1.5, 0.0, 1.0);
+        let speed_pt_per_step = 30.0; // 30 pt/frame at 60 Hz = 1800 pt/s
+        let mut adaptive_err = 0.0;
+        let mut fixed_err = 0.0;
+        for i in 0..40 {
+            let target = StrokePoint {
+                x: i as f64 * speed_pt_per_step,
+                y: i as f64 * speed_pt_per_step * 0.5,
+            };
+            let out_a = fast_filter.filter(target, dt);
+            let out_f = fixed_lowpass.filter(target, dt);
+            adaptive_err = (target.x - out_a.x).hypot(target.y - out_a.y);
+            fixed_err = (target.x - out_f.x).hypot(target.y - out_f.y);
+        }
+        assert!(
+            adaptive_err < fixed_err * 0.35 && adaptive_err < 35.0,
+            "expected low lag on fast ramp (adaptive={adaptive_err:.2}, fixed={fixed_err:.2})"
+        );
+
+        // 3. Batch helper preserves exact endpoints and reset clears state cleanly.
+        let pts = vec![
+            StrokePoint { x: 10.0, y: 20.0 },
+            StrokePoint { x: 15.0, y: 22.0 },
+            StrokePoint { x: 20.0, y: 25.0 },
+            StrokePoint { x: 30.0, y: 40.0 },
+        ];
+        let smoothed = smooth_stroke_points(&pts, dt);
+        assert_eq!(smoothed.len(), pts.len());
+        assert_eq!(smoothed.first(), pts.first());
+        assert_eq!(smoothed.last(), pts.last());
+
+        rest_filter.reset();
+        let fresh = rest_filter.filter(StrokePoint { x: 500.0, y: 600.0 }, dt);
+        assert_eq!(fresh, StrokePoint { x: 500.0, y: 600.0 });
     }
 }

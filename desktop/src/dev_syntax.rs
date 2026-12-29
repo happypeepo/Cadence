@@ -179,6 +179,7 @@ pub fn apply_for_language(text: &str, language: Option<&str>) -> String {
 
 /// Apply deterministic spoken dev-syntax formatting to an English transcript.
 /// Returns the input unchanged if no high-confidence dev-syntax pattern matches.
+#[cfg(test)]
 pub fn apply(text: &str) -> String {
     apply_for_language(text, Some("en"))
 }

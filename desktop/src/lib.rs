@@ -32,6 +32,7 @@ pub mod hotkey;
 pub mod media;
 pub mod modkey;
 pub mod notetaker;
+pub mod power;
 pub mod privacy;
 pub mod repo_context;
 pub mod system_audio;

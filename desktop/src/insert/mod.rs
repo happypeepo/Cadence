@@ -26,8 +26,9 @@ impl DeliveryError {
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-#[allow(unused_imports)]
-pub(crate) use macos::{bundle_id, capture_selection, expose_fields_on_activation, frontmost_app_metadata, replace_selection};
+pub(crate) use macos::{capture_selection, expose_fields_on_activation, replace_selection};
+#[cfg(all(target_os = "macos", not(test)))]
+pub(crate) use macos::frontmost_app_metadata;
 #[cfg(target_os = "macos")]
 pub use macos::{
     accessibility_trusted, capture_target, clipboard_text, request_accessibility, Target,
@@ -39,6 +40,8 @@ pub use macos::{
 mod atspi;
 #[cfg(target_os = "linux")]
 pub(crate) use atspi::{capture_selection, replace_selection};
+#[cfg(all(target_os = "linux", not(test)))]
+pub(crate) use atspi::focused_field_is_secure;
 #[cfg(any(target_os = "linux", test))]
 mod wayland_ei;
 #[cfg(test)]
@@ -47,6 +50,8 @@ mod linux;
 mod win_edit;
 #[cfg(windows)]
 pub(crate) use win_edit::{capture_selection, replace_selection};
+#[cfg(all(windows, not(test)))]
+pub(crate) use win_edit::focused_field_is_secure;
 
 pub(crate) const MAX_SELECTION_BYTES: usize = 6_000;
 
@@ -54,6 +59,7 @@ pub(crate) fn active_app_id() -> Option<String> {
     crate::privacy::focused_app_info().and_then(|i| i.app_id)
 }
 
+#[cfg(any(target_os = "linux", windows, test))]
 pub(crate) fn validate_selection_replace(
     same_field: bool,
     current_sel: &str,

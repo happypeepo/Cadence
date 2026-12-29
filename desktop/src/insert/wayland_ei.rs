@@ -26,6 +26,236 @@ pub(crate) struct KeyStep {
     pub(crate) shift: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyboardLayout {
+    UsQwerty,
+    NonUs,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeliveryPlan {
+    DirectAscii,
+    ClipboardPaste,
+}
+
+fn is_us_qwerty_slot(layout: &str, variant: &str) -> bool {
+    let base = layout.trim();
+    let var = variant.trim();
+    base.eq_ignore_ascii_case("us")
+        && (var.is_empty()
+            || var.eq_ignore_ascii_case("basic")
+            || var.eq_ignore_ascii_case("qwerty"))
+}
+
+fn split_inline_variant<'a>(slot: &'a str, fallback_variant: &'a str) -> (&'a str, &'a str) {
+    let trimmed = slot.trim();
+    if let Some(open) = trimmed.find('(') {
+        if let Some(close) = trimmed[open + 1..].find(')') {
+            let base = trimmed[..open].trim();
+            let var = trimmed[open + 1..open + 1 + close].trim();
+            return (base, var);
+        }
+    }
+    (trimmed, fallback_variant.trim())
+}
+
+/// Classifies XKB layout/variant specs (`XKB_DEFAULT_LAYOUT` / `XKB_DEFAULT_VARIANT` or `localectl`).
+/// Multi-layout configs containing any non-US layout or non-QWERTY variant resolve to `NonUs`
+/// so direct US scancodes are never emitted into a switched layout group.
+pub(crate) fn parse_xkb_layout_spec(
+    layout: Option<&str>,
+    variant: Option<&str>,
+) -> KeyboardLayout {
+    let layouts: Vec<&str> = layout
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let variants: Vec<&str> = variant
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .collect();
+
+    if layouts.is_empty() {
+        let has_non_qwerty_variant = variants.iter().any(|v| {
+            !v.is_empty()
+                && !v.eq_ignore_ascii_case("basic")
+                && !v.eq_ignore_ascii_case("qwerty")
+        });
+        return if has_non_qwerty_variant {
+            KeyboardLayout::NonUs
+        } else {
+            KeyboardLayout::Unknown
+        };
+    }
+
+    for (idx, raw_layout) in layouts.iter().enumerate() {
+        let paired_var = variants.get(idx).copied().unwrap_or("");
+        let (base, var) = split_inline_variant(raw_layout, paired_var);
+        if !is_us_qwerty_slot(base, var) {
+            return KeyboardLayout::NonUs;
+        }
+    }
+    KeyboardLayout::UsQwerty
+}
+
+/// Parses GNOME `gsettings get org.gnome.desktop.input-sources sources` output,
+/// e.g. `[('xkb', 'us')]`, `[('xkb', 'fr')]`, `[('xkb', 'us+dvorak')]`, `[('xkb', 'us'), ('xkb', 'de')]`.
+pub(crate) fn parse_gsettings_xkb_sources(raw: &str) -> KeyboardLayout {
+    let mut quoted: Vec<&str> = Vec::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find('\'') {
+        rest = &rest[start + 1..];
+        let Some(end) = rest.find('\'') else {
+            break;
+        };
+        quoted.push(&rest[..end]);
+        rest = &rest[end + 1..];
+    }
+    if quoted.len() < 2 {
+        return KeyboardLayout::Unknown;
+    }
+
+    let mut saw_pair = false;
+    for pair in quoted.chunks_exact(2) {
+        saw_pair = true;
+        let (kind, spec) = (pair[0].trim(), pair[1].trim());
+        if !kind.eq_ignore_ascii_case("xkb") {
+            return KeyboardLayout::NonUs;
+        }
+        let (base, var) = match spec.split_once('+') {
+            Some((b, v)) => (b, v),
+            None => split_inline_variant(spec, ""),
+        };
+        if !is_us_qwerty_slot(base, var) {
+            return KeyboardLayout::NonUs;
+        }
+    }
+    if saw_pair {
+        KeyboardLayout::UsQwerty
+    } else {
+        KeyboardLayout::Unknown
+    }
+}
+
+/// Parses `localectl status` output (`X11 Layout:` and `X11 Variant:` lines).
+pub(crate) fn parse_localectl_output(raw: &str) -> KeyboardLayout {
+    let mut layout: Option<&str> = None;
+    let mut variant: Option<&str> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(val) = trimmed.strip_prefix("X11 Layout:") {
+            let v = val.trim();
+            if !v.is_empty() && v != "(unset)" {
+                layout = Some(v);
+            }
+        } else if let Some(val) = trimmed.strip_prefix("X11 Variant:") {
+            let v = val.trim();
+            if !v.is_empty() && v != "(unset)" {
+                variant = Some(v);
+            }
+        }
+    }
+    parse_xkb_layout_spec(layout, variant)
+}
+
+/// Inspects an XKB keymap string (e.g. `xkb_symbols "pc+us+inet(evdev)"` or explicit key bindings)
+/// to verify whether it is strictly US QWERTY.
+#[allow(dead_code)]
+pub(crate) fn parse_xkb_keymap_text(xkb: &str) -> KeyboardLayout {
+    if let Some(idx) = xkb.find("xkb_symbols") {
+        let after = &xkb[idx + "xkb_symbols".len()..];
+        if let Some(q1) = after.find('"') {
+            let inside = &after[q1 + 1..];
+            if let Some(q2) = inside.find('"') {
+                let sym_name = &inside[..q2];
+                let mut saw_layout = false;
+                for raw_part in sym_name.split('+') {
+                    let part = raw_part.split(':').next().unwrap_or("").trim();
+                    let base_name = part.split('(').next().unwrap_or("").trim();
+                    if part.is_empty()
+                        || matches!(
+                            base_name,
+                            "pc" | "inet"
+                                | "evdev"
+                                | "terminate"
+                                | "compose"
+                                | "capslock"
+                                | "ctrl"
+                                | "altwin"
+                                | "shift"
+                                | "nbsp"
+                                | "eurosign"
+                                | "group"
+                                | "level3"
+                                | "level5"
+                                | "keypad"
+                                | "kpdl"
+                                | "numpad"
+                                | "srvrkeys"
+                                | "typo"
+                        )
+                    {
+                        continue;
+                    }
+                    saw_layout = true;
+                    let (base, var) = split_inline_variant(part, "");
+                    if !is_us_qwerty_slot(base, var) {
+                        return KeyboardLayout::NonUs;
+                    }
+                }
+                if saw_layout {
+                    return KeyboardLayout::UsQwerty;
+                }
+            }
+        }
+    }
+
+    // Fallback: inspect primary alpha key bindings when only raw key definitions are present.
+    let mut saw_alpha = false;
+    for (key_tag, expected_sym) in [
+        ("<AD01>", "q"),
+        ("<AD02>", "w"),
+        ("<AD06>", "y"),
+        ("<AC01>", "a"),
+        ("<AB01>", "z"),
+    ] {
+        if let Some(pos) = xkb.find(key_tag) {
+            let line = xkb[pos..].lines().next().unwrap_or("");
+            if let Some(open) = line.find('[') {
+                let rest = &line[open + 1..];
+                if let Some(first_sym) = rest.split([',', ']']).next() {
+                    let sym = first_sym.trim();
+                    if !sym.is_empty() {
+                        saw_alpha = true;
+                        if sym != expected_sym {
+                            return KeyboardLayout::NonUs;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if saw_alpha {
+        KeyboardLayout::UsQwerty
+    } else {
+        KeyboardLayout::Unknown
+    }
+}
+
+/// Chooses direct evdev ASCII typing only when US QWERTY is confirmed and every character is
+/// printable US-ASCII; otherwise routes through non-destructive clipboard snapshot/restore + Ctrl+V.
+pub(crate) fn select_delivery_plan(text: &str, layout: KeyboardLayout) -> DeliveryPlan {
+    if layout == KeyboardLayout::UsQwerty && encode_ascii_keys(text).is_some() {
+        DeliveryPlan::DirectAscii
+    } else {
+        DeliveryPlan::ClipboardPaste
+    }
+}
+
 pub(crate) fn session_mode_from_env(override_val: Option<&str>) -> EiSessionMode {
     if override_val.is_some_and(|v| v.trim().eq_ignore_ascii_case("mutter")) {
         EiSessionMode::Mutter
@@ -110,7 +340,7 @@ pub(crate) fn encode_ascii_keys(text: &str) -> Option<Vec<KeyStep>> {
 
 fn ascii_to_evdev(ch: char) -> Option<(u32, bool)> {
     // Standard US QWERTY evdev scancodes (linux/input-event-codes.h).
-    // shortcut: assumes US layout for direct ASCII typing; non-ASCII text uses clipboard Ctrl+V.
+    // Only used when `select_delivery_plan` confirms `KeyboardLayout::UsQwerty`.
     let pair = match ch {
         'a' => (30, false), 'A' => (30, true),
         'b' => (48, false), 'B' => (48, true),
@@ -247,14 +477,59 @@ mod runtime {
         should_try_fallback(wayland, mode)
     }
 
+    fn detect_active_layout() -> KeyboardLayout {
+        let env_layout = parse_xkb_layout_spec(
+            std::env::var("XKB_DEFAULT_LAYOUT").ok().as_deref(),
+            std::env::var("XKB_DEFAULT_VARIANT").ok().as_deref(),
+        );
+        if env_layout != KeyboardLayout::Unknown {
+            return env_layout;
+        }
+
+        if let Ok(out) = ProcessCommand::new("gsettings")
+            .args(["get", "org.gnome.desktop.input-sources", "sources"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        {
+            if out.status.success() {
+                let parsed = parse_gsettings_xkb_sources(&String::from_utf8_lossy(&out.stdout));
+                if parsed != KeyboardLayout::Unknown {
+                    return parsed;
+                }
+            }
+        }
+
+        if let Ok(out) = ProcessCommand::new("localectl")
+            .arg("status")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        {
+            if out.status.success() {
+                let parsed = parse_localectl_output(&String::from_utf8_lossy(&out.stdout));
+                if parsed != KeyboardLayout::Unknown {
+                    return parsed;
+                }
+            }
+        }
+
+        KeyboardLayout::Unknown
+    }
+
     pub(crate) fn deliver_text(text: &str) -> Result<(), String> {
         if text.is_empty() || text.chars().any(char::is_control) {
             return Err("invalid text for libei delivery".into());
         }
-        if let Some(steps) = encode_ascii_keys(text) {
-            return run_with_reconnect(EiCommand::TypeKeys(steps));
+        let layout = detect_active_layout();
+        if select_delivery_plan(text, layout) == DeliveryPlan::DirectAscii {
+            if let Some(steps) = encode_ascii_keys(text) {
+                return run_with_reconnect(EiCommand::TypeKeys(steps));
+            }
         }
-        deliver_unicode_via_clipboard(text)
+        deliver_via_clipboard(text)
     }
 
     fn run_with_reconnect(cmd: EiCommand) -> Result<(), String> {
@@ -661,9 +936,10 @@ mod runtime {
         Ok(())
     }
 
-    fn deliver_unicode_via_clipboard(text: &str) -> Result<(), String> {
+    fn deliver_via_clipboard(text: &str) -> Result<(), String> {
         let saved = snapshot_wl_clipboard()?;
         set_wl_clipboard(WAYLAND_TEXT_MIME, text.as_bytes())?;
+        // shortcut: Ctrl+V uses physical EVDEV_V (matches QWERTY/AZERTY/QWERTZ); remapped V layouts like Dvorak need XKB keysym lookup via xkbcommon.
         let res = run_with_reconnect(EiCommand::KeyChord(vec![EVDEV_LEFTCTRL, EVDEV_V]));
         std::thread::sleep(Duration::from_millis(40));
         // Only restore clipboard if it still holds the text we just placed there.
@@ -789,5 +1065,121 @@ mod tests {
         assert_eq!(encode_ascii_keys("line1\nline2"), None);
         assert_eq!(encode_ascii_keys("bad\0byte"), None);
         assert_eq!(encode_ascii_keys("café"), None);
+    }
+
+    #[test]
+    fn xkb_layout_spec_distinguishes_us_qwerty_from_azerty_qwertz_dvorak_and_multilayout() {
+        assert_eq!(parse_xkb_layout_spec(Some("us"), None), KeyboardLayout::UsQwerty);
+        assert_eq!(parse_xkb_layout_spec(Some("US"), Some("")), KeyboardLayout::UsQwerty);
+        assert_eq!(parse_xkb_layout_spec(Some("us"), Some("basic")), KeyboardLayout::UsQwerty);
+        assert_eq!(parse_xkb_layout_spec(Some("us(qwerty)"), None), KeyboardLayout::UsQwerty);
+
+        // AZERTY (fr), QWERTZ (de), Dvorak, Colemak, US-Intl
+        assert_eq!(parse_xkb_layout_spec(Some("fr"), None), KeyboardLayout::NonUs);
+        assert_eq!(parse_xkb_layout_spec(Some("de"), None), KeyboardLayout::NonUs);
+        assert_eq!(parse_xkb_layout_spec(Some("de"), Some("nodeadkeys")), KeyboardLayout::NonUs);
+        assert_eq!(parse_xkb_layout_spec(Some("us"), Some("dvorak")), KeyboardLayout::NonUs);
+        assert_eq!(parse_xkb_layout_spec(Some("us(dvorak)"), None), KeyboardLayout::NonUs);
+        assert_eq!(parse_xkb_layout_spec(Some("us"), Some("colemak")), KeyboardLayout::NonUs);
+        assert_eq!(parse_xkb_layout_spec(Some("us"), Some("intl")), KeyboardLayout::NonUs);
+        assert_eq!(parse_xkb_layout_spec(None, Some("dvorak")), KeyboardLayout::NonUs);
+
+        // Multi-layout configs
+        assert_eq!(parse_xkb_layout_spec(Some("us,de"), None), KeyboardLayout::NonUs);
+        assert_eq!(parse_xkb_layout_spec(Some("fr,us"), None), KeyboardLayout::NonUs);
+        assert_eq!(parse_xkb_layout_spec(Some("us,us"), Some(",dvorak")), KeyboardLayout::NonUs);
+        assert_eq!(parse_xkb_layout_spec(Some("us,us"), Some(",")), KeyboardLayout::UsQwerty);
+
+        // Unset -> Unknown
+        assert_eq!(parse_xkb_layout_spec(None, None), KeyboardLayout::Unknown);
+        assert_eq!(parse_xkb_layout_spec(Some(""), Some("")), KeyboardLayout::Unknown);
+    }
+
+    #[test]
+    fn gsettings_xkb_sources_handles_single_variant_and_multi_sources() {
+        assert_eq!(parse_gsettings_xkb_sources("[('xkb', 'us')]"), KeyboardLayout::UsQwerty);
+        assert_eq!(parse_gsettings_xkb_sources("[('xkb', 'us+basic')]"), KeyboardLayout::UsQwerty);
+        assert_eq!(parse_gsettings_xkb_sources("[('xkb', 'fr')]"), KeyboardLayout::NonUs);
+        assert_eq!(parse_gsettings_xkb_sources("[('xkb', 'de')]"), KeyboardLayout::NonUs);
+        assert_eq!(parse_gsettings_xkb_sources("[('xkb', 'us+dvorak')]"), KeyboardLayout::NonUs);
+        assert_eq!(
+            parse_gsettings_xkb_sources("[('xkb', 'us'), ('xkb', 'de')]"),
+            KeyboardLayout::NonUs
+        );
+        assert_eq!(
+            parse_gsettings_xkb_sources("[('xkb', 'us'), ('ibus', 'anthy')]"),
+            KeyboardLayout::NonUs
+        );
+        assert_eq!(parse_gsettings_xkb_sources("@a(ss) []"), KeyboardLayout::Unknown);
+    }
+
+    #[test]
+    fn localectl_and_xkb_keymap_parsers_cover_us_and_non_us_layouts() {
+        let localectl_us = "   System Locale: LANG=en_US.UTF-8\n      X11 Layout: us\n";
+        assert_eq!(parse_localectl_output(localectl_us), KeyboardLayout::UsQwerty);
+
+        let localectl_de = "      X11 Layout: de\n     X11 Variant: nodeadkeys\n";
+        assert_eq!(parse_localectl_output(localectl_de), KeyboardLayout::NonUs);
+
+        let localectl_dvorak = "      X11 Layout: us\n     X11 Variant: dvorak\n";
+        assert_eq!(parse_localectl_output(localectl_dvorak), KeyboardLayout::NonUs);
+
+        let localectl_multi = "      X11 Layout: us,fr\n";
+        assert_eq!(parse_localectl_output(localectl_multi), KeyboardLayout::NonUs);
+
+        assert_eq!(
+            parse_xkb_keymap_text(r#"xkb_symbols "pc+us+inet(evdev)+terminate(ctrl_alt_bksp)""#),
+            KeyboardLayout::UsQwerty
+        );
+        assert_eq!(
+            parse_xkb_keymap_text(r#"xkb_symbols "pc+fr(azerty)+inet(evdev)""#),
+            KeyboardLayout::NonUs
+        );
+        assert_eq!(
+            parse_xkb_keymap_text(r#"xkb_symbols "pc+de+inet(evdev)""#),
+            KeyboardLayout::NonUs
+        );
+        assert_eq!(
+            parse_xkb_keymap_text(r#"xkb_symbols "pc+us(dvorak)+inet(evdev)""#),
+            KeyboardLayout::NonUs
+        );
+        assert_eq!(
+            parse_xkb_keymap_text(r#"xkb_symbols "pc+us+de:2+inet(evdev)""#),
+            KeyboardLayout::NonUs
+        );
+
+        // Raw key-definition fallback (AZERTY puts 'a' on <AD01>, QWERTZ puts 'z' on <AD06>).
+        assert_eq!(
+            parse_xkb_keymap_text("key <AD01> { [ a, A ] };"),
+            KeyboardLayout::NonUs
+        );
+        assert_eq!(
+            parse_xkb_keymap_text("key <AD06> { [ z, Z ] };"),
+            KeyboardLayout::NonUs
+        );
+        assert_eq!(
+            parse_xkb_keymap_text("key <AD01> { [ q, Q ] };\nkey <AD06> { [ y, Y ] };"),
+            KeyboardLayout::UsQwerty
+        );
+    }
+
+    #[test]
+    fn delivery_plan_routes_non_us_and_unicode_to_clipboard_and_us_ascii_to_direct() {
+        assert_eq!(
+            select_delivery_plan("Hello, world!", KeyboardLayout::UsQwerty),
+            DeliveryPlan::DirectAscii
+        );
+        assert_eq!(
+            select_delivery_plan("café", KeyboardLayout::UsQwerty),
+            DeliveryPlan::ClipboardPaste
+        );
+        assert_eq!(
+            select_delivery_plan("Hello, world!", KeyboardLayout::NonUs),
+            DeliveryPlan::ClipboardPaste
+        );
+        assert_eq!(
+            select_delivery_plan("Hello, world!", KeyboardLayout::Unknown),
+            DeliveryPlan::ClipboardPaste
+        );
     }
 }

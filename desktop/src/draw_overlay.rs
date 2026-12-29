@@ -159,9 +159,9 @@ mod win {
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicUsize, Ordering};
     use std::sync::mpsc::channel;
     use std::thread::JoinHandle;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-    use crate::draw::{StrokePoint, DEFAULT_STROKE_WIDTH_PT};
+    use crate::draw::{OneEuroFilter, StrokePoint, DEFAULT_STROKE_WIDTH_PT};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
         BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect,
@@ -194,6 +194,8 @@ mod win {
     struct WindowState {
         shared: Arc<SharedState>,
         points: Vec<StrokePoint>,
+        filter: OneEuroFilter,
+        last_sample: Option<Instant>,
         drawing: bool,
         bounds: ScreenRect,
     }
@@ -262,15 +264,25 @@ mod win {
                 SetCapture(hwnd);
                 st.drawing = true;
                 st.points.clear();
-                st.points.push(StrokePoint { x, y });
+                st.filter.reset();
+                st.last_sample = Some(Instant::now());
+                let p = st.filter.filter(StrokePoint { x, y }, 0.0);
+                st.points.push(p);
                 InvalidateRect(hwnd, null_mut(), 0);
                 0
             }
             WM_MOUSEMOVE if st.drawing => {
+                let now = Instant::now();
+                let dt = st
+                    .last_sample
+                    .replace(now)
+                    .map_or(1.0 / 60.0, |t| now.saturating_duration_since(t).as_secs_f64())
+                    .clamp(1e-3, 0.25);
+                let sp = st.filter.filter(StrokePoint { x, y }, dt);
                 let last = st.points.last().copied();
-                let push = last.is_none_or(|p| (p.x - x).hypot(p.y - y) >= 2.0);
+                let push = last.is_none_or(|p| (p.x - sp.x).hypot(p.y - sp.y) >= 2.0);
                 if push {
-                    st.points.push(StrokePoint { x, y });
+                    st.points.push(sp);
                     InvalidateRect(hwnd, null_mut(), 0);
                 }
                 0
@@ -416,6 +428,8 @@ mod win {
                 let state = Box::new(WindowState {
                     shared: sh.clone(),
                     points: Vec::new(),
+                    filter: OneEuroFilter::default(),
+                    last_sample: None,
                     drawing: false,
                     bounds: ScreenRect::new(0.0, 0.0, w as f64, h as f64),
                 });
@@ -487,9 +501,9 @@ mod linux {
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
     use std::sync::mpsc::channel;
     use std::thread::JoinHandle;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    use crate::draw::{StrokePoint, DEFAULT_STROKE_WIDTH_PT};
+    use crate::draw::{OneEuroFilter, StrokePoint, DEFAULT_STROKE_WIDTH_PT};
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{
         self, CapStyle, CreateGCAux, CreateWindowAux, EventMask, GrabMode, JoinStyle, Segment,
@@ -636,6 +650,8 @@ mod linux {
                 let _ = ready_tx.send(true);
 
                 let mut points: Vec<StrokePoint> = Vec::new();
+                let mut filter = OneEuroFilter::default();
+                let mut last_sample: Option<Instant> = None;
                 let mut drawing = false;
 
                 while !sh.closed.load(Ordering::Relaxed) {
@@ -672,24 +688,41 @@ mod linux {
                             Event::ButtonPress(e) if e.detail == 1 => {
                                 drawing = true;
                                 points.clear();
-                                points.push(StrokePoint {
-                                    x: e.event_x as f64,
-                                    y: e.event_y as f64,
-                                });
+                                filter.reset();
+                                last_sample = Some(Instant::now());
+                                let p = filter.filter(
+                                    StrokePoint {
+                                        x: e.event_x as f64,
+                                        y: e.event_y as f64,
+                                    },
+                                    0.0,
+                                );
+                                points.push(p);
                             }
                             Event::MotionNotify(e) if drawing => {
-                                let (x, y) = (e.event_x as f64, e.event_y as f64);
+                                let now = Instant::now();
+                                let dt = last_sample
+                                    .replace(now)
+                                    .map_or(1.0 / 60.0, |t| now.saturating_duration_since(t).as_secs_f64())
+                                    .clamp(1e-3, 0.25);
+                                let sp = filter.filter(
+                                    StrokePoint {
+                                        x: e.event_x as f64,
+                                        y: e.event_y as f64,
+                                    },
+                                    dt,
+                                );
                                 if let Some(&prev) = points.last() {
-                                    if (prev.x - x).hypot(prev.y - y) >= 2.0 {
+                                    if (prev.x - sp.x).hypot(prev.y - sp.y) >= 2.0 {
                                         let seg = [Segment {
                                             x1: prev.x.round() as i16,
                                             y1: prev.y.round() as i16,
-                                            x2: x.round() as i16,
-                                            y2: y.round() as i16,
+                                            x2: sp.x.round() as i16,
+                                            y2: sp.y.round() as i16,
                                         }];
                                         let _ = xproto::poly_segment(&conn, wid, gc, &seg);
                                         let _ = conn.flush();
-                                        points.push(StrokePoint { x, y });
+                                        points.push(sp);
                                     }
                                 }
                             }
@@ -790,6 +823,7 @@ mod mac {
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::Instant;
 
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
@@ -808,7 +842,7 @@ mod mac {
         appkit_to_cg_point, appkit_to_cg_rect, map_overlay_shortcut, toolbar_status, DockItem,
         OverlayEvent, OverlayShortcut,
     };
-    use crate::draw::{now_ms, DrawColor, Stroke, StrokePoint, DEFAULT_STROKE_WIDTH_PT};
+    use crate::draw::{now_ms, DrawColor, OneEuroFilter, Stroke, StrokePoint, DEFAULT_STROKE_WIDTH_PT};
     use crate::screen::ScreenRect;
 
     fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
@@ -853,6 +887,8 @@ mod mac {
     pub(super) struct DrawViewState {
         points: Vec<NSPoint>,
         cg_points: Vec<StrokePoint>,
+        filter: OneEuroFilter,
+        last_sample: Option<Instant>,
         color: DrawColor,
         capture_count: usize,
         screen_bounds: ScreenRect,
@@ -901,8 +937,11 @@ mod mac {
                 st.dragging = true;
                 st.points.clear();
                 st.cg_points.clear();
+                st.filter.reset();
+                st.last_sample = Some(Instant::now());
+                let start = st.filter.filter(StrokePoint { x: cx, y: cy }, 0.0);
                 st.points.push(local);
-                st.cg_points.push(StrokePoint { x: cx, y: cy });
+                st.cg_points.push(start);
                 drop(st);
                 self.setNeedsDisplay(true);
             }
@@ -917,16 +956,27 @@ mod mac {
                 if !st.dragging {
                     return;
                 }
+                let (cx, cy) = appkit_to_cg_point(screen_pt.x, screen_pt.y, st.primary_h);
+                let now = Instant::now();
+                let dt = st
+                    .last_sample
+                    .replace(now)
+                    .map_or(1.0 / 60.0, |t| now.saturating_duration_since(t).as_secs_f64())
+                    .clamp(1e-3, 0.25);
+                let smoothed = st.filter.filter(StrokePoint { x: cx, y: cy }, dt);
+                let smoothed_local = NSPoint::new(
+                    local.x + (smoothed.x - cx),
+                    local.y - (smoothed.y - cy),
+                );
                 if let Some(prev) = st.points.last() {
-                    let dx = local.x - prev.x;
-                    let dy = local.y - prev.y;
+                    let dx = smoothed_local.x - prev.x;
+                    let dy = smoothed_local.y - prev.y;
                     if dx * dx + dy * dy < 4.0 {
                         return;
                     }
                 }
-                let (cx, cy) = appkit_to_cg_point(screen_pt.x, screen_pt.y, st.primary_h);
-                st.points.push(local);
-                st.cg_points.push(StrokePoint { x: cx, y: cy });
+                st.points.push(smoothed_local);
+                st.cg_points.push(smoothed);
                 drop(st);
                 self.setNeedsDisplay(true);
             }
@@ -1042,6 +1092,8 @@ mod mac {
                 state: RefCell::new(DrawViewState {
                     points: Vec::new(),
                     cg_points: Vec::new(),
+                    filter: OneEuroFilter::default(),
+                    last_sample: None,
                     color,
                     capture_count,
                     screen_bounds,

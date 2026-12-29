@@ -2,6 +2,7 @@
 //! frame is eligible. Use unique bus names, not application names or window titles.
 use super::{validate_selection_replace, DeliveryError, MAX_SELECTION_BYTES};
 use atspi_common::{Role, State, StateSet};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use zbus::{
     blocking::{connection::Builder, Connection, Proxy},
@@ -37,8 +38,7 @@ fn focused(bus: &Connection) -> Option<Snapshot> {
     focused_at(bus, false)
 }
 
-fn focused_at(bus: &Connection, with_selection: bool) -> Option<Snapshot> {
-    let start = Instant::now();
+fn active_window(bus: &Connection, start: Instant) -> Option<Node> {
     let root = Proxy::new(
         bus,
         "org.a11y.atspi.Registry",
@@ -69,7 +69,62 @@ fn focused_at(bus: &Connection, with_selection: bool) -> Option<Snapshot> {
             }
         }
     }
-    let window = active?;
+    active
+}
+
+fn is_password_node(role: Role, attrs: Option<&HashMap<String, String>>) -> bool {
+    if role == Role::PasswordText {
+        return true;
+    }
+    attrs.is_some_and(|map| {
+        map.get("text-input-type")
+            .is_some_and(|v| v.eq_ignore_ascii_case("password"))
+    })
+}
+
+/// Checks whether the currently focused AT-SPI element is a password input (`Role::PasswordText`
+/// or `text-input-type:password` attribute), independent of `CADENCE_EXPERIMENTAL_INSERT`.
+#[cfg(not(test))]
+pub(crate) fn focused_field_is_secure() -> bool {
+    let Some(bus) = connect_atspi_bus() else {
+        return false;
+    };
+    let start = Instant::now();
+    let Some(window) = active_window(&bus, start) else {
+        return false;
+    };
+    let mut stack = vec![window.clone()];
+    let mut budget = 256usize;
+    while let Some(node) = stack.pop() {
+        if budget == 0 || start.elapsed() > TIMEOUT || window.0 != node.0 {
+            return false;
+        }
+        budget -= 1;
+        let Some(p) = proxy(&bus, &node, ACCESSIBLE) else {
+            continue;
+        };
+        let Ok(state) = p.call::<_, _, StateSet>("GetState", &()) else {
+            continue;
+        };
+        if state.contains(State::Focused) {
+            let Ok(role) = p.call::<_, _, Role>("GetRole", &()) else {
+                return false;
+            };
+            let attrs: Option<HashMap<String, String>> = p.call("GetAttributes", &()).ok();
+            return is_password_node(role, attrs.as_ref());
+        }
+        if let Ok(children) = p.call::<_, _, Vec<Node>>("GetChildren", &()) {
+            if stack.len() + children.len() <= budget {
+                stack.extend(children);
+            }
+        }
+    }
+    false
+}
+
+fn focused_at(bus: &Connection, with_selection: bool) -> Option<Snapshot> {
+    let start = Instant::now();
+    let window = active_window(bus, start)?;
     let mut stack = vec![window.clone()];
     let mut found = None;
     let mut budget = 256;
@@ -170,13 +225,7 @@ fn focused_at(bus: &Connection, with_selection: bool) -> Option<Snapshot> {
     Some(target)
 }
 
-fn connect_atspi() -> Option<Connection> {
-    if cfg!(test)
-        || std::env::var_os("CADENCE_EXPERIMENTAL_INSERT").as_deref()
-            != Some(std::ffi::OsStr::new("1"))
-    {
-        return None;
-    }
+fn connect_atspi_bus() -> Option<Connection> {
     let session = Builder::session()
         .ok()?
         .method_timeout(TIMEOUT)
@@ -194,6 +243,16 @@ fn connect_atspi() -> Option<Connection> {
         .method_timeout(TIMEOUT)
         .build()
         .ok()
+}
+
+fn connect_atspi() -> Option<Connection> {
+    if cfg!(test)
+        || std::env::var_os("CADENCE_EXPERIMENTAL_INSERT").as_deref()
+            != Some(std::ffi::OsStr::new("1"))
+    {
+        return None;
+    }
+    connect_atspi_bus()
 }
 
 fn read_selection(bus: &Connection, field: &Node, start: i32, end: i32) -> Option<String> {
@@ -300,4 +359,22 @@ pub(super) fn deliver(target: &Target, text: &str) -> Result<(), DeliveryError> 
         std::thread::sleep(Duration::from_millis(10));
     }
     Err(DeliveryError::Uncertain)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_node_detects_role_and_input_type_attribute() {
+        assert!(is_password_node(Role::PasswordText, None));
+        assert!(!is_password_node(Role::Entry, None));
+
+        let mut attrs = HashMap::new();
+        attrs.insert("text-input-type".to_string(), "password".to_string());
+        assert!(is_password_node(Role::Entry, Some(&attrs)));
+
+        attrs.insert("text-input-type".to_string(), "text".to_string());
+        assert!(!is_password_node(Role::Entry, Some(&attrs)));
+    }
 }

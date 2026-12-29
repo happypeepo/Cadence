@@ -39,6 +39,8 @@ enum Job {
     CaptureSelection { id: u64, window: isize, reply: Sender<Option<String>> },
     Deliver { id: u64, text: String, state: Arc<AtomicU8>, reply: Sender<std::result::Result<(), DeliveryError>> },
     Replace { id: u64, expected: String, text: String, state: Arc<AtomicU8>, reply: Sender<std::result::Result<(), DeliveryError>> },
+    #[cfg(not(test))]
+    IsPassword { reply: Sender<bool> },
 }
 
 struct Field {
@@ -100,6 +102,10 @@ fn worker() -> &'static Sender<Job> {
                         };
                         let _ = reply.send(result);
                     }
+                    #[cfg(not(test))]
+                    Job::IsPassword { reply } => {
+                        let _ = reply.send(is_focused_password(&automation));
+                    }
                 }
             }
         });
@@ -115,6 +121,37 @@ fn connect() -> Result<IUIAutomation2> {
         automation.SetTransactionTimeout(500)?;
         Ok(automation)
     }
+}
+
+#[cfg(not(test))]
+fn is_focused_password(automation: &IUIAutomation2) -> bool {
+    unsafe {
+        let Ok(element) = automation.GetFocusedElement() else {
+            return false;
+        };
+        if element.CurrentIsPassword().is_ok_and(|b| b.as_bool()) {
+            return true;
+        }
+        element
+            .GetCurrentPropertyValue(UIA_IsPasswordPropertyId)
+            .ok()
+            .and_then(|v| bool::try_from(&v).ok())
+            .unwrap_or(false)
+    }
+}
+
+/// Checks UIA `UIA_IsPasswordPropertyId` on the currently focused control (independent of
+/// `CADENCE_EXPERIMENTAL_INSERT`) so password fields are protected everywhere.
+#[cfg(not(test))]
+pub(crate) fn focused_field_is_secure() -> bool {
+    if foreground().is_none() {
+        return false;
+    }
+    let (reply, rx) = channel();
+    if worker().send(Job::IsPassword { reply }).is_err() {
+        return false;
+    }
+    rx.recv_timeout(Duration::from_millis(120)).unwrap_or(false)
 }
 
 fn refuse<T>(why: impl AsRef<str>) -> Result<T> {

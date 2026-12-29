@@ -45,6 +45,13 @@ enum CliCmd {
         language: Option<String>,
         timeout_s: u64,
     },
+    Permissions {
+        ask: bool,
+        json: bool,
+    },
+    Look {
+        json: bool,
+    },
 }
 
 fn parse_args(args: &[String]) -> Result<CliCmd, String> {
@@ -206,6 +213,28 @@ fn parse_args(args: &[String]) -> Result<CliCmd, String> {
             }
             Ok(CliCmd::Dictate { no_paste, language, timeout_s })
         }
+        "permissions" => {
+            let mut ask = false;
+            let mut json = false;
+            for &arg in &filtered[1..] {
+                match arg {
+                    "--ask" => ask = true,
+                    "--json" => json = true,
+                    other => return Err(format!("unknown flag for permissions: {other}")),
+                }
+            }
+            Ok(CliCmd::Permissions { ask, json })
+        }
+        "look" => {
+            let mut json = false;
+            for &arg in &filtered[1..] {
+                match arg {
+                    "--json" => json = true,
+                    other => return Err(format!("unknown flag for look: {other}")),
+                }
+            }
+            Ok(CliCmd::Look { json })
+        }
         other => Err(format!("unknown option `{other}` (run with --help for usage)")),
     }
 }
@@ -237,6 +266,8 @@ fn print_help() {
          \t--check-update [--json]           Check GitHub Releases for a verified update\n\
          \t--dictate [--no-paste] [--lang CODE] [--timeout SECS]\n\
          \t                                  Record one utterance with external mic permission\n\
+         \tpermissions [--ask] [--json]      Print OS permission statuses (optionally trigger prompts on macOS)\n\
+         \tlook [--json]                     Inspect focused app, password-field status, and editable field detection\n\
          \t-h, --help                        Print this help\n\
          \t-V, --version                     Print version",
         env!("CARGO_PKG_VERSION")
@@ -452,6 +483,101 @@ fn run_cli(cmd: CliCmd) -> u8 {
                 }
             }
         }
+        CliCmd::Permissions { ask, json } => {
+            let accessibility = {
+                let granted = cadence_desktop_lib::insert::accessibility_trusted();
+                #[cfg(target_os = "macos")]
+                if ask && !granted {
+                    cadence_desktop_lib::insert::request_accessibility()
+                } else {
+                    granted
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = ask;
+                    granted
+                }
+            };
+            let screen_recording = {
+                let granted = cadence_desktop_lib::screen::has_screen_permission();
+                #[cfg(target_os = "macos")]
+                if ask && !granted {
+                    cadence_desktop_lib::screen::request_screen_permission()
+                } else {
+                    granted
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    granted
+                }
+            };
+            let mics = cadence_desktop_lib::capture::devices();
+            if json {
+                let ax_val = if cfg!(target_os = "macos") {
+                    serde_json::json!(accessibility)
+                } else {
+                    serde_json::Value::Null
+                };
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "platform": std::env::consts::OS,
+                        "accessibility": ax_val,
+                        "screen_recording": screen_recording,
+                        "microphone_devices": mics.len(),
+                    })
+                );
+            } else {
+                let ax_label = if cfg!(target_os = "macos") {
+                    if accessibility { "granted" } else { "denied" }
+                } else {
+                    "n/a"
+                };
+                let sr_label = if screen_recording { "granted" } else { "denied" };
+                println!("platform: {}", std::env::consts::OS);
+                println!("accessibility: {ax_label}");
+                println!("screen_recording: {sr_label}");
+                println!("microphone_devices: {}", mics.len());
+            }
+            EXIT_OK
+        }
+        CliCmd::Look { json } => {
+            let info = cadence_desktop_lib::privacy::focused_app_info();
+            let verified_editable = cadence_desktop_lib::insert::capture_target().is_some();
+            let app_id = info.as_ref().and_then(|i| i.app_id.as_deref());
+            let app_name = info.as_ref().and_then(|i| i.app_name.as_deref());
+            let window_title = info.as_ref().and_then(|i| i.window_title.as_deref());
+            let is_secure_field = info.as_ref().is_some_and(|i| i.is_secure_field);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "app_id": app_id,
+                        "app_name": app_name,
+                        "window_title": window_title,
+                        "is_secure_field": is_secure_field,
+                        "verified_editable_field": verified_editable,
+                    })
+                );
+            } else {
+                println!("app_id: {}", app_id.unwrap_or("(none)"));
+                println!("app_name: {}", app_name.unwrap_or("(none)"));
+                println!("window_title: {}", window_title.unwrap_or("(none)"));
+                println!("is_secure_field: {is_secure_field}");
+                println!("verified_editable_field: {verified_editable}");
+                #[cfg(target_os = "macos")]
+                if !cadence_desktop_lib::insert::accessibility_trusted() {
+                    println!("note: Accessibility permission is not granted (run `cadence-desktop permissions --ask`)");
+                }
+                #[cfg(any(target_os = "linux", windows))]
+                if std::env::var_os("CADENCE_EXPERIMENTAL_INSERT").as_deref()
+                    != Some(std::ffi::OsStr::new("1"))
+                {
+                    println!("note: set CADENCE_EXPERIMENTAL_INSERT=1 to probe experimental AT-SPI/UIA editable targets");
+                }
+            }
+            EXIT_OK
+        }
     }
 }
 
@@ -548,6 +674,28 @@ mod tests {
         assert!(parse_args(&s(&["--install-plugin", "claude", "--dry-run"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert!(parse_args(&s(&["--install-plugin"])).is_err());
+        assert_eq!(
+            parse_args(&s(&["permissions"])),
+            Ok(CliCmd::Permissions { ask: false, json: false })
+        );
+        assert_eq!(
+            parse_args(&s(&["permissions", "--ask"])),
+            Ok(CliCmd::Permissions { ask: true, json: false })
+        );
+        assert_eq!(
+            parse_args(&s(&["permissions", "--ask", "--json"])),
+            Ok(CliCmd::Permissions { ask: true, json: true })
+        );
+        assert!(parse_args(&s(&["permissions", "--bogus"])).is_err());
+        assert_eq!(
+            parse_args(&s(&["look"])),
+            Ok(CliCmd::Look { json: false })
+        );
+        assert_eq!(
+            parse_args(&s(&["look", "--json"])),
+            Ok(CliCmd::Look { json: true })
+        );
+        assert!(parse_args(&s(&["look", "--bogus"])).is_err());
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub struct ActiveAppInfo {
     pub app_id: Option<String>,
     pub app_name: Option<String>,
     pub window_title: Option<String>,
+    pub is_secure_field: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,14 +47,29 @@ const PRIVATE_WINDOW_MARKERS: &[&str] = &[
     "- private",
 ];
 
-/// Matches active app metadata against built-in password managers, private browser
-/// window markers, and the user's custom blacklist entries.
+/// Matches active app metadata against universal password fields, built-in password managers,
+/// private browser window markers, and the user's custom blacklist entries.
 pub fn match_app(
     info: &ActiveAppInfo,
     enabled: bool,
     block_private_windows: bool,
     custom_list: &[String],
 ) -> Option<PrivacyMatch> {
+    let label = info
+        .app_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| info.app_id.as_deref().filter(|s| !s.trim().is_empty()));
+
+    // Universal password-field guard: any focused OS-reported password field pauses dictation,
+    // history, notes, and AI rewrites regardless of app name, window title, or blacklist toggle.
+    if info.is_secure_field {
+        return Some(PrivacyMatch {
+            app_label: label.unwrap_or("Password field").to_string(),
+            reason: "password field".into(),
+        });
+    }
+
     if !enabled {
         return None;
     }
@@ -66,13 +82,7 @@ pub fn match_app(
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    let label = info
-        .app_name
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| info.app_id.as_deref().filter(|s| !s.trim().is_empty()))
-        .unwrap_or("Private app")
-        .to_string();
+    let label = label.unwrap_or("Private app").to_string();
 
     for (needle, display) in PASSWORD_MANAGERS {
         if id_lc.contains(needle) || name_lc.contains(needle) {
@@ -109,11 +119,9 @@ pub fn match_app(
     None
 }
 
-/// Checks whether the currently focused external application is privacy-blacklisted.
+/// Checks whether the currently focused external application is privacy-blacklisted
+/// or has focus inside a secure password field.
 pub fn check_focused_app(settings: &Settings) -> Option<PrivacyMatch> {
-    if !settings.privacy_blacklist_enabled {
-        return None;
-    }
     let info = focused_app_info()?;
     match_app(
         &info,
@@ -144,11 +152,12 @@ pub fn focused_app_info() -> Option<ActiveAppInfo> {
 
 #[cfg(all(not(test), target_os = "macos"))]
 fn platform_focused_app_info() -> Option<ActiveAppInfo> {
-    let (app_id, app_name, window_title) = crate::insert::frontmost_app_metadata()?;
+    let (app_id, app_name, window_title, is_secure_field) = crate::insert::frontmost_app_metadata()?;
     Some(ActiveAppInfo {
         app_id,
         app_name,
         window_title,
+        is_secure_field,
     })
 }
 
@@ -205,12 +214,28 @@ fn platform_focused_app_info() -> Option<ActiveAppInfo> {
             app_id,
             app_name,
             window_title,
+            is_secure_field: crate::insert::focused_field_is_secure(),
         })
     }
 }
 
 #[cfg(all(not(test), target_os = "linux"))]
 fn platform_focused_app_info() -> Option<ActiveAppInfo> {
+    let is_secure_field = crate::insert::focused_field_is_secure();
+    if let Some(mut info) = x11_focused_app_info() {
+        info.is_secure_field = is_secure_field;
+        return Some(info);
+    }
+    is_secure_field.then(|| ActiveAppInfo {
+        app_id: None,
+        app_name: None,
+        window_title: None,
+        is_secure_field: true,
+    })
+}
+
+#[cfg(all(not(test), target_os = "linux"))]
+fn x11_focused_app_info() -> Option<ActiveAppInfo> {
     use x11rb::connection::Connection;
     use x11rb::properties::WmClass;
     use x11rb::protocol::xproto::{self, AtomEnum, Window};
@@ -297,6 +322,7 @@ fn platform_focused_app_info() -> Option<ActiveAppInfo> {
         app_id,
         app_name,
         window_title,
+        is_secure_field: false,
     })
 }
 
@@ -322,6 +348,7 @@ mod tests {
                 app_id: id.map(str::to_string),
                 app_name: name.map(str::to_string),
                 window_title: None,
+                is_secure_field: false,
             };
             let matched = match_app(&info, true, true, &[]).expect("expected match");
             assert_eq!(matched.app_label, expected);
@@ -335,6 +362,7 @@ mod tests {
             app_id: Some("com.google.Chrome".into()),
             app_name: Some("Google Chrome".into()),
             window_title: Some("New Tab - Incognito".into()),
+            is_secure_field: false,
         };
         let m = match_app(&info, true, true, &[]).unwrap();
         assert_eq!(m.app_label, "Google Chrome");
@@ -355,9 +383,39 @@ mod tests {
             app_id: Some("com.tinyspeck.slackmacgap".into()),
             app_name: Some("Slack".into()),
             window_title: Some("Direct Message - Finance".into()),
+            is_secure_field: false,
         };
         assert!(match_app(&info, true, true, &["   ".into(), "slackmacgap".into()]).is_some());
         assert!(match_app(&info, true, true, &["FINANCE".into()]).is_some());
         assert!(match_app(&info, false, true, &["slack".into()]).is_none());
+    }
+
+    #[test]
+    fn secure_field_blocks_regardless_of_app_name_title_or_blacklist_toggle() {
+        let ordinary_app = ActiveAppInfo {
+            app_id: Some("com.apple.Safari".into()),
+            app_name: Some("Safari".into()),
+            window_title: Some("Sign In".into()),
+            is_secure_field: true,
+        };
+        let m = match_app(&ordinary_app, true, false, &[]).expect("secure field must block");
+        assert_eq!(m.app_label, "Safari");
+        assert_eq!(m.reason, "password field");
+
+        // Even with privacy blacklist disabled, universal password-field guard stays active.
+        let m_disabled = match_app(&ordinary_app, false, false, &[]).expect("secure field always blocks");
+        assert_eq!(m_disabled.app_label, "Safari");
+        assert_eq!(m_disabled.reason, "password field");
+
+        // Works even when app metadata is completely unavailable (e.g. pure Wayland).
+        let anonymous = ActiveAppInfo {
+            app_id: None,
+            app_name: None,
+            window_title: None,
+            is_secure_field: true,
+        };
+        let m_anon = match_app(&anonymous, false, false, &[]).expect("anonymous secure field blocks");
+        assert_eq!(m_anon.app_label, "Password field");
+        assert_eq!(m_anon.reason, "password field");
     }
 }
