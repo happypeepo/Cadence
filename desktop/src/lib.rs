@@ -22,6 +22,7 @@ pub mod engine;
 pub mod files;
 pub mod history;
 pub mod learn;
+pub mod llm_modes;
 pub mod insert;
 pub mod ipc;
 #[cfg(unix)]
@@ -31,6 +32,7 @@ pub mod media;
 pub mod modkey;
 pub mod notetaker;
 pub mod privacy;
+pub mod repo_context;
 pub mod system_audio;
 pub mod screen;
 pub mod segment;
