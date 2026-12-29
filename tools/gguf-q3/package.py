@@ -10,7 +10,9 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE.parents[1] / 'target/gguf-q3/public'
+DEFAULT_VERSION = '0.4.0'
 DEFAULT_ONNX = HERE.parents[1] / 'desktop/assets/hey_cadence.onnx'
+HEY_CADENCE_SHA256 = 'f56a17dbf05dc61db9bc227d11150787158de6df8b0b600c8c2ceeda90e0161d'
 MODEL = tomllib.loads((HERE/'q3.toml').read_text())['nano-q3-gguf']
 NAME, SHA = next(iter(MODEL['files'].items()))
 
@@ -37,11 +39,12 @@ def package(
     desktop,
     windows,
     *,
-    version='0.3.0',
+    version=DEFAULT_VERSION,
     expected_sha=None,
     allow_unpinned=False,
     out=OUT,
     onnx=DEFAULT_ONNX,
+    onnx_sha=HEY_CADENCE_SHA256,
 ):
     version = normalize_version(version)
     if expected_sha is not None:
@@ -49,6 +52,12 @@ def package(
     elif not allow_unpinned:
         kind = 'Windows' if windows else 'Linux'
         raise ValueError(f"Missing pinned SHA-256 for {kind} desktop binary (or pass --allow-unpinned)")
+    onnx_path = Path(onnx) if onnx is not None else None
+    if onnx_path is not None and onnx_path.is_file():
+        if not allow_unpinned and onnx_sha is not None:
+            require(onnx_path, onnx_sha)
+    elif not allow_unpinned and onnx_path is not None:
+        raise FileNotFoundError(f"Missing required wake-word asset: {onnx_path}")
     if windows:
         suffix, platform, target = '.exe', 'Windows', 'x86_64-pc-windows-gnu'
         launch = 'Start Cadence Q3.cmd'
@@ -69,25 +78,26 @@ def package(
             dest = binaries/src.name
             shutil.copyfile(src, dest)
             dest.chmod(0o755)
-        if onnx is not None and Path(onnx).is_file():
-            shutil.copyfile(onnx, binaries/Path(onnx).name)
+        if onnx_path is not None and onnx_path.is_file():
+            shutil.copyfile(onnx_path, binaries/onnx_path.name)
         shutil.copyfile(HERE/'q3.toml', binaries/'models.toml')
         model_dir = folder/'profile/dev.cadence.desktop'/MODEL['model']
         model_dir.mkdir(parents=True)
         shutil.copyfile(out/NAME, model_dir/NAME)
         (folder/launch).write_text(script, newline='\r\n' if windows else '\n')
         (folder/launch).chmod(0o755)
-        (folder/'README.txt').write_text(f"""Cadence Q3 · {platform} x64 · portable preview
+        (folder/'README.txt').write_text(f"""Cadence Q3 · {platform} x64 · portable preview (v{version})
 
 Extract the entire archive to a writable local folder. Quit any running Cadence
 instance. Run {launch} from this folder. On Linux use ./start-cadence-q3.sh.
 Do not start the executable inside bin directly.
 
-This build uses the v{version} desktop and a custom CPU helper for Nano Q3_K_M.
-Use Copy to move text into other apps. The model is included. Ignore the
-standard desktop's 335 MB download/repair label, which describes Q4. If the
-model is damaged, extract a fresh copy of this archive. The Q3 file is
-228,251,072 bytes. Repair uses the Q3 file on GitHub.
+This build uses the v{version} desktop, the bundled hey_cadence.onnx wake-word
+model (in bin/ when packaged), and a custom transcribe.cpp helper for Nano
+Q3_K_M. The model is included. Ignore the standard desktop's 335 MB
+download/repair label, which describes Q4. If the model is damaged, extract a
+fresh copy of this archive. The Q3 file is 228,251,072 bytes. Repair uses the
+verified Q3 file on GitHub.
 
 Use a private local folder. Settings and any history you enable live inside
 profile. Never share a used profile. Leave launch at login off because it
@@ -132,12 +142,13 @@ def parse_args(argv=None):
     parser.add_argument('work', type=Path, help='Temporary build work directory')
     parser.add_argument('win', type=Path, help='Windows cadence-desktop.exe path')
     parser.add_argument('linux', type=Path, help='Linux cadence-desktop path')
-    parser.add_argument('--version', default='0.3.0', help='Desktop release version (e.g. 0.3.1)')
+    parser.add_argument('--version', default=DEFAULT_VERSION, help='Desktop release version (e.g. 0.4.0)')
     parser.add_argument('--win-sha', default=None, help='Expected SHA-256 hex digest for Windows desktop binary')
     parser.add_argument('--linux-sha', default=None, help='Expected SHA-256 hex digest for Linux desktop binary')
     parser.add_argument('--allow-unpinned', action='store_true', help='Skip required digest checks for local test runs')
     parser.add_argument('--out', type=Path, default=OUT, help='Output directory containing the Q3 model file')
-    parser.add_argument('--onnx', type=Path, default=DEFAULT_ONNX, help='Optional hey_cadence.onnx wake-word asset path')
+    parser.add_argument('--onnx', type=Path, default=DEFAULT_ONNX, help='hey_cadence.onnx wake-word asset path')
+    parser.add_argument('--onnx-sha', default=HEY_CADENCE_SHA256, help='Expected SHA-256 hex digest for hey_cadence.onnx')
     return parser.parse_args(argv)
 
 
@@ -161,6 +172,7 @@ if __name__ == '__main__':
             allow_unpinned=args.allow_unpinned,
             out=args.out,
             onnx=args.onnx,
+            onnx_sha=args.onnx_sha,
         ),
         package(
             args.work,
@@ -171,6 +183,7 @@ if __name__ == '__main__':
             allow_unpinned=args.allow_unpinned,
             out=args.out,
             onnx=args.onnx,
+            onnx_sha=args.onnx_sha,
         ),
     ]
     manifest = args.out/f'Cadence-{version}-Q3.sha256'

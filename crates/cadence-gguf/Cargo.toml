@@ -2,7 +2,7 @@
 name = "cadence-gguf"
 version = "0.1.0"
 edition = "2021"
-description = "Cross-platform engine host for Cohere Transcribe 2 Nano: GGUF on ggml via transcribe.cpp (as Handy does)"
+description = "Cross-platform GGUF engine host (Cohere Nano, Whisper, Parakeet) on ggml via transcribe.cpp"
 license = "Apache-2.0"
 
 [[bin]]

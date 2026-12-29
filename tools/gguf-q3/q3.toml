@@ -1,3 +1,5 @@
+# Portable v0.4 manifest for Nano Q3_K_M text-only GGUF (228,251,072 bytes).
+# Repair URL remains pinned to the verified v0.2.1 GitHub release asset (byte-identical SHA-256).
 [nano-q3-gguf]
 family = "cohere"
 model = "models/nano-q3-gguf"

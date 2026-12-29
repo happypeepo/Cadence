@@ -165,7 +165,9 @@ fallback = "a"
 
 
 @pytest.mark.parametrize("body, msg", [
-    ('[a]\nfamily = "whisper"\nmodel = "x/y"', "unknown family"),
+    ('[a]\nfamily = "bogus"\nmodel = "x/y"', "unknown family"),
+    ('[a]\nfamily = "whisper"\nmodel = "x/y"', 'needs runtime = "gguf"'),
+    ('[a]\nfamily = "parakeet"\nmodel = "x/y"', 'needs runtime = "gguf"'),
     ('[a]\nmodel = "x/y"', "unknown family"),
     ('[a]\nfamily = "cohere"', "missing `model`"),
     ('[a]\nfamily = "cohere"\nmodel = "x/y"\nruntime = "java"', "runtime 'java' not available"),
@@ -196,10 +198,24 @@ def test_repo_manifest_parses_and_builds_without_loading():
 
     p = Path(__file__).resolve().parent.parent / "models.toml"
     manifest = load_manifest(p)
-    # Apple SpeechAnalyzer (macOS 26 default), MLX, GGUF (Windows/Linux), Python reference
-    assert list(manifest) == ["apple-speech", "nano-q3", "nano-q4-gguf", "nano-q4-python"]
+    # Apple SpeechAnalyzer (macOS 26 default), MLX, GGUF (Windows/Linux), Python reference,
+    # plus opt-in Whisper large-v3-turbo and Parakeet V3 GGUF catalog entries.
+    assert list(manifest) == [
+        "apple-speech",
+        "nano-q3",
+        "nano-q4-gguf",
+        "nano-q4-python",
+        "whisper-large-v3-turbo-gguf",
+        "parakeet-v3-gguf",
+    ]
+    for opt_id in ("whisper-large-v3-turbo-gguf", "parakeet-v3-gguf"):
+        opt = manifest[opt_id]
+        assert opt["optional"] is True
+        assert opt["runtime"] == "gguf"
+        assert "/resolve/main" not in opt["source"]
+        assert opt["files"] and all(len(sha) == 64 for sha in opt["files"].values())
     for id, e in manifest.items():
-        if e["family"] in ("router", "apple"):
+        if e["family"] in ("router", "apple", "whisper", "parakeet"):
             continue
         if is_local(e["model"]) and not (p.parent / e["model"]).exists():
             with pytest.raises(ValueError, match="does not exist"):  # weights are not checked in

@@ -1,12 +1,12 @@
-//! Engine host for Nano on transcribe.cpp (GGUF on ggml): the same protocol as `cadence-engine-host`
-//! (crates/cadence-nano) and `python -m cadence.host.server` (cadence/host/protocol.py), but it builds and
-//! runs on Windows and Linux too. CPU everywhere, Metal on Apple Silicon.
+//! Engine host for GGUF models (Cohere Transcribe 2 Nano, Whisper, Parakeet) on transcribe.cpp (ggml):
+//! the same protocol as `cadence-engine-host` (crates/cadence-nano) and `python -m cadence.host.server`
+//! (cadence/host/protocol.py), building and running on macOS, Windows, and Linux.
 //!
 //! cadence-gguf-host --socket ADDR --engine-id ID --model PATH [--license SPDX]
 //!
 //! ADDR is a Unix socket path, except on Windows, where it is a loopback TCP address (127.0.0.1:PORT):
 //! Rust's std has no Unix sockets there. PATH is a .gguf file or a directory holding exactly one.
-//! CADENCE_GGUF_BACKEND=cpu forces the CPU backend (for measuring it on a Mac).
+//! CADENCE_GGUF_BACKEND selects the ggml backend (auto, cpu, metal, vulkan, cuda, rocm).
 //!
 //! Wire format: 4-byte big-endian header length, UTF-8 JSON header, then header["payload_bytes"] bytes.
 //! Ops: info, warm, transcribe (payload: little-endian f32 PCM, 16 kHz mono), shutdown.
@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use transcribe_cpp::{
-    Backend, KvType, Model, ModelOptions, RunOptions, Session, SessionOptions, TimestampKind, TranscriptStyle,
+    backend_available, Backend, Feature, KvType, Model, ModelOptions, RunOptions, Session, SessionOptions,
+    TimestampKind, TranscriptStyle,
 };
 
 #[cfg(unix)]
@@ -26,12 +27,17 @@ use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 #[cfg(windows)]
 use std::net::{TcpListener as Listener, TcpStream as Stream};
 
-/// The model's 14 languages (the same list as crates/cadence-nano).
-const LANGUAGES: [&str; 14] = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"];
+/// Fallback language list for Cohere Transcribe 2 Nano (same 14 languages as crates/cadence-nano).
+const COHERE_LANGUAGES: [&str; 14] = [
+    "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
+];
 const MAX_HEADER: usize = 1 << 20;
 const MAX_PAYLOAD: usize = 64 << 20;
 const MIN_SAMPLES: usize = 320;
 const DEFAULT_IDLE_SESSION_DROP_SECS: u64 = 30;
+const MAX_VOCAB_TERMS: usize = 64;
+const MAX_VOCAB_TERM_CHARS: usize = 48;
+const MAX_PHRASE_WORDS: usize = 4;
 
 /// Physical performance-core count on macOS (avoiding E-core stragglers), or logical CPU count elsewhere.
 fn perf_cores() -> i32 {
@@ -94,6 +100,141 @@ fn parse_args(mut a: impl Iterator<Item = String>) -> Result<Args> {
         model: model.context("--model is required")?,
         license,
     })
+}
+
+/// Parses `CADENCE_GGUF_BACKEND` (`auto`, `cpu`, `metal`, `vulkan`, `cuda`, `rocm`).
+fn parse_backend_request(raw: Option<&str>) -> Result<Backend> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase).as_deref() {
+        None | Some("auto") => Ok(Backend::Auto),
+        Some("cpu") => Ok(Backend::Cpu),
+        Some("metal") => Ok(Backend::Metal),
+        Some("vulkan") => Ok(Backend::Vulkan),
+        Some("cuda") => Ok(Backend::Cuda),
+        Some("rocm") => Ok(Backend::Rocm),
+        Some(other) => bail!("unknown CADENCE_GGUF_BACKEND {other:?} (expected auto, cpu, metal, vulkan, cuda, rocm)"),
+    }
+}
+
+/// Backends compiled into this host binary in priority order.
+fn compiled_backends() -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        out.push("metal");
+    }
+    if cfg!(feature = "cuda") {
+        out.push("cuda");
+    }
+    if cfg!(feature = "vulkan") {
+        out.push("vulkan");
+    }
+    out.push("cpu");
+    out
+}
+
+/// Normalizes transcribe.cpp device kind / ggml backend name into canonical lowercase (`metal`, `vulkan`, `cuda`, `rocm`, `cpu`).
+fn normalize_backend(device_kind: Option<&str>, raw_backend: &str) -> &'static str {
+    for candidate in [device_kind.unwrap_or(""), raw_backend] {
+        let lower = candidate.trim().to_ascii_lowercase();
+        if lower == "metal" || lower.starts_with("mtl") || lower.starts_with("metal") {
+            return "metal";
+        }
+        if lower == "vulkan" || lower.starts_with("vulkan") {
+            return "vulkan";
+        }
+        if lower == "cuda" || lower.starts_with("cuda") {
+            return "cuda";
+        }
+        if lower == "rocm" || lower.starts_with("rocm") || lower.starts_with("hip") {
+            return "rocm";
+        }
+    }
+    "cpu"
+}
+
+fn normalize_family(arch: &str) -> String {
+    match arch.trim().to_ascii_lowercase().as_str() {
+        "" | "cohere" | "cohere_v2" => "cohere".into(),
+        "whisper" => "whisper".into(),
+        "parakeet" => "parakeet".into(),
+        other => other.into(),
+    }
+}
+
+#[derive(Clone, Debug)]
+struct EngineMeta {
+    family: String,
+    languages: Vec<String>,
+    auto_language: bool,
+    supports_vocabulary: bool,
+    supports_transcript_style: bool,
+    backend: &'static str,
+    device: Option<String>,
+}
+
+impl EngineMeta {
+    fn from_model(model: &Model) -> Self {
+        let family = normalize_family(&model.arch());
+        let caps = model.capabilities().ok();
+        let mut languages = caps
+            .as_ref()
+            .map(|c| c.languages.clone())
+            .filter(|l| !l.is_empty())
+            .unwrap_or_else(|| {
+                if family == "cohere" {
+                    COHERE_LANGUAGES.iter().map(|s| (*s).to_string()).collect()
+                } else {
+                    Vec::new()
+                }
+            });
+        languages.sort();
+        languages.dedup();
+        let auto_language = caps.as_ref().map(|c| c.supports_language_detect).unwrap_or(false) || family == "cohere";
+        let device = model.device().ok();
+        let backend = normalize_backend(device.as_ref().map(|d| d.kind.as_str()), &model.backend());
+        let device_desc = device.map(|d| d.description).filter(|s| !s.is_empty());
+        Self {
+            family,
+            languages,
+            auto_language,
+            supports_vocabulary: model.supports(Feature::Vocabulary),
+            supports_transcript_style: model.supports(Feature::TranscriptStyle),
+            backend,
+            device: device_desc,
+        }
+    }
+
+    fn info_json(&self, a: &Args) -> Value {
+        json!({
+            "id": a.engine_id,
+            "family": self.family,
+            "model": a.model,
+            "license": a.license,
+            "disk_bytes": null,
+            "backend": self.backend,
+            "capabilities": {
+                "languages": self.languages,
+                "auto_language": self.auto_language,
+                "hotwords": self.supports_vocabulary,
+                "vocabulary": self.supports_vocabulary,
+                "vocabulary_mode": if self.supports_vocabulary { "native" } else { "post_decode" },
+                "streaming": false,
+                "word_timestamps": false,
+                "backend": self.backend,
+                "gpu_backend": self.backend,
+                "gpu": self.backend != "cpu",
+                "compiled_backends": compiled_backends(),
+                "device": self.device,
+            }
+        })
+    }
+
+    fn session_options(&self) -> SessionOptions {
+        SessionOptions {
+            kv_type: KvType::F16,
+            n_ctx: if self.family == "cohere" { 1024 } else { 0 },
+            n_threads: perf_cores(),
+        }
+    }
 }
 
 /// The .gguf file itself, or the only .gguf in a directory.
@@ -183,19 +324,287 @@ fn send(conn: &mut impl Write, mut header: Value) -> std::io::Result<()> {
     conn.write_all(&raw)
 }
 
+/// Extracts sanitized vocabulary hints (matching `cadence-nano`'s bounds: <= 64 terms, <= 48 chars).
+/// Accepts both `hints.vocabulary` (desktop wire field) and `hints.hotwords` (Python protocol field).
+fn parse_vocabulary_hints(header: &Value) -> Vec<String> {
+    let raw = header["hints"]["vocabulary"]
+        .as_array()
+        .or_else(|| header["hints"]["hotwords"].as_array());
+    let Some(arr) = raw else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    for v in arr {
+        let Some(s) = v.as_str().map(str::trim) else {
+            continue;
+        };
+        if s.is_empty() || s.chars().count() > MAX_VOCAB_TERM_CHARS || s.chars().any(char::is_control) {
+            continue;
+        }
+        let lower = s.to_lowercase();
+        if seen.contains(&lower) {
+            continue;
+        }
+        seen.push(lower);
+        out.push(s.to_string());
+        if out.len() >= MAX_VOCAB_TERMS {
+            break;
+        }
+    }
+    out
+}
+
+fn is_edge_punct(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\''
+            | '`'
+            | '('
+            | ')'
+            | '['
+            | ']'
+            | '{'
+            | '}'
+            | ','
+            | '.'
+            | '!'
+            | '?'
+            | ':'
+            | ';'
+            | '“'
+            | '”'
+            | '‘'
+            | '’'
+            | '…'
+    )
+}
+
+fn split_edge_punct(s: &str) -> (&str, &str, &str) {
+    let start = s
+        .char_indices()
+        .find(|&(_, c)| !is_edge_punct(c))
+        .map(|(i, _)| i)
+        .unwrap_or(s.len());
+    let rest = &s[start..];
+    let end = rest
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !is_edge_punct(c))
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    (&s[..start], &rest[..end], &rest[end..])
+}
+
+fn compact_alnum(s: &str) -> Vec<char> {
+    s.chars().flat_map(char::to_lowercase).filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Simplified ASCII phonetic skeleton for conservative near-homophone matching (e.g. `cubernetes` <-> `kubernetes`).
+fn phonetic_key(chars: &[char]) -> String {
+    if chars.is_empty() {
+        return String::new();
+    }
+    let mut mapped = Vec::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if c == 'p' && next == Some('h') {
+            mapped.push('f');
+            i += 2;
+            continue;
+        }
+        if c == 's' && next == Some('h') {
+            mapped.push('s');
+            i += 2;
+            continue;
+        }
+        if c == 'c' && next == Some('h') {
+            mapped.push('k');
+            i += 2;
+            continue;
+        }
+        let norm = match c {
+            'c' | 'q' => 'k',
+            'z' => 's',
+            'v' => 'f',
+            'y' => 'i',
+            other => other,
+        };
+        mapped.push(norm);
+        i += 1;
+    }
+    let mut out = String::with_capacity(mapped.len());
+    for (idx, c) in mapped.into_iter().enumerate() {
+        let is_vowel = matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'h' | 'w');
+        if idx > 0 && is_vowel {
+            continue;
+        }
+        if !out.ends_with(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Optimal string alignment (Damerau-Levenshtein) distance on bounded char slices.
+fn damerau_levenshtein(a: &[char], b: &[char]) -> usize {
+    let (m, n) = (a.len(), b.len());
+    let mut prev2 = vec![0usize; n + 1];
+    let mut prev1: Vec<usize> = (0..=n).collect();
+    let mut cur = vec![0usize; n + 1];
+    for i in 1..=m {
+        cur[0] = i;
+        for j in 1..=n {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (prev1[j] + 1).min(cur[j - 1] + 1).min(prev1[j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(prev2[j - 2] + 1);
+            }
+            cur[j] = best;
+        }
+        std::mem::swap(&mut prev2, &mut prev1);
+        std::mem::swap(&mut prev1, &mut cur);
+    }
+    prev1[n]
+}
+
+fn vocab_match_score(core: &str, core_words: usize, term: &str) -> Option<u8> {
+    if core.is_empty() || core == term {
+        return None;
+    }
+    if core.to_lowercase() == term.to_lowercase() {
+        return Some(0);
+    }
+    let term_words = term.split_whitespace().count().max(1);
+    if core_words > term_words + 1 || term_words > core_words + 1 {
+        return None;
+    }
+    let a = compact_alnum(core);
+    let b = compact_alnum(term);
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
+    if a == b {
+        // Matches split/joined compounds or missing separators (e.g. "kuber netes" -> "Kubernetes", "cadence dev" -> "cadence.dev").
+        return (b.len() >= 4).then_some(0);
+    }
+    if b.len() < 5 || a.len().abs_diff(b.len()) > 2 {
+        return None;
+    }
+    let dist = damerau_levenshtein(&a, &b);
+    let same_first = a[0] == b[0];
+    let phonetic_eq = phonetic_key(&a) == phonetic_key(&b);
+    if dist == 1 && (b.len() >= 6 || same_first || phonetic_eq) {
+        return Some(1);
+    }
+    if dist == 2 && ((b.len() >= 7 && phonetic_eq) || (b.len() >= 8 && same_first)) {
+        return Some(2);
+    }
+    None
+}
+
+/// Conservative bounded post-decode vocabulary correction for models whose transcribe.cpp architecture
+/// lacks native `Feature::Vocabulary` (specifically `cohere_v2` in transcribe-cpp 0.6.0).
+/// Returns `(corrected_text, applied)` where `applied` is true ONLY when at least one span changed.
+fn apply_post_decode_vocabulary(text: &str, vocab: &[String]) -> (String, bool) {
+    if text.is_empty() || vocab.is_empty() {
+        return (text.to_string(), false);
+    }
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut in_word = false;
+    let mut start = 0usize;
+    for (idx, ch) in text.char_indices() {
+        if ch.is_whitespace() {
+            if in_word {
+                spans.push((start, idx));
+                in_word = false;
+            }
+        } else if !in_word {
+            start = idx;
+            in_word = true;
+        }
+    }
+    if in_word {
+        spans.push((start, text.len()));
+    }
+    if spans.is_empty() {
+        return (text.to_string(), false);
+    }
+
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut cursor = 0usize;
+    let mut i = 0usize;
+    let mut changed = false;
+
+    while i < spans.len() {
+        let max_w = MAX_PHRASE_WORDS.min(spans.len() - i);
+        let mut best: Option<(u8, usize, &str, &str, &str)> = None;
+
+        for w in (1..=max_w).rev() {
+            let span_start = spans[i].0;
+            let span_end = spans[i + w - 1].1;
+            let slice = &text[span_start..span_end];
+            let (lead, core, trail) = split_edge_punct(slice);
+            if core.is_empty() {
+                continue;
+            }
+            // If this span already matches a hinted term verbatim, do not alter it.
+            if vocab.iter().any(|t| t == core) {
+                if w == 1 {
+                    best = None;
+                }
+                continue;
+            }
+            for term in vocab {
+                if let Some(score) = vocab_match_score(core, w, term) {
+                    let better = match best {
+                        None => true,
+                        Some((best_score, best_w, _, best_term, _)) => {
+                            score < best_score
+                                || (score == best_score && (w > best_w || (w == best_w && term.len() > best_term.len())))
+                        }
+                    };
+                    if better {
+                        best = Some((score, w, lead, term.as_str(), trail));
+                    }
+                }
+            }
+        }
+
+        if let Some((_, w, lead, replacement, trail)) = best {
+            out.push_str(&text[cursor..spans[i].0]);
+            out.push_str(lead);
+            out.push_str(replacement);
+            out.push_str(trail);
+            cursor = spans[i + w - 1].1;
+            changed = true;
+            i += w;
+        } else {
+            out.push_str(&text[cursor..spans[i].1]);
+            cursor = spans[i].1;
+            i += 1;
+        }
+    }
+    out.push_str(&text[cursor..]);
+    (out, changed)
+}
+
 /// An engine error, reported with the Python exception name the client expects.
 #[derive(Debug, PartialEq, Eq)]
 struct EngineError(&'static str, String);
 
 fn transcribe_with(
     engine_id: &str,
+    meta: &EngineMeta,
     header: &Value,
     payload: &[u8],
     run: impl FnOnce(&[f32], &RunOptions) -> std::result::Result<String, String>,
 ) -> std::result::Result<Value, EngineError> {
     let language = header["language"].as_str();
     if let Some(l) = language {
-        if !LANGUAGES.contains(&l) {
+        if !meta.languages.is_empty() && !meta.languages.iter().any(|lang| lang == l) {
             return Err(EngineError("UnsupportedLanguage", format!("{engine_id} does not support {l:?}")));
         }
     }
@@ -214,24 +623,45 @@ fn transcribe_with(
     if audio.iter().all(|x| *x == 0.0) {
         return Ok(transcript(String::new(), 0.0, vec![]));
     }
-    // Hints() default is "clean", as in the MLX host.
-    // hints.vocabulary is accepted on the wire for protocol parity, but transcribe-cpp 0.6.0
-    // does not support it for cohere_v2: arch/cohere_v2/capabilities.cpp:21-23 omits
-    // TRANSCRIBE_FEATURE_VOCABULARY and arch/cohere_v2/model.cpp:1049-1060 reads dg.argmax
-    // directly with no logit/bias callback. Keep hints_used strictly honest.
-    let style = match header["hints"]["transcript_mode"].as_str().unwrap_or("clean") {
-        "verbatim" => TranscriptStyle::Verbatim,
-        _ => TranscriptStyle::Clean,
+    let style = if meta.supports_transcript_style {
+        // Hints() default is "clean", as in the MLX host.
+        match header["hints"]["transcript_mode"].as_str().unwrap_or("clean") {
+            "verbatim" => TranscriptStyle::Verbatim,
+            _ => TranscriptStyle::Clean,
+        }
+    } else {
+        TranscriptStyle::Default
     };
+    let vocab = parse_vocabulary_hints(header);
+    // Whisper & Parakeet TDT support native Feature::Vocabulary in transcribe-cpp 0.6.0
+    // (Whisper initial-prompt slot / Parakeet TDT phrase-boost automaton).
+    // Cohere v2 omits TRANSCRIBE_FEATURE_VOCABULARY and has no logit callback in transcribe-cpp 0.6.0,
+    // so for Cohere v2 we apply bounded conservative post-decode vocabulary correction instead and only
+    // report "vocabulary" in hints_used when a correction actually takes effect.
+    let native_vocab = meta.supports_vocabulary && !vocab.is_empty();
     let opts = RunOptions {
         language: language.map(String::from),
         transcript_style: style,
         timestamps: TimestampKind::None,
+        vocabulary: if native_vocab { vocab.clone() } else { Vec::new() },
         ..Default::default()
     };
     let t = Instant::now();
-    let text = run(&audio, &opts).map_err(|e| EngineError("RuntimeError", e))?;
-    Ok(transcript(text.trim().to_string(), t.elapsed().as_secs_f64(), vec!["transcript_mode"]))
+    let raw_text = run(&audio, &opts).map_err(|e| EngineError("RuntimeError", e))?;
+    let trimmed = raw_text.trim();
+    let (final_text, post_vocab_applied) = if !meta.supports_vocabulary && !vocab.is_empty() {
+        apply_post_decode_vocabulary(trimmed, &vocab)
+    } else {
+        (trimmed.to_string(), false)
+    };
+    let mut used = Vec::new();
+    if meta.supports_transcript_style {
+        used.push("transcript_mode");
+    }
+    if native_vocab || post_vocab_applied {
+        used.push("vocabulary");
+    }
+    Ok(transcript(final_text, t.elapsed().as_secs_f64(), used))
 }
 
 fn handle_with(
@@ -260,25 +690,18 @@ struct Engine {
     model: Model,
     session: Option<Session>,
     model_path: PathBuf,
-    backend: String,
+    meta: EngineMeta,
     a: Args,
 }
 
 impl Engine {
     fn info(&self) -> Value {
-        json!({"id": self.a.engine_id, "family": "cohere", "model": self.a.model, "license": self.a.license,
-               "disk_bytes": null, "backend": self.backend,
-               "capabilities": {"languages": LANGUAGES, "auto_language": true, "hotwords": false,
-                                "streaming": false, "word_timestamps": false}})
+        self.meta.info_json(&self.a)
     }
 
     fn ensure_session(&mut self) -> Result<&mut Session> {
         if self.session.is_none() {
-            let sess = self.model.session_with(&SessionOptions {
-                kv_type: KvType::F16,
-                n_ctx: 1024,
-                n_threads: perf_cores(),
-            })?;
+            let sess = self.model.session_with(&self.meta.session_options())?;
             self.session = Some(sess);
         }
         Ok(self.session.as_mut().expect("session initialized"))
@@ -313,13 +736,14 @@ impl Engine {
     /// Mirrors the MLX host (crates/cadence-nano/src/bin/cadence-engine-host.rs).
     fn transcribe(&mut self, header: &Value, payload: &[u8]) -> std::result::Result<Value, EngineError> {
         let engine_id = self.a.engine_id.clone();
+        let meta = self.meta.clone();
         if payload.len() < MIN_SAMPLES * 4 {
-            return transcribe_with(&engine_id, header, payload, |_, _| unreachable!());
+            return transcribe_with(&engine_id, &meta, header, payload, |_, _| unreachable!());
         }
         let session = self
             .ensure_session()
             .map_err(|e| EngineError("RuntimeError", format!("{e:#}")))?;
-        transcribe_with(&engine_id, header, payload, |audio, opts| {
+        transcribe_with(&engine_id, &meta, header, payload, |audio, opts| {
             session.run(audio, opts).map(|out| out.text).map_err(|e| e.to_string())
         })
     }
@@ -386,24 +810,25 @@ fn main() -> Result<()> {
     let path = gguf_path(&a.model)?;
     // shortcut: on Apple Silicon macOS builds, transcribe-cpp compiles the metal feature so Model::load_with
     // initializes embedded Metal shaders even when CADENCE_GGUF_BACKEND=cpu; Windows/Linux builds omit Metal.
-    let backend = match std::env::var("CADENCE_GGUF_BACKEND").as_deref() {
-        Ok("cpu") => Backend::Cpu,
-        _ => Backend::Auto,
-    };
+    let env_backend = std::env::var("CADENCE_GGUF_BACKEND").ok();
+    let backend = parse_backend_request(env_backend.as_deref())?;
+    if !matches!(backend, Backend::Auto | Backend::Cpu) && !backend_available(backend) {
+        bail!(
+            "requested backend {:?} is not available (compiled backends: {})",
+            backend,
+            compiled_backends().join(", ")
+        );
+    }
     let model = Model::load_with(&path, &ModelOptions { backend, ..Default::default() })
         .with_context(|| format!("loading {}", path.display()))?;
-    let session = Some(model.session_with(&SessionOptions {
-        kv_type: KvType::F16,
-        n_ctx: 1024,
-        n_threads: perf_cores(),
-    })?);
+    let meta = EngineMeta::from_model(&model);
+    let session = Some(model.session_with(&meta.session_options())?);
     let listener = Listener::bind(&a.socket).with_context(|| format!("binding {}", a.socket))?;
     // stdout carries only READY; transcribe.cpp logs go to stderr.
     println!("READY");
     std::io::stdout().flush()?;
     let socket = a.socket.clone();
-    let backend = model.backend();
-    let mut engine = Engine { model, session, model_path: path, backend, a };
+    let mut engine = Engine { model, session, model_path: path, meta, a };
     let result = serve(&mut engine, &listener, idle_drop_timeout());
     #[cfg(unix)]
     let _ = std::fs::remove_file(socket);
@@ -416,6 +841,30 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    fn cohere_meta(backend: &'static str) -> EngineMeta {
+        EngineMeta {
+            family: "cohere".into(),
+            languages: COHERE_LANGUAGES.iter().map(|s| (*s).to_string()).collect(),
+            auto_language: true,
+            supports_vocabulary: false,
+            supports_transcript_style: true,
+            backend,
+            device: (backend != "cpu").then(|| "Test GPU".into()),
+        }
+    }
+
+    fn native_vocab_meta(family: &str, backend: &'static str) -> EngineMeta {
+        EngineMeta {
+            family: family.into(),
+            languages: vec!["de".into(), "en".into(), "fr".into()],
+            auto_language: true,
+            supports_vocabulary: true,
+            supports_transcript_style: false,
+            backend,
+            device: Some("Test GPU".into()),
+        }
+    }
 
     fn frame(header: &Value, payload: &[u8]) -> Vec<u8> {
         let raw = serde_json::to_vec(header).unwrap();
@@ -434,11 +883,63 @@ mod tests {
     }
 
     #[test]
+    fn backend_parsing_and_normalization_cover_gpu_and_cpu() {
+        assert_eq!(parse_backend_request(None).unwrap(), Backend::Auto);
+        assert_eq!(parse_backend_request(Some("")).unwrap(), Backend::Auto);
+        assert_eq!(parse_backend_request(Some("AUTO")).unwrap(), Backend::Auto);
+        assert_eq!(parse_backend_request(Some("cpu")).unwrap(), Backend::Cpu);
+        assert_eq!(parse_backend_request(Some("metal")).unwrap(), Backend::Metal);
+        assert_eq!(parse_backend_request(Some("Vulkan")).unwrap(), Backend::Vulkan);
+        assert_eq!(parse_backend_request(Some("CUDA")).unwrap(), Backend::Cuda);
+        assert_eq!(parse_backend_request(Some("rocm")).unwrap(), Backend::Rocm);
+        assert!(parse_backend_request(Some("tpu")).is_err());
+
+        assert_eq!(normalize_backend(Some("metal"), "MTL0"), "metal");
+        assert_eq!(normalize_backend(None, "MTL0"), "metal");
+        assert_eq!(normalize_backend(Some("vulkan"), "Vulkan0"), "vulkan");
+        assert_eq!(normalize_backend(None, "Vulkan0"), "vulkan");
+        assert_eq!(normalize_backend(Some("cuda"), "CUDA0"), "cuda");
+        assert_eq!(normalize_backend(None, "CUDA0"), "cuda");
+        assert_eq!(normalize_backend(Some("rocm"), "ROCm0"), "rocm");
+        assert_eq!(normalize_backend(Some("cpu"), "CPU"), "cpu");
+        assert_eq!(normalize_backend(Some("accel"), "BLAS"), "cpu");
+        assert_eq!(normalize_backend(None, ""), "cpu");
+        assert!(compiled_backends().contains(&"cpu"));
+    }
+
+    #[test]
+    fn info_json_reports_active_gpu_backend_and_capabilities() {
+        let args = Args {
+            socket: "/tmp/s.sock".into(),
+            engine_id: "whisper-large-v3-turbo-gguf".into(),
+            model: "models/whisper-large-v3-turbo-gguf".into(),
+            license: "MIT".into(),
+        };
+        let info = native_vocab_meta("whisper", "vulkan").info_json(&args);
+        assert_eq!(info["family"], "whisper");
+        assert_eq!(info["backend"], "vulkan");
+        assert_eq!(info["capabilities"]["backend"], "vulkan");
+        assert_eq!(info["capabilities"]["gpu_backend"], "vulkan");
+        assert_eq!(info["capabilities"]["gpu"], true);
+        assert_eq!(info["capabilities"]["hotwords"], true);
+        assert_eq!(info["capabilities"]["vocabulary"], true);
+        assert_eq!(info["capabilities"]["vocabulary_mode"], "native");
+
+        let cpu_info = cohere_meta("cpu").info_json(&args);
+        assert_eq!(cpu_info["backend"], "cpu");
+        assert_eq!(cpu_info["capabilities"]["gpu_backend"], "cpu");
+        assert_eq!(cpu_info["capabilities"]["gpu"], false);
+        assert_eq!(cpu_info["capabilities"]["hotwords"], false);
+        assert_eq!(cpu_info["capabilities"]["vocabulary_mode"], "post_decode");
+    }
+
+    #[test]
     fn short_audio_and_digital_silence_skip_inference_but_quiet_audio_passes() {
+        let meta = cohere_meta("cpu");
         let header = json!({"op": "transcribe", "language": "en"});
         for n_samples in [0usize, 1, 319, 320, 4000, 8000, 24000] {
             let payload = vec![0u8; n_samples * 4];
-            let res = transcribe_with("gguf-test", &header, &payload, |_, _| {
+            let res = transcribe_with("gguf-test", &meta, &header, &payload, |_, _| {
                 panic!("session should not run for {n_samples} samples");
             })
             .unwrap();
@@ -450,7 +951,7 @@ mod tests {
 
         let payload_320 = 0.00001_f32.to_le_bytes().repeat(320);
         let mut called = false;
-        let res = transcribe_with("gguf-test", &header, &payload_320, |audio, opts| {
+        let res = transcribe_with("gguf-test", &meta, &header, &payload_320, |audio, opts| {
             called = true;
             assert_eq!(audio.len(), 320);
             assert_eq!(opts.language.as_deref(), Some("en"));
@@ -463,26 +964,103 @@ mod tests {
     }
 
     #[test]
-    fn vocabulary_hints_accepted_without_claiming_support() {
+    fn native_vocabulary_passed_to_run_options_for_whisper_and_parakeet() {
+        let meta = native_vocab_meta("parakeet", "cuda");
         let header = json!({
+            "op": "transcribe",
+            "language": "en",
+            "hints": {"transcript_mode": "clean", "vocabulary": ["  Siobhan ", "cadence.dev", "bad\nctrl", ""]}
+        });
+        let payload = 0.001_f32.to_le_bytes().repeat(320);
+        let res = transcribe_with("parakeet-v3-gguf", &meta, &header, &payload, |_, opts| {
+            assert_eq!(opts.transcript_style, TranscriptStyle::Default);
+            assert_eq!(opts.vocabulary, vec!["Siobhan", "cadence.dev"]);
+            Ok("Siobhan at cadence.dev".into())
+        })
+        .unwrap();
+        assert_eq!(res["text"], "Siobhan at cadence.dev");
+        assert_eq!(res["hints_used"], json!(["vocabulary"]));
+    }
+
+    #[test]
+    fn cohere_post_decode_vocabulary_is_truthful_and_conservative() {
+        let meta = cohere_meta("metal");
+        let payload = 0.001_f32.to_le_bytes().repeat(320);
+
+        // When output already matches verbatim or contains no near-miss, hints_used does NOT claim vocabulary.
+        let exact_header = json!({
             "op": "transcribe",
             "language": "en",
             "hints": {"transcript_mode": "clean", "vocabulary": ["Siobhan", "cadence.dev"]}
         });
-        let payload = 0.001_f32.to_le_bytes().repeat(320);
-        let res = transcribe_with("gguf-test", &header, &payload, |_, _| Ok("Siobhan".into())).unwrap();
+        let res = transcribe_with("nano-q4-gguf", &meta, &exact_header, &payload, |_, opts| {
+            assert!(opts.vocabulary.is_empty());
+            Ok("Siobhan".into())
+        })
+        .unwrap();
         assert_eq!(res["text"], "Siobhan");
         assert_eq!(res["hints_used"], json!(["transcript_mode"]));
+
+        // When a conservative near-miss correction fires, text is fixed AND hints_used truthfully reports vocabulary.
+        let fix_header = json!({
+            "op": "transcribe",
+            "language": "en",
+            "hints": {"transcript_mode": "clean", "vocabulary": ["Siobhan", "Kubernetes", "cadence.dev", "GitHub"]}
+        });
+        let fixed = transcribe_with("nano-q4-gguf", &meta, &fix_header, &payload, |_, opts| {
+            assert!(opts.vocabulary.is_empty());
+            Ok("Ask sioban about cubernetes on github at cadance.dev!".into())
+        })
+        .unwrap();
+        assert_eq!(fixed["text"], "Ask Siobhan about Kubernetes on GitHub at cadence.dev!");
+        assert_eq!(fixed["hints_used"], json!(["transcript_mode", "vocabulary"]));
+    }
+
+    #[test]
+    fn post_decode_vocabulary_avoids_false_positives_and_handles_split_compounds() {
+        let vocab: Vec<String> = ["cable", "service", "Kubernetes", "Anthropic", "mlx-rs"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+
+        // Ordinary words must not be mangled into unrelated terms.
+        let (unchanged, applied) = apply_post_decode_vocabulary("Put it on the table by the server.", &vocab);
+        assert_eq!(unchanged, "Put it on the table by the server.");
+        assert!(!applied);
+
+        // Split words and transpositions match cleanly while preserving punctuation.
+        let (fixed, applied) = apply_post_decode_vocabulary("Using kuber netes, anhtropic, and (mlx rs).", &vocab);
+        assert_eq!(fixed, "Using Kubernetes, Anthropic, and (mlx-rs).");
+        assert!(applied);
+    }
+
+    #[test]
+    fn parse_vocabulary_hints_sanitizes_dedupes_and_caps() {
+        let mut many: Vec<Value> = (0..80).map(|i| json!(format!("Term{i:02}"))).collect();
+        many.insert(0, json!("  "));
+        many.insert(1, json!("bad\tterm"));
+        many.insert(2, json!("x".repeat(MAX_VOCAB_TERM_CHARS + 1)));
+        many.insert(3, json!("term00")); // case-insensitive duplicate
+        let hdr = json!({"hints": {"vocabulary": many}});
+        let parsed = parse_vocabulary_hints(&hdr);
+        assert_eq!(parsed.len(), MAX_VOCAB_TERMS);
+        assert_eq!(parsed[0], "term00");
+        assert_eq!(parsed[1], "Term01");
+
+        // Fallback to Python protocol "hotwords" key.
+        let hot = parse_vocabulary_hints(&json!({"hints": {"hotwords": ["Parakeet", "Whisper"]}}));
+        assert_eq!(hot, vec!["Parakeet", "Whisper"]);
     }
 
     #[test]
     fn unsupported_language_and_bad_payload_return_expected_errors() {
+        let meta = cohere_meta("cpu");
         let bad_lang = json!({"op": "transcribe", "language": "xx"});
-        let err = transcribe_with("gguf-test", &bad_lang, &[], |_, _| unreachable!()).unwrap_err();
+        let err = transcribe_with("gguf-test", &meta, &bad_lang, &[], |_, _| unreachable!()).unwrap_err();
         assert_eq!(err.0, "UnsupportedLanguage");
 
         let ok_lang = json!({"op": "transcribe", "language": "en"});
-        let err = transcribe_with("gguf-test", &ok_lang, &[1, 2, 3], |_, _| unreachable!()).unwrap_err();
+        let err = transcribe_with("gguf-test", &meta, &ok_lang, &[1, 2, 3], |_, _| unreachable!()).unwrap_err();
         assert_eq!(err.0, "ValueError");
     }
 

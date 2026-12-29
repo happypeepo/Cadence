@@ -44,3 +44,27 @@ source = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/
 family = "cohere"
 model = "models/nano-q4"
 license = "Apache-2.0"
+
+# Opt-in multilingual Whisper large-v3-turbo (Q4_K_M, ~511 MB, 99 languages) on transcribe.cpp (GGUF/ggml).
+# Supports native vocabulary/prompt biasing via transcribe-cpp; benefits from Metal/Vulkan/CUDA GPUs.
+[whisper-large-v3-turbo-gguf]
+family = "whisper"
+model = "models/whisper-large-v3-turbo-gguf"
+license = "MIT"
+runtime = "gguf"
+optional = true
+source = "https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf/resolve/18ada752005f5fddef499256f9a458d0b37a203a"
+[whisper-large-v3-turbo-gguf.files]
+"whisper-large-v3-turbo-Q4_K_M.gguf" = "c6e172d0074f0fa9440b88247854b50643cd4bb58b8515c797bbed16d858c7df"
+
+# Opt-in NVIDIA Parakeet TDT 0.6B v3 (Q4_K_M, ~463 MB, 25 European languages) on transcribe.cpp (GGUF/ggml).
+# Fast Conformer-TDT model with native phrase-boost vocabulary support in transcribe-cpp.
+[parakeet-v3-gguf]
+family = "parakeet"
+model = "models/parakeet-v3-gguf"
+license = "CC-BY-4.0"
+runtime = "gguf"
+optional = true
+source = "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/d8d8c32cb2017c57e5307767343e97870f8a7f53"
+[parakeet-v3-gguf.files]
+"parakeet-tdt-0.6b-v3-Q4_K_M.gguf" = "b68557be1e3c40207fd7c4bd9d63f1d3316b963f15325bfb0cc16a8bb0ffd181"
