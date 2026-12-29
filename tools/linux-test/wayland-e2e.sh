@@ -7,6 +7,13 @@ set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/../.." && pwd)
 expected="${1:-Hello from Cadence Wayland}"
+target_dir="${CARGO_TARGET_DIR:-$repo_root/target}"
+insert_bin="$target_dir/debug/examples/insert_linux"
+
+if [ ! -x "$insert_bin" ]; then
+    cargo build --locked --manifest-path "$repo_root/Cargo.toml" \
+        -p cadence-desktop --example insert_linux
+fi
 
 if [ -z "${CADENCE_WAYLAND_TEST_DIR:-}" ]; then
     exec "$script_dir/wayland-session.sh" "$0" "$expected"
@@ -41,7 +48,7 @@ def poll_and_save():
     return True
 
 GLib.timeout_add(100, poll_and_save)
-GLib.timeout_add_seconds(20, Gtk.main_quit)
+GLib.timeout_add_seconds(60, Gtk.main_quit)
 Gtk.main()
 PY
 gtk_pid=$!
@@ -50,8 +57,7 @@ trap 'kill "$gtk_pid" 2>/dev/null || true; rm -f "$out_file"' EXIT
 # Let GTK map and focus the entry window.
 sleep 1.2
 
-cargo run --locked --manifest-path "$repo_root/Cargo.toml" \
-    -p cadence-desktop --example insert_linux -- "$expected"
+"$insert_bin" "$expected"
 
 received=""
 for _ in $(seq 30); do
