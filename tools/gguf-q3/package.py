@@ -119,7 +119,16 @@ The tokenizer and front end come from the pinned Handy GGUF. See licenses.
                           (work/'Apache-2.0.txt','model-Apache-2.0.txt')]:
             shutil.copyfile(src,licenses/dest)
         if windows:
-            shutil.copyfile('/opt/homebrew/opt/mingw-w64/COPYING',licenses/'mingw.txt')
+            mingw_candidates = (
+                work/'mingw-COPYING',
+                Path('/opt/homebrew/opt/mingw-w64/COPYING'),
+                Path('/usr/local/opt/mingw-w64/COPYING'),
+                Path('/usr/share/doc/mingw-w64/copyright'),
+            )
+            mingw_src = next((p for p in mingw_candidates if p.is_file()), None)
+            if mingw_src is None:
+                raise FileNotFoundError(f"Missing mingw-w64 license file (checked: {', '.join(str(p) for p in mingw_candidates)})")
+            shutil.copyfile(mingw_src, licenses/'mingw.txt')
         else:
             for lib in ('libcxx','libcxxabi'):
                 src=next(work.glob(f'tools/lib/python*/site-packages/ziglang/lib/{lib}/LICENSE.TXT'))

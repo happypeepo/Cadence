@@ -39,6 +39,11 @@ EOF
         sw_gl=1
     fi
 
+    extra_env=()
+    if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+        extra_env+=("CARGO_TARGET_DIR=$CARGO_TARGET_DIR")
+    fi
+
     exec env -i \
         HOME="$HOME" \
         PATH="$PATH" \
@@ -47,7 +52,7 @@ EOF
         TERM="${TERM:-dumb}" \
         CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
         RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
-        CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-}" \
+        ${extra_env[@]+"${extra_env[@]}"} \
         XDG_RUNTIME_DIR="$tmp_root/run" \
         XDG_CONFIG_HOME="$tmp_root/config" \
         XDG_DATA_HOME="$tmp_root/data" \

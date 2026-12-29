@@ -38,6 +38,7 @@ class WaylandHarnessContractTests(unittest.TestCase):
             "trap ",
         ):
             self.assertIn(token, body, f"missing {token!r} in wayland-session.sh")
+        self.assertNotIn('CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-}"', body)
 
     def test_e2e_script_invokes_insert_linux_and_checks_received_text(self):
         body = E2E.read_text(encoding="utf-8")

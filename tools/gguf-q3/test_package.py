@@ -51,6 +51,7 @@ class PackageTest(unittest.TestCase):
             "transcribe/ggml/LICENSE",
             "transcribe/THIRD-PARTY-LICENSES.md",
             "Apache-2.0.txt",
+            "mingw-COPYING",
             "tools/lib/python3.12/site-packages/ziglang/lib/libcxx/LICENSE.TXT",
             "tools/lib/python3.12/site-packages/ziglang/lib/libcxxabi/LICENSE.TXT",
         ):
