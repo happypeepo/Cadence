@@ -60,7 +60,7 @@ impl Decoder {
         let c = &ck.config["decoder_config"];
         let int = |k: &str| c[k].as_i64().with_context(|| format!("decoder_config.{k}"));
         Ok(Self {
-            l: Layers::new(ck),
+            l: Layers::with_prefix(ck, "model.decoder."),
             layers: int("num_hidden_layers")? as usize,
             heads: int("num_attention_heads")? as i32,
             kv_heads: int("num_key_value_heads")? as i32,
