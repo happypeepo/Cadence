@@ -34,18 +34,63 @@ from gi.repository import Gtk, GLib
 out_path = sys.argv[1]
 win = Gtk.Window(title="Cadence Wayland E2E Target")
 win.set_default_size(480, 120)
+win.maximize()
 entry = Gtk.Entry()
 win.add(entry)
 win.show_all()
 win.present()
 entry.grab_focus()
 
-def ensure_focus():
+def focus_via_mutter():
     win.present()
     entry.grab_focus()
+    try:
+        from gi.repository import Gio
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        (session_path,) = bus.call_sync(
+            "org.gnome.Mutter.RemoteDesktop",
+            "/org/gnome/Mutter/RemoteDesktop",
+            "org.gnome.Mutter.RemoteDesktop",
+            "CreateSession",
+            None, None, Gio.DBusCallFlags.NONE, 2000, None,
+        ).unpack()
+        bus.call_sync(
+            "org.gnome.Mutter.RemoteDesktop",
+            session_path,
+            "org.gnome.Mutter.RemoteDesktop.Session",
+            "Start",
+            None, None, Gio.DBusCallFlags.NONE, 2000, None,
+        )
+        bus.call_sync(
+            "org.gnome.Mutter.RemoteDesktop",
+            session_path,
+            "org.gnome.Mutter.RemoteDesktop.Session",
+            "NotifyPointerMotionRelative",
+            GLib.Variant("(dd)", (1.0, 1.0)),
+            None, Gio.DBusCallFlags.NONE, 2000, None,
+        )
+        # BTN_LEFT (0x110 = 272) clicks the maximized Gtk.Entry to activate and focus it.
+        for pressed in (True, False):
+            bus.call_sync(
+                "org.gnome.Mutter.RemoteDesktop",
+                session_path,
+                "org.gnome.Mutter.RemoteDesktop.Session",
+                "NotifyPointerButton",
+                GLib.Variant("(ib)", (272, pressed)),
+                None, Gio.DBusCallFlags.NONE, 2000, None,
+            )
+        bus.call_sync(
+            "org.gnome.Mutter.RemoteDesktop",
+            session_path,
+            "org.gnome.Mutter.RemoteDesktop.Session",
+            "Stop",
+            None, None, Gio.DBusCallFlags.NONE, 2000, None,
+        )
+    except Exception as exc:
+        print(f"wayland-e2e: mutter focus click warning: {exc}", file=sys.stderr)
     return False
 
-GLib.timeout_add(300, ensure_focus)
+GLib.timeout_add(300, focus_via_mutter)
 
 def poll_and_save():
     text = entry.get_text()

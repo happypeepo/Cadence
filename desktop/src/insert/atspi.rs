@@ -129,6 +129,10 @@ pub(crate) fn focused_field_is_secure() -> bool {
     false
 }
 
+fn is_editable_text_role(role: Role, attrs: Option<&HashMap<String, String>>) -> bool {
+    !is_password_node(role, attrs) && matches!(role, Role::Entry | Role::Text)
+}
+
 fn focused_at(bus: &Connection, with_selection: bool) -> Option<Snapshot> {
     let start = Instant::now();
     let window = active_window(bus, start)?;
@@ -144,8 +148,9 @@ fn focused_at(bus: &Connection, with_selection: bool) -> Option<Snapshot> {
         let state: StateSet = p.call("GetState", &()).ok()?;
         if state.contains(State::Focused) {
             let role: Role = p.call("GetRole", &()).ok()?;
+            let attrs: Option<HashMap<String, String>> = p.call("GetAttributes", &()).ok();
             if found.is_some()
-                || role != Role::Entry
+                || !is_editable_text_role(role, attrs.as_ref())
                 || !state.contains(
                     State::Editable
                         | State::Enabled
@@ -371,6 +376,19 @@ pub(super) fn deliver(target: &Target, text: &str) -> Result<(), DeliveryError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editable_text_role_accepts_entry_and_text_but_rejects_passwords_and_labels() {
+        assert!(is_editable_text_role(Role::Entry, None));
+        assert!(is_editable_text_role(Role::Text, None));
+        assert!(!is_editable_text_role(Role::PasswordText, None));
+        assert!(!is_editable_text_role(Role::Label, None));
+
+        let mut attrs = HashMap::new();
+        attrs.insert("text-input-type".to_string(), "password".to_string());
+        assert!(!is_editable_text_role(Role::Text, Some(&attrs)));
+        assert!(!is_editable_text_role(Role::Entry, Some(&attrs)));
+    }
 
     #[test]
     fn password_node_detects_role_and_input_type_attribute() {
