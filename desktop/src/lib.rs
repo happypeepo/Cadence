@@ -21,6 +21,7 @@ pub mod dictionary;
 pub mod engine;
 pub mod files;
 pub mod history;
+pub mod intent;
 pub mod learn;
 pub mod llm_modes;
 pub mod insert;

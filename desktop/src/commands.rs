@@ -700,8 +700,45 @@ fn strip_wake_prefix(s: &str) -> &str {
     s
 }
 
-fn base_lang(code: &str) -> String {
+pub(crate) fn base_lang(code: &str) -> String {
     code.split(['-', '_']).next().unwrap_or(code).to_ascii_lowercase()
+}
+
+pub(crate) fn normalize_phrase(text: &str) -> String {
+    let collapsed = normalize_text(text);
+    let trimmed = collapsed.trim_matches(is_outer_punct);
+    strip_wake_prefix(trimmed).to_string()
+}
+
+pub(crate) fn match_language_name(target: &str, active_lang: Option<&str>) -> Option<Option<String>> {
+    let target = target.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let check_all = active_lang
+        .map(str::trim)
+        .is_none_or(|l| l.is_empty() || l.eq_ignore_ascii_case("auto"));
+    if check_all {
+        for table in LANG_COMMANDS {
+            for &(name, code) in table.names {
+                if target == name {
+                    return Some(code.map(str::to_string));
+                }
+            }
+        }
+        return None;
+    }
+    let base = base_lang(active_lang.unwrap().trim());
+    LANG_COMMANDS
+        .iter()
+        .find(|table| table.code == base)
+        .and_then(|table| {
+            table
+                .names
+                .iter()
+                .find(|&&(name, _)| target == name)
+                .map(|&(_, code)| code.map(str::to_string))
+        })
 }
 
 fn lang_matches(filter: &str, active: Option<&str>) -> bool {
@@ -816,6 +853,52 @@ pub fn parse_with_options(
         .iter()
         .find(|table| table.code == base)
         .and_then(|table| match_lang_table(table, phrase))
+}
+
+/// Parses a spoken utterance into a gated [`crate::intent::IntentDecision`].
+///
+/// Checks exact custom and built-in commands first (confidence `1.0`), then optionally delegates
+/// natural-phrasing classification to `classifier` after enforcing the strict dictation safety
+/// guard. Every match is evaluated through `gate`, preserving the invariant that destructive
+/// commands (`Send`, `DeleteThat`, and `Undo` when flagged risky) never auto-act.
+pub fn parse_with_intent(
+    text: &str,
+    active_lang: Option<&str>,
+    custom: &[CustomCommand],
+    classifier: Option<&dyn crate::intent::IntentClassifier>,
+    gate: &crate::intent::ConfidenceGate,
+) -> Option<crate::intent::IntentDecision> {
+    if let Some(command) = parse_with_options(text, active_lang, custom) {
+        let (verdict, risk) = gate.evaluate(&command, 1.0);
+        return Some(crate::intent::IntentDecision {
+            command,
+            confidence: 1.0,
+            risk,
+            verdict,
+            source: crate::intent::IntentSource::Exact,
+        });
+    }
+
+    let clf = classifier?;
+    if !crate::intent::passes_dictation_safety_guard(text, crate::intent::DEFAULT_MAX_COMMAND_WORDS)
+    {
+        return None;
+    }
+
+    let pred = clf.classify(text, active_lang)?;
+    let (verdict, risk) = gate.evaluate(&pred.command, pred.confidence);
+    let confidence = if pred.confidence.is_finite() {
+        pred.confidence.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Some(crate::intent::IntentDecision {
+        command: pred.command,
+        confidence,
+        risk,
+        verdict,
+        source: pred.source,
+    })
 }
 
 /// Short human-readable label for the UI / last-action display.
@@ -1152,5 +1235,109 @@ mod tests {
             parse_with_options("let's wrap up the meeting", Some("en"), &rules),
             None
         );
+    }
+
+    #[test]
+    fn parse_with_intent_gates_destructive_commands_and_supports_natural_phrasing() {
+        use crate::intent::{
+            ConfidenceGate, IntentClassifier, IntentPrediction, IntentRisk, IntentSource,
+            LexicalIntentClassifier, RiskPolicy, Verdict,
+        };
+
+        let clf = LexicalIntentClassifier::default();
+        let gate = ConfidenceGate::default();
+
+        // Exact safe command acts immediately.
+        let safe_exact = parse_with_intent("New line.", Some("en"), &[], Some(&clf), &gate)
+            .expect("expected exact command");
+        assert_eq!(safe_exact.command, Command::NewLine);
+        assert_eq!(safe_exact.verdict, Verdict::Act);
+        assert_eq!(safe_exact.risk, IntentRisk::Safe);
+        assert_eq!(safe_exact.source, IntentSource::Exact);
+
+        // Exact destructive commands NEVER auto-act — even at confidence 1.0!
+        for phrase in ["Send!", "Delete that.", "Undo."] {
+            let dec = parse_with_intent(phrase, Some("en"), &[], Some(&clf), &gate)
+                .unwrap_or_else(|| panic!("expected decision for {phrase:?}"));
+            assert_eq!(dec.confidence, 1.0);
+            assert_eq!(dec.risk, IntentRisk::Destructive);
+            assert_eq!(dec.verdict, Verdict::Confirm);
+            assert_eq!(dec.source, IntentSource::Exact);
+        }
+
+        // Natural phrasing works when classifier is supplied, still gating destructive actions.
+        let natural_send =
+            parse_with_intent("Please send this.", Some("en"), &[], Some(&clf), &gate)
+                .expect("expected natural send");
+        assert_eq!(natural_send.command, Command::Send);
+        assert_eq!(natural_send.verdict, Verdict::Confirm);
+        assert_eq!(natural_send.risk, IntentRisk::Destructive);
+        assert_eq!(natural_send.source, IntentSource::Lexical);
+
+        let natural_para =
+            parse_with_intent("Start a new paragraph.", Some("en"), &[], Some(&clf), &gate)
+                .expect("expected natural paragraph");
+        assert_eq!(natural_para.command, Command::NewParagraph);
+        assert_eq!(natural_para.verdict, Verdict::Act);
+        assert_eq!(natural_para.risk, IntentRisk::Safe);
+        assert_eq!(natural_para.source, IntentSource::Lexical);
+
+        // Without a classifier, natural phrasing is not classified, while exact destructive
+        // commands still remain confirmation-gated.
+        assert_eq!(parse_with_intent("Please send this.", Some("en"), &[], None, &gate), None);
+        let exact_send_no_clf =
+            parse_with_intent("Send!", Some("en"), &[], None, &gate).expect("expected exact send");
+        assert_eq!(exact_send_no_clf.verdict, Verdict::Confirm);
+
+        // Long dictation is never classified even with a permissive custom classifier.
+        struct AlwaysSend;
+        impl IntentClassifier for AlwaysSend {
+            fn classify(&self, _: &str, _: Option<&str>) -> Option<IntentPrediction> {
+                Some(IntentPrediction {
+                    command: Command::Send,
+                    confidence: 1.0,
+                    source: IntentSource::Onnx,
+                })
+            }
+        }
+        assert_eq!(
+            parse_with_intent(
+                "Add a new line and then type best regards to the entire team.",
+                Some("en"),
+                &[],
+                Some(&AlwaysSend),
+                &gate,
+            ),
+            None
+        );
+
+        // Low-confidence predictions produce Verdict::Drop.
+        struct LowConf;
+        impl IntentClassifier for LowConf {
+            fn classify(&self, _: &str, _: Option<&str>) -> Option<IntentPrediction> {
+                Some(IntentPrediction {
+                    command: Command::NewLine,
+                    confidence: 0.30,
+                    source: IntentSource::Onnx,
+                })
+            }
+        }
+        let dropped = parse_with_intent("go down", Some("en"), &[], Some(&LowConf), &gate)
+            .expect("expected dropped decision");
+        assert_eq!(dropped.verdict, Verdict::Drop);
+        assert!(dropped.is_drop());
+
+        // Policy opting Undo into Safe allows exact Undo to Act, while Send/DeleteThat stay Confirm.
+        let relaxed = ConfidenceGate::new(
+            Default::default(),
+            RiskPolicy { undo_is_destructive: false },
+        );
+        let undo_dec =
+            parse_with_intent("Undo.", Some("en"), &[], Some(&clf), &relaxed).unwrap();
+        assert_eq!(undo_dec.verdict, Verdict::Act);
+        let del_dec =
+            parse_with_intent("Erase that last sentence.", Some("en"), &[], Some(&clf), &relaxed)
+                .unwrap();
+        assert_eq!(del_dec.verdict, Verdict::Confirm);
     }
 }
