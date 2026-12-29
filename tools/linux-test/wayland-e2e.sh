@@ -43,6 +43,8 @@ win.show_all()
 win.present()
 entry.grab_focus()
 
+rd_keepalive = []
+
 def focus_via_mutter():
     win.present()
     entry.grab_focus()
@@ -85,17 +87,10 @@ def focus_via_mutter():
             "Start",
             None, None, Gio.DBusCallFlags.NONE, 2000, None,
         )
-        # Send Escape (KEY_ESC = 1) in case Overview or a shell popup still holds input grab.
-        for pressed in (True, False):
-            bus.call_sync(
-                "org.gnome.Mutter.RemoteDesktop",
-                session_path,
-                "org.gnome.Mutter.RemoteDesktop.Session",
-                "NotifyKeyboardKeycode",
-                GLib.Variant("(ub)", (1, pressed)),
-                None, Gio.DBusCallFlags.NONE, 2000, None,
-            )
-        time.sleep(0.15)
+        # Keep the RemoteDesktop session alive until GTK exits: headless Mutter only
+        # exposes a virtual keyboard/pointer seat (and grants wl_keyboard focus) while
+        # a virtual input session is active.
+        rd_keepalive.append((bus, session_path))
         # Clamp pointer to (0, 0) then move to (640, 400) (center of 1280x800, away from top-left Activities).
         for dx, dy in ((-2000.0, -2000.0), (640.0, 400.0)):
             bus.call_sync(
@@ -116,13 +111,6 @@ def focus_via_mutter():
                 GLib.Variant("(ib)", (272, pressed)),
                 None, Gio.DBusCallFlags.NONE, 2000, None,
             )
-        bus.call_sync(
-            "org.gnome.Mutter.RemoteDesktop",
-            session_path,
-            "org.gnome.Mutter.RemoteDesktop.Session",
-            "Stop",
-            None, None, Gio.DBusCallFlags.NONE, 2000, None,
-        )
     except Exception as exc:
         print(f"wayland-e2e: mutter focus click warning: {exc}", file=sys.stderr)
     return False
