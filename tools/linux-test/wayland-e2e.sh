@@ -45,8 +45,30 @@ def focus_via_mutter():
     win.present()
     entry.grab_focus()
     try:
+        import time
         from gi.repository import Gio
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        # Dismiss GNOME Shell Overview after startup finishes so the GTK window can take focus.
+        for _ in range(10):
+            bus.call_sync(
+                "org.gnome.Shell",
+                "/org/gnome/Shell",
+                "org.freedesktop.DBus.Properties",
+                "Set",
+                GLib.Variant("(ssv)", ("org.gnome.Shell", "OverviewActive", GLib.Variant("b", False))),
+                None, Gio.DBusCallFlags.NONE, 2000, None,
+            )
+            (ov,) = bus.call_sync(
+                "org.gnome.Shell",
+                "/org/gnome/Shell",
+                "org.freedesktop.DBus.Properties",
+                "Get",
+                GLib.Variant("(ss)", ("org.gnome.Shell", "OverviewActive")),
+                None, Gio.DBusCallFlags.NONE, 2000, None,
+            ).unpack()
+            if not ov:
+                break
+            time.sleep(0.15)
         (session_path,) = bus.call_sync(
             "org.gnome.Mutter.RemoteDesktop",
             "/org/gnome/Mutter/RemoteDesktop",
@@ -61,6 +83,17 @@ def focus_via_mutter():
             "Start",
             None, None, Gio.DBusCallFlags.NONE, 2000, None,
         )
+        # Send Escape (KEY_ESC = 1) in case Overview or a shell popup still holds input grab.
+        for pressed in (True, False):
+            bus.call_sync(
+                "org.gnome.Mutter.RemoteDesktop",
+                session_path,
+                "org.gnome.Mutter.RemoteDesktop.Session",
+                "NotifyKeyboardKeycode",
+                GLib.Variant("(ub)", (1, pressed)),
+                None, Gio.DBusCallFlags.NONE, 2000, None,
+            )
+        time.sleep(0.15)
         bus.call_sync(
             "org.gnome.Mutter.RemoteDesktop",
             session_path,
@@ -90,7 +123,7 @@ def focus_via_mutter():
         print(f"wayland-e2e: mutter focus click warning: {exc}", file=sys.stderr)
     return False
 
-GLib.timeout_add(300, focus_via_mutter)
+GLib.timeout_add(600, focus_via_mutter)
 
 def poll_and_save():
     text = entry.get_text()
@@ -106,8 +139,8 @@ PY
 gtk_pid=$!
 trap 'kill "$gtk_pid" 2>/dev/null || true; rm -f "$out_file"' EXIT
 
-# Let GTK map and focus the entry window.
-sleep 1.2
+# Let GTK map and focus_via_mutter dismiss Overview and click the entry.
+sleep 1.8
 
 dump_diag() {
     echo "wayland-e2e diag: gtk_alive=$(kill -0 "$gtk_pid" 2>/dev/null && echo yes || echo no)" >&2
