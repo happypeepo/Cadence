@@ -57,7 +57,23 @@ trap 'kill "$gtk_pid" 2>/dev/null || true; rm -f "$out_file"' EXIT
 # Let GTK map and focus the entry window.
 sleep 1.2
 
-"$insert_bin" "$expected"
+dump_diag() {
+    echo "wayland-e2e diag: gtk_alive=$(kill -0 "$gtk_pid" 2>/dev/null && echo yes || echo no)" >&2
+    echo "wayland-e2e diag: overview=$(gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell -m org.freedesktop.DBus.Properties.Get org.gnome.Shell OverviewActive 2>&1 || true)" >&2
+    echo "wayland-e2e diag: a11y_enabled=$(gdbus call --session -d org.a11y.Bus -o /org/a11y/bus -m org.freedesktop.DBus.Properties.Get org.a11y.Status IsEnabled 2>&1 || true)" >&2
+    if [ -n "${AT_SPI_BUS_ADDRESS:-}" ]; then
+        echo "wayland-e2e diag: a11y_apps=$(DBUS_SESSION_BUS_ADDRESS="$AT_SPI_BUS_ADDRESS" gdbus call --session -d org.a11y.atspi.Registry -o /org/a11y/atspi/accessible/root -m org.a11y.atspi.Accessible.GetChildren 2>&1 || true)" >&2
+    fi
+    if [ -f "${CADENCE_WAYLAND_TEST_DIR:-}/gnome-shell.log" ]; then
+        echo "wayland-e2e diag: gnome-shell.log tail:" >&2
+        tail -n 20 "$CADENCE_WAYLAND_TEST_DIR/gnome-shell.log" >&2 || true
+    fi
+}
+
+if ! "$insert_bin" "$expected"; then
+    dump_diag
+    exit 1
+fi
 
 received=""
 for _ in $(seq 30); do

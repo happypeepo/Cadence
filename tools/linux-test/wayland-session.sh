@@ -30,6 +30,7 @@ welcome-dialog-last-shown-version='999'
 [org/gnome/desktop/interface]
 toolkit-accessibility=true
 enable-hot-corners=false
+enable-animations=false
 EOF
 
     # Headless cloud runners (e.g. GitHub Actions ubuntu-24.04) lack GPU render nodes;
@@ -98,13 +99,21 @@ gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x800 >"$shell_lo
 shell_pid=$!
 pids+=("$shell_pid")
 
-# Wait for the AT-SPI bus and Wayland compositor socket.
+# Wait for the AT-SPI bus and explicitly enable accessibility status.
+a11y_addr=""
 for _ in $(seq 40); do
-    if gdbus call --session -d org.a11y.Bus -o /org/a11y/bus -m org.a11y.Bus.GetAddress >/dev/null 2>&1; then
+    if raw=$(gdbus call --session -d org.a11y.Bus -o /org/a11y/bus -m org.a11y.Bus.GetAddress 2>/dev/null); then
+        a11y_addr=$(printf '%s' "$raw" | sed -n "s/.*'\(unix:[^']*\)'.*/\1/p")
         break
     fi
     sleep 0.15
 done
+gdbus call --session -d org.a11y.Bus -o /org/a11y/bus \
+    -m org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>' >/dev/null 2>&1 || true
+gsettings set org.gnome.desktop.interface toolkit-accessibility true >/dev/null 2>&1 || true
+if [ -n "$a11y_addr" ]; then
+    export AT_SPI_BUS_ADDRESS="$a11y_addr"
+fi
 
 if registry=$(find_daemon /usr/libexec/at-spi2-registryd /usr/lib/at-spi2-core/at-spi2-registryd); then
     "$registry" >/dev/null 2>&1 &
@@ -133,9 +142,17 @@ if [ "$ready" -ne 1 ]; then
     exit 1
 fi
 
-# Exit GNOME Overview so application windows can take keyboard focus.
-gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell \
-    -m org.freedesktop.DBus.Properties.Set org.gnome.Shell OverviewActive '<false>' >/dev/null 2>&1 || true
+# Exit GNOME Overview (retrying past startup animation) so app windows receive focus.
+for _ in $(seq 12); do
+    gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell \
+        -m org.freedesktop.DBus.Properties.Set org.gnome.Shell OverviewActive '<false>' >/dev/null 2>&1 || true
+    overview=$(gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell \
+        -m org.freedesktop.DBus.Properties.Get org.gnome.Shell OverviewActive 2>/dev/null || true)
+    if [[ "$overview" == *false* ]]; then
+        break
+    fi
+    sleep 0.25
+done
 
 export WAYLAND_DISPLAY=wayland-0
 export XDG_SESSION_TYPE=wayland

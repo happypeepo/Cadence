@@ -12,7 +12,7 @@ use zbus::{
 type Node = (String, OwnedObjectPath);
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const TEXT: &str = "org.a11y.atspi.Text";
-const TIMEOUT: Duration = Duration::from_millis(60);
+const TIMEOUT: Duration = Duration::from_millis(250);
 
 pub struct Target {
     bus: Connection,
@@ -52,15 +52,22 @@ fn active_window(bus: &Connection, start: Instant) -> Option<Node> {
         if start.elapsed() > TIMEOUT {
             return None;
         }
-        let windows: Vec<Node> = proxy(bus, &app, ACCESSIBLE)?
-            .call("GetChildren", &())
-            .ok()?;
+        let Some(app_proxy) = proxy(bus, &app, ACCESSIBLE) else {
+            continue;
+        };
+        let Ok(windows) = app_proxy.call::<_, _, Vec<Node>>("GetChildren", &()) else {
+            continue;
+        };
         for window in windows {
             if start.elapsed() > TIMEOUT {
                 return None;
             }
-            let p = proxy(bus, &window, ACCESSIBLE)?;
-            let state: StateSet = p.call("GetState", &()).ok()?;
+            let Some(p) = proxy(bus, &window, ACCESSIBLE) else {
+                continue;
+            };
+            let Ok(state) = p.call::<_, _, StateSet>("GetState", &()) else {
+                continue;
+            };
             if state.contains(State::Active) {
                 if active.is_some() || window.0 != app.0 {
                     return None;
