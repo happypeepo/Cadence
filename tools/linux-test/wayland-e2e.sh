@@ -40,6 +40,13 @@ win.show_all()
 win.present()
 entry.grab_focus()
 
+def ensure_focus():
+    win.present()
+    entry.grab_focus()
+    return False
+
+GLib.timeout_add(300, ensure_focus)
+
 def poll_and_save():
     text = entry.get_text()
     if text:
@@ -61,8 +68,39 @@ dump_diag() {
     echo "wayland-e2e diag: gtk_alive=$(kill -0 "$gtk_pid" 2>/dev/null && echo yes || echo no)" >&2
     echo "wayland-e2e diag: overview=$(gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell -m org.freedesktop.DBus.Properties.Get org.gnome.Shell OverviewActive 2>&1 || true)" >&2
     echo "wayland-e2e diag: a11y_enabled=$(gdbus call --session -d org.a11y.Bus -o /org/a11y/bus -m org.freedesktop.DBus.Properties.Get org.a11y.Status IsEnabled 2>&1 || true)" >&2
+    echo "wayland-e2e diag: a11y_addr=${AT_SPI_BUS_ADDRESS:-unset}" >&2
     if [ -n "${AT_SPI_BUS_ADDRESS:-}" ]; then
-        echo "wayland-e2e diag: a11y_apps=$(DBUS_SESSION_BUS_ADDRESS="$AT_SPI_BUS_ADDRESS" gdbus call --session -d org.a11y.atspi.Registry -o /org/a11y/atspi/accessible/root -m org.a11y.atspi.Accessible.GetChildren 2>&1 || true)" >&2
+        python3 - <<'PY' >&2 || true
+import os
+from gi.repository import Gio, GLib
+bus = Gio.DBusConnection.new_for_address_sync(
+    os.environ["AT_SPI_BUS_ADDRESS"],
+    Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+    None, None,
+)
+def call(dest, path, iface, method):
+    return bus.call_sync(dest, path, iface, method, None, None, Gio.DBusCallFlags.NONE, 500, None).unpack()
+def prop(dest, path, iface, name):
+    return bus.call_sync(dest, path, "org.freedesktop.DBus.Properties", "Get", GLib.Variant("(ss)", (iface, name)), None, Gio.DBusCallFlags.NONE, 500, None).unpack()[0]
+apps = call("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root", "org.a11y.atspi.Accessible", "GetChildren")[0]
+for a_bus, a_path in apps:
+    try:
+        aname = prop(a_bus, a_path, "org.a11y.atspi.Accessible", "Name")
+        wins = call(a_bus, a_path, "org.a11y.atspi.Accessible", "GetChildren")[0]
+        print(f"  app {a_bus} name={aname!r} wins={len(wins)}")
+        for w_bus, w_path in wins:
+            wname = prop(w_bus, w_path, "org.a11y.atspi.Accessible", "Name")
+            wrole = call(w_bus, w_path, "org.a11y.atspi.Accessible", "GetRoleName")[0]
+            wstate = call(w_bus, w_path, "org.a11y.atspi.Accessible", "GetState")[0]
+            kids = call(w_bus, w_path, "org.a11y.atspi.Accessible", "GetChildren")[0]
+            print(f"    win {w_bus}:{w_path} name={wname!r} role={wrole!r} state={wstate} kids={len(kids)}")
+            for k_bus, k_path in kids[:8]:
+                krole = call(k_bus, k_path, "org.a11y.atspi.Accessible", "GetRoleName")[0]
+                kstate = call(k_bus, k_path, "org.a11y.atspi.Accessible", "GetState")[0]
+                print(f"      kid {k_bus}:{k_path} role={krole!r} state={kstate}")
+    except Exception as exc:
+        print(f"  app {a_bus} err={exc}")
+PY
     fi
     if [ -f "${CADENCE_WAYLAND_TEST_DIR:-}/gnome-shell.log" ]; then
         echo "wayland-e2e diag: gnome-shell.log tail:" >&2

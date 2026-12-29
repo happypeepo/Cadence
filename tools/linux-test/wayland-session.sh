@@ -128,6 +128,7 @@ for _ in $(seq 60); do
         exit 1
     fi
     if [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && \
+       grep -q "GNOME Shell started" "$shell_log" 2>/dev/null && \
        gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell \
          -m org.freedesktop.DBus.Properties.Get org.gnome.Shell OverviewActive >/dev/null 2>&1; then
         ready=1
