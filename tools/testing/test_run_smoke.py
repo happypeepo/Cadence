@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_smoke  # noqa: E402
@@ -82,6 +83,15 @@ FAKE_CLI_BROKEN_DIAG = FAKE_CLI_V04.replace(
 
 class RunSmokeTests(unittest.TestCase):
     def _write_fake_bin(self, directory: Path, content: str = FAKE_CLI_V04, name: str = "fake-cadence") -> Path:
+        if os.name == "nt":
+            py_script = directory / f"{name}.py"
+            py_script.write_text(content, encoding="utf-8")
+            cmd_wrapper = directory / f"{name}.cmd"
+            cmd_wrapper.write_text(
+                f'@echo off\r\n"{sys.executable}" "%~dp0{name}.py" %*\r\n',
+                encoding="utf-8",
+            )
+            return cmd_wrapper
         script = directory / name
         script.write_text(content, encoding="utf-8")
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
@@ -148,6 +158,18 @@ class RunSmokeTests(unittest.TestCase):
         self.assertEqual(run_smoke.parse_groups("all"), {1, 4, 5, 6, 7, 8})
         with self.assertRaises(ValueError):
             run_smoke.parse_groups("9")
+
+    def test_write_fake_bin_generates_cmd_wrapper_on_windows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            with mock.patch.object(os, "name", "nt"):
+                wrapper = self._write_fake_bin(tmp_path, name="fake-win")
+            self.assertEqual(wrapper.name, "fake-win.cmd")
+            self.assertTrue((tmp_path / "fake-win.py").is_file())
+            cmd_body = wrapper.read_text(encoding="utf-8")
+            self.assertIn("@echo off", cmd_body)
+            self.assertIn(sys.executable, cmd_body)
+            self.assertIn("%~dp0fake-win.py", cmd_body)
 
     def test_isolated_env_overrides_config_and_state_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
