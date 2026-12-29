@@ -505,6 +505,23 @@ fn vocab_match_score(core: &str, core_words: usize, term: &str) -> Option<u8> {
     None
 }
 
+fn crosses_interior_punct(text: &str, spans: &[(usize, usize)], i: usize, w: usize) -> bool {
+    if w <= 1 {
+        return false;
+    }
+    for (s, e) in &spans[i..i + w - 1] {
+        if text[*s..*e].chars().last().is_some_and(is_edge_punct) {
+            return true;
+        }
+    }
+    for (s, e) in &spans[i + 1..i + w] {
+        if text[*s..*e].chars().next().is_some_and(is_edge_punct) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Conservative bounded post-decode vocabulary correction for models whose transcribe.cpp architecture
 /// lacks native `Feature::Vocabulary` (specifically `cohere_v2` in transcribe-cpp 0.6.0).
 /// Returns `(corrected_text, applied)` where `applied` is true ONLY when at least one span changed.
@@ -540,21 +557,35 @@ fn apply_post_decode_vocabulary(text: &str, vocab: &[String]) -> (String, bool) 
 
     while i < spans.len() {
         let max_w = MAX_PHRASE_WORDS.min(spans.len() - i);
-        let mut best: Option<(u8, usize, &str, &str, &str)> = None;
 
+        // Lock longest verbatim vocab span first so shorter terms cannot corrupt an already-exact phrase.
+        let mut verbatim_w = None;
         for w in (1..=max_w).rev() {
+            let slice = &text[spans[i].0..spans[i + w - 1].1];
+            let (_, core, _) = split_edge_punct(slice);
+            if !core.is_empty() && vocab.iter().any(|t| t == core) {
+                verbatim_w = Some(w);
+                break;
+            }
+        }
+        if let Some(w) = verbatim_w {
+            let end = spans[i + w - 1].1;
+            out.push_str(&text[cursor..end]);
+            cursor = end;
+            i += w;
+            continue;
+        }
+
+        let mut best: Option<(u8, usize, &str, &str, &str)> = None;
+        for w in (1..=max_w).rev() {
+            if crosses_interior_punct(text, &spans, i, w) {
+                continue;
+            }
             let span_start = spans[i].0;
             let span_end = spans[i + w - 1].1;
             let slice = &text[span_start..span_end];
             let (lead, core, trail) = split_edge_punct(slice);
             if core.is_empty() {
-                continue;
-            }
-            // If this span already matches a hinted term verbatim, do not alter it.
-            if vocab.iter().any(|t| t == core) {
-                if w == 1 {
-                    best = None;
-                }
                 continue;
             }
             for term in vocab {
@@ -1032,6 +1063,22 @@ mod tests {
         let (fixed, applied) = apply_post_decode_vocabulary("Using kuber netes, anhtropic, and (mlx rs).", &vocab);
         assert_eq!(fixed, "Using Kubernetes, Anthropic, and (mlx-rs).");
         assert!(applied);
+
+        // Verbatim multi-word vocab terms must not be corrupted by a competing single-word term.
+        let multi: Vec<String> = ["Google Cloud", "Googler"].into_iter().map(String::from).collect();
+        let (locked, applied) = apply_post_decode_vocabulary("Deploy on Google Cloud today.", &multi);
+        assert_eq!(locked, "Deploy on Google Cloud today.");
+        assert!(!applied);
+
+        // Multi-word windows must not merge across sentence or clause punctuation boundaries.
+        let punct_vocab: Vec<String> = ["cadence.dev", "Hello world"].into_iter().map(String::from).collect();
+        let (sent, applied) = apply_post_decode_vocabulary("Use cadence. Dev mode is on.", &punct_vocab);
+        assert_eq!(sent, "Use cadence. Dev mode is on.");
+        assert!(!applied);
+
+        let (comma, applied) = apply_post_decode_vocabulary("Hello, world.", &punct_vocab);
+        assert_eq!(comma, "Hello, world.");
+        assert!(!applied);
     }
 
     #[test]
