@@ -105,12 +105,12 @@ jobs:
         with:
           toolchain: "1.95.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install headless GNOME Wayland and AT-SPI dependencies
+      - name: Install headless Mutter Wayland and AT-SPI dependencies
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             libxdo-dev libasound2-dev libx11-dev libxkbcommon-dev libssl-dev \
-            gnome-shell at-spi2-core python3-gi gir1.2-gtk-3.0 dbus-x11 \
+            mutter at-spi2-core python3-gi gir1.2-gtk-3.0 dbus-x11 \
             libglib2.0-bin libgl1-mesa-dri wl-clipboard
       - name: Build Linux insertion example
         run: cargo build --locked -p cadence-desktop --example insert_linux

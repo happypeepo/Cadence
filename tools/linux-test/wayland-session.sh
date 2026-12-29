@@ -95,9 +95,17 @@ if launcher=$(find_daemon /usr/libexec/at-spi-bus-launcher /usr/lib/at-spi2-core
     pids+=("$!")
 fi
 
-gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x800 >"$shell_log" 2>&1 &
-shell_pid=$!
-pids+=("$shell_pid")
+compositor="mutter"
+if command -v mutter >/dev/null 2>&1; then
+    mutter --headless --wayland --no-x11 --virtual-monitor 1280x800 >"$shell_log" 2>&1 &
+    shell_pid=$!
+    pids+=("$shell_pid")
+else
+    compositor="gnome-shell"
+    gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x800 >"$shell_log" 2>&1 &
+    shell_pid=$!
+    pids+=("$shell_pid")
+fi
 
 # Wait for the AT-SPI bus and explicitly enable accessibility status.
 a11y_addr=""
@@ -123,37 +131,46 @@ fi
 ready=0
 for _ in $(seq 60); do
     if ! kill -0 "$shell_pid" 2>/dev/null; then
-        echo "wayland-session: gnome-shell exited prematurely:" >&2
+        echo "wayland-session: $compositor exited prematurely:" >&2
         tail -n 30 "$shell_log" >&2 || true
         exit 1
     fi
-    if [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && \
-       grep -q "GNOME Shell started" "$shell_log" 2>/dev/null && \
-       gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell \
-         -m org.freedesktop.DBus.Properties.Get org.gnome.Shell OverviewActive >/dev/null 2>&1; then
-        ready=1
-        break
+    if [ -S "$XDG_RUNTIME_DIR/wayland-0" ]; then
+        if [ "$compositor" = "mutter" ]; then
+            if gdbus introspect --session -d org.gnome.Mutter.RemoteDesktop \
+                -o /org/gnome/Mutter/RemoteDesktop >/dev/null 2>&1; then
+                ready=1
+                break
+            fi
+        elif grep -q "GNOME Shell started" "$shell_log" 2>/dev/null && \
+           gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell \
+             -m org.freedesktop.DBus.Properties.Get org.gnome.Shell OverviewActive >/dev/null 2>&1; then
+            ready=1
+            break
+        fi
     fi
     sleep 0.25
 done
 
 if [ "$ready" -ne 1 ]; then
-    echo "wayland-session: timed out waiting for headless gnome-shell:" >&2
+    echo "wayland-session: timed out waiting for headless $compositor:" >&2
     tail -n 30 "$shell_log" >&2 || true
     exit 1
 fi
 
-# Exit GNOME Overview (retrying past startup animation) so app windows receive focus.
-for _ in $(seq 12); do
-    gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell \
-        -m org.freedesktop.DBus.Properties.Set org.gnome.Shell OverviewActive '<false>' >/dev/null 2>&1 || true
-    overview=$(gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell \
-        -m org.freedesktop.DBus.Properties.Get org.gnome.Shell OverviewActive 2>/dev/null || true)
-    if [[ "$overview" == *false* ]]; then
-        break
-    fi
-    sleep 0.25
-done
+if [ "$compositor" = "gnome-shell" ]; then
+    # Exit GNOME Overview (retrying past startup animation) so app windows receive focus.
+    for _ in $(seq 12); do
+        gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell \
+            -m org.freedesktop.DBus.Properties.Set org.gnome.Shell OverviewActive '<false>' >/dev/null 2>&1 || true
+        overview=$(gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell \
+            -m org.freedesktop.DBus.Properties.Get org.gnome.Shell OverviewActive 2>/dev/null || true)
+        if [[ "$overview" == *false* ]]; then
+            break
+        fi
+        sleep 0.25
+    done
+fi
 
 export WAYLAND_DISPLAY=wayland-0
 export XDG_SESSION_TYPE=wayland

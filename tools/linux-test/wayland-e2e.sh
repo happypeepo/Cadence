@@ -52,27 +52,30 @@ def focus_via_mutter():
         import time
         from gi.repository import Gio
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        # Dismiss GNOME Shell Overview after startup finishes so the GTK window can take focus.
-        for _ in range(10):
-            bus.call_sync(
-                "org.gnome.Shell",
-                "/org/gnome/Shell",
-                "org.freedesktop.DBus.Properties",
-                "Set",
-                GLib.Variant("(ssv)", ("org.gnome.Shell", "OverviewActive", GLib.Variant("b", False))),
-                None, Gio.DBusCallFlags.NONE, 2000, None,
-            )
-            (ov,) = bus.call_sync(
-                "org.gnome.Shell",
-                "/org/gnome/Shell",
-                "org.freedesktop.DBus.Properties",
-                "Get",
-                GLib.Variant("(ss)", ("org.gnome.Shell", "OverviewActive")),
-                None, Gio.DBusCallFlags.NONE, 2000, None,
-            ).unpack()
-            if not ov:
-                break
-            time.sleep(0.15)
+        # Dismiss GNOME Shell Overview when running under gnome-shell (no-op under standalone mutter).
+        try:
+            for _ in range(10):
+                bus.call_sync(
+                    "org.gnome.Shell",
+                    "/org/gnome/Shell",
+                    "org.freedesktop.DBus.Properties",
+                    "Set",
+                    GLib.Variant("(ssv)", ("org.gnome.Shell", "OverviewActive", GLib.Variant("b", False))),
+                    None, Gio.DBusCallFlags.NONE, 2000, None,
+                )
+                (ov,) = bus.call_sync(
+                    "org.gnome.Shell",
+                    "/org/gnome/Shell",
+                    "org.freedesktop.DBus.Properties",
+                    "Get",
+                    GLib.Variant("(ss)", ("org.gnome.Shell", "OverviewActive")),
+                    None, Gio.DBusCallFlags.NONE, 2000, None,
+                ).unpack()
+                if not ov:
+                    break
+                time.sleep(0.15)
+        except Exception:
+            pass
         (session_path,) = bus.call_sync(
             "org.gnome.Mutter.RemoteDesktop",
             "/org/gnome/Mutter/RemoteDesktop",
