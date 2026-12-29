@@ -817,6 +817,7 @@ pub struct ManagerState {
     sleeping: AtomicBool,
     last_used: Mutex<Instant>,
     idle_timeout: Mutex<Option<Duration>>,
+    battery_throttling: AtomicBool,
     watchdog_stop: (Mutex<bool>, Condvar),
 }
 
@@ -909,6 +910,7 @@ impl EngineManager {
             sleeping: AtomicBool::new(false),
             last_used: Mutex::new(Instant::now()),
             idle_timeout: Mutex::new(None),
+            battery_throttling: AtomicBool::new(false),
             watchdog_stop: (Mutex::new(false), Condvar::new()),
         });
         let bg = state.clone();
@@ -942,6 +944,20 @@ impl ManagerState {
     pub fn set_idle_timeout(&self, timeout: Option<Duration>) {
         *self.idle_timeout.lock().unwrap() = timeout;
         self.watchdog_stop.1.notify_all();
+    }
+
+    pub fn set_battery_throttling(&self, enabled: bool) {
+        self.battery_throttling.store(enabled, Ordering::Relaxed);
+        self.watchdog_stop.1.notify_all();
+    }
+
+    fn effective_idle_timeout(&self) -> Option<Duration> {
+        let base = *self.idle_timeout.lock().unwrap();
+        let throttle = self.battery_throttling.load(Ordering::Relaxed);
+        if !throttle {
+            return base;
+        }
+        effective_idle_timeout_for(base, true, crate::power::current_power_source())
     }
 
     pub fn is_sleeping(&self) -> bool {
@@ -1066,14 +1082,17 @@ impl ManagerState {
 
     /// Shuts down the active engine host after `idle_timeout` to free GPU/RAM while keeping `last_spec` for pre-wake.
     pub fn sleep_if_idle(&self) -> bool {
-        let Some(timeout) = *self.idle_timeout.lock().unwrap() else {
+        if self.current.lock().unwrap().is_none() {
+            return false;
+        }
+        let Some(timeout) = self.effective_idle_timeout() else {
             return false;
         };
         if self.last_used.lock().unwrap().elapsed() < timeout {
             return false;
         }
         let _guard = self.swap_lock.lock().unwrap();
-        let Some(timeout) = *self.idle_timeout.lock().unwrap() else {
+        let Some(timeout) = self.effective_idle_timeout() else {
             return false;
         };
         if self.last_used.lock().unwrap().elapsed() < timeout {
@@ -1200,6 +1219,21 @@ impl Drop for EngineManager {
     }
 }
 
+fn effective_idle_timeout_for(
+    base: Option<Duration>,
+    battery_throttling: bool,
+    source: crate::power::PowerSource,
+) -> Option<Duration> {
+    let base = base?;
+    if !battery_throttling || base.as_secs() == 0 {
+        return Some(base);
+    }
+    Some(Duration::from_secs(crate::power::effective_idle_sleep_secs(
+        base.as_secs(),
+        source,
+    )))
+}
+
 fn retire_slot(slot: Arc<HostSlot>) {
     {
         let mut n = slot.inflight.lock().unwrap();
@@ -1221,7 +1255,39 @@ mod tests {
     #[test]
     fn reads_the_repo_manifest_in_file_order() {
         let ids: Vec<String> = manifest(&root().join("models.toml")).unwrap().into_iter().map(|e| e.id).collect();
-        assert_eq!(ids, ["apple-speech", "nano-q3", "nano-q4-gguf", "nano-q4-python"]);
+        assert_eq!(
+            ids,
+            [
+                "apple-speech",
+                "nano-q3",
+                "nano-q4-gguf",
+                "nano-q4-python",
+                "whisper-large-v3-turbo-gguf",
+                "parakeet-v3-gguf",
+            ]
+        );
+    }
+
+    #[test]
+    fn effective_idle_timeout_respects_battery_throttling() {
+        use crate::power::PowerSource;
+        let base = Some(Duration::from_secs(300));
+        assert_eq!(
+            effective_idle_timeout_for(base, true, PowerSource::Battery),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(
+            effective_idle_timeout_for(base, false, PowerSource::Battery),
+            Some(Duration::from_secs(300))
+        );
+        assert_eq!(
+            effective_idle_timeout_for(base, true, PowerSource::Ac),
+            Some(Duration::from_secs(300))
+        );
+        assert_eq!(
+            effective_idle_timeout_for(None, true, PowerSource::Battery),
+            None
+        );
     }
 
     #[test]

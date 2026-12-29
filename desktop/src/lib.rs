@@ -641,6 +641,10 @@ pub struct Cadence {
     pub snippet_trigger_input: String,
     pub snippet_body_input: String,
     pub workspace_vocab_name: Option<String>,
+    repo_context: repo_context::RepoContextCache,
+    auto_repo_overlay_active: bool,
+    intent_classifier: intent::HybridIntentClassifier,
+    pending_confirmation: Option<intent::PendingConfirmation>,
     pub playing_clip_id: Option<String>,
     pub retranscribing_id: Option<String>,
     pub ipc_socket_path: PathBuf,
@@ -764,6 +768,9 @@ impl Cadence {
         let manager = Arc::new(EngineManager::new(None, Duration::from_secs(120)));
         manager.set_whisper_mode(settings.whisper_mode);
         manager.set_idle_timeout(idle_sleep_duration(settings.engine_idle_sleep_secs));
+        manager.set_battery_throttling(settings.battery_throttling);
+        let intent_classifier =
+            intent::HybridIntentClassifier::load_or_lexical(&paths().models, &dir);
         Self {
             settings,
             settings_path,
@@ -806,6 +813,10 @@ impl Cadence {
             snippet_trigger_input: String::new(),
             snippet_body_input: String::new(),
             workspace_vocab_name: None,
+            repo_context: repo_context::RepoContextCache::default(),
+            auto_repo_overlay_active: false,
+            intent_classifier,
+            pending_confirmation: None,
             playing_clip_id: None,
             retranscribing_id: None,
             ipc_socket_path,
@@ -1500,8 +1511,19 @@ impl Cadence {
         let whisper_changed = new.whisper_mode != self.settings.whisper_mode;
         let profile_changed = new.endpoint_profile != self.settings.endpoint_profile;
         let idle_sleep_changed = new.engine_idle_sleep_secs != self.settings.engine_idle_sleep_secs;
+        let battery_throttling_changed = new.battery_throttling != self.settings.battery_throttling;
 
         self.settings = new;
+        if !self.settings.commands && !self.settings.natural_commands {
+            self.pending_confirmation = None;
+        }
+        if !self.settings.auto_repo_context
+            && self.auto_repo_overlay_active
+            && self.workspace_vocab_name.is_none()
+        {
+            self.dictionary.clear_workspace_overlay();
+            self.auto_repo_overlay_active = false;
+        }
         if retention_changed {
             if let Some(store) = &self.history { store.lock().unwrap().invalidate_clip_writes(); }
             self.invalidate_retry();
@@ -1518,6 +1540,9 @@ impl Cadence {
         self.manager.set_whisper_mode(self.settings.whisper_mode);
         if idle_sleep_changed {
             self.manager.set_idle_timeout(idle_sleep_duration(self.settings.engine_idle_sleep_secs));
+        }
+        if battery_throttling_changed {
+            self.manager.set_battery_throttling(self.settings.battery_throttling);
         }
         if engine_changed {
             let swap_from = match &self.engine {
@@ -1568,6 +1593,8 @@ impl Cadence {
         if let Some(active) = &self.active_note {
             if let Some(w) = &active.workers {
                 w.shot_signal.set_sensitivity(self.settings.notetaker_sensitivity);
+                w.shot_signal
+                    .set_battery_throttling(self.settings.battery_throttling);
             }
         }
         self.refresh_privacy_state();
@@ -1818,6 +1845,7 @@ impl Cadence {
             self.settings.notetaker_audio_apps.clone(),
             self.settings.notetaker_diarize,
             self.settings.notetaker_sensitivity,
+            self.settings.battery_throttling,
             self.manager.clone(),
             capturer,
             send_arc,
@@ -2699,6 +2727,7 @@ impl Cadence {
                 let count = mapped.len();
                 self.dictionary.set_workspace_overlay(mapped);
                 self.workspace_vocab_name = if count == 0 { None } else { Some(workspace.clone()) };
+                self.auto_repo_overlay_active = false;
                 Ok(json!({ "ok": true, "workspace": workspace, "rules": count }))
             }
             IpcMethod::ListSnippets => {
@@ -3986,7 +4015,7 @@ mod tests {
             style: Default::default(), started: Instant::now(), stopped: None, closed_ms: None,
             id, stage, source: UtteranceSource::Mcp, language: None,
             engine: "nano-q3".into(), output: Output::ReturnOnly,
-            retain: false, audio: false, reply: None, expires: None, control: None, stop: None,
+            retain: false, audio: false, privacy_hit: None, reply: None, expires: None, control: None, stop: None,
         }
     }
 

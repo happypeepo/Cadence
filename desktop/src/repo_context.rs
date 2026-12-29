@@ -1247,6 +1247,7 @@ mod tests {
             app_id: Some("com.todesktop.230313mzl4w4u92".into()),
             app_name: Some("Cursor".into()),
             window_title: Some("● session.rs — cadence — Cursor".into()),
+            is_secure_field: false,
         };
         let hint = parse_window_context(&cursor, Some(&home)).unwrap();
         assert_eq!(hint.editor, Some(EditorKind::VsCodeFamily));
@@ -1257,6 +1258,7 @@ mod tests {
             app_id: Some("dev.zed.Zed".into()),
             app_name: Some("Zed".into()),
             window_title: Some("cadence — lib.rs".into()),
+            is_secure_field: false,
         };
         let hint = parse_window_context(&zed, Some(&home)).unwrap();
         assert_eq!(hint.editor, Some(EditorKind::Zed));
@@ -1267,6 +1269,7 @@ mod tests {
             app_id: Some("com.mitchellh.ghostty".into()),
             app_name: Some("Ghostty".into()),
             window_title: Some("alice@mac: ~/Desktop/Projects/cadence".into()),
+            is_secure_field: false,
         };
         let hint = parse_window_context(&ghostty, Some(&home)).unwrap();
         assert_eq!(hint.editor, Some(EditorKind::Terminal));
@@ -1279,6 +1282,7 @@ mod tests {
             app_id: Some("com.neovide.neovide".into()),
             app_name: Some("Neovide".into()),
             window_title: Some("repo_context.rs (~/Desktop/Projects/cadence/desktop/src) - NVIM".into()),
+            is_secure_field: false,
         };
         let hint = parse_window_context(&nvim, Some(&home)).unwrap();
         assert_eq!(hint.editor, Some(EditorKind::Neovim));
@@ -1291,6 +1295,7 @@ mod tests {
             app_id: Some("com.microsoft.VSCode".into()),
             app_name: Some("Code".into()),
             window_title: Some("[SSH: prod] main.rs — backend — Visual Studio Code".into()),
+            is_secure_field: false,
         };
         assert!(parse_window_context(&ssh, Some(&home)).is_none());
     }
@@ -1437,6 +1442,7 @@ mod tests {
             app_id: Some("com.microsoft.VSCode".into()),
             app_name: Some("Visual Studio Code".into()),
             window_title: Some("alpha_engine.rs — alpha-repo — Visual Studio Code".into()),
+            is_secure_field: false,
         };
         let r1 = cache.refresh_at(Some(&app_a), None, t0).unwrap();
         assert!(!r1.from_cache);
@@ -1462,6 +1468,7 @@ mod tests {
             app_id: Some("com.mitchellh.ghostty".into()),
             app_name: Some("Ghostty".into()),
             window_title: Some(format!("zsh — {}", repo_b.display())),
+            is_secure_field: false,
         };
         let r3 = cache.refresh_at(Some(&app_b), None, t0 + Duration::from_secs(2)).unwrap();
         assert!(!r3.from_cache);

@@ -34,6 +34,7 @@ pub(super) struct Session {
     pub output: Output,
     pub retain: bool,
     pub audio: bool,
+    pub privacy_hit: Option<privacy::PrivacyMatch>,
     pub reply: Option<IpcResponder>,
     pub expires: Option<Instant>,
     pub control: Option<capture::CaptureControl>,
@@ -133,6 +134,7 @@ impl Cadence {
                 .clone()
                 .unwrap_or_else(|| self.settings.engine.clone()),
             audio: retain && self.settings.audio_retention != AudioRetention::Off,
+            privacy_hit: privacy_hit.clone(),
             reply: None,
             expires: None,
             control: None,
@@ -140,6 +142,7 @@ impl Cadence {
         });
         self.words.clear();
         self.note = privacy_hit
+            .as_ref()
             .map(|m| format!("Privacy mode ({}): history skipped.", m.app_label))
             .or_else(|| self.hotkey_error.clone());
         self.esc_enabled.store(true, Ordering::Relaxed);
@@ -148,12 +151,32 @@ impl Cadence {
         crate::draw::discard_captures(&mut self.last_draw_captures);
         self.sync_draw_dock();
         self.show_indicator(Phase::Recording);
-        let vocab = if self.settings.dictionary {
+        if self.settings.dictionary {
             self.dictionary.reload_if_changed();
+        }
+        let mut auto_repo_terms = Vec::new();
+        if self.settings.auto_repo_context && privacy_hit.is_none() {
+            let focused = privacy::focused_app_info();
+            if let Some(res) = self.repo_context.refresh_for_focused_app(focused.as_ref(), None) {
+                if self.settings.dictionary && self.workspace_vocab_name.is_none() {
+                    self.dictionary.set_workspace_overlay(res.context.rules);
+                    self.auto_repo_overlay_active = true;
+                }
+                auto_repo_terms = res.context.terms;
+            } else if self.auto_repo_overlay_active && self.workspace_vocab_name.is_none() {
+                self.dictionary.clear_workspace_overlay();
+                self.auto_repo_overlay_active = false;
+            }
+        } else if self.auto_repo_overlay_active && self.workspace_vocab_name.is_none() {
+            self.dictionary.clear_workspace_overlay();
+            self.auto_repo_overlay_active = false;
+        }
+        let base_vocab = if self.settings.dictionary {
             self.dictionary.bias_terms(64)
         } else {
             Vec::new()
         };
+        let vocab = merge_vocab_hints(base_vocab, &auto_repo_terms, 64);
         self.manager.set_vocabulary_hints(vocab);
         let manager = self.manager.clone();
         std::thread::spawn(move || manager.warm());
@@ -276,6 +299,7 @@ impl Cadence {
 
     pub fn cancel_dictation(&mut self) {
         self.pressed_at = None;
+        self.pending_confirmation = None;
         self.close_draw_overlay();
         self.draw_session.clear();
         let Some(s) = &mut self.session else { return };
@@ -372,6 +396,25 @@ impl Cadence {
         }
     }
 
+    fn execute_command(&mut self, cmd: Command) -> bool {
+        match cmd {
+            Command::StopListening => {
+                let mut next = self.settings.clone();
+                next.wake_word = false;
+                self.apply(next);
+                true
+            }
+            Command::SwitchLanguage(lang) if self.speech.check(lang.as_deref()).is_ok() => {
+                let mut next = self.settings.clone();
+                next.language = lang;
+                self.apply(next);
+                true
+            }
+            // Never synthesize Return, Undo, deletion or selection keystrokes.
+            _ => false,
+        }
+    }
+
     pub(super) fn complete(&mut self, id: u64, result: Result<(Last, Option<Vec<f32>>), String>) {
         if !self.owns(id) {
             return;
@@ -420,28 +463,63 @@ impl Cadence {
         let external = s.external();
         let local = !external && matches!(s.output, Output::Insert(_));
         let empty = last.text.trim().is_empty();
-        if !empty && local && self.settings.commands {
-            match commands::parse_with_options(
+        if !empty && local && (self.settings.commands || self.settings.natural_commands) {
+            if self.settings.natural_commands {
+                if let Some(pending) = self.pending_confirmation.take() {
+                    match pending.handle_reply(&last.text, s.language.as_deref(), Instant::now()) {
+                        intent::ConfirmationOutcome::Confirmed(cmd) => {
+                            if !self.execute_command(cmd.clone()) {
+                                self.note = Some(format!(
+                                    "Confirmed {}; keystroke synthesis is disabled.",
+                                    commands::label(&cmd)
+                                ));
+                                self.notch_message("Confirmed");
+                            }
+                            command = true;
+                        }
+                        intent::ConfirmationOutcome::Cancelled => {
+                            self.notch_message("Cancelled");
+                            self.note = Some("Cancelled pending command.".into());
+                            command = true;
+                        }
+                        intent::ConfirmationOutcome::Expired
+                        | intent::ConfirmationOutcome::Unrelated => {}
+                    }
+                }
+                if !command {
+                    let gate = intent::ConfidenceGate::default();
+                    if let Some(decision) = commands::parse_with_intent(
+                        &last.text,
+                        s.language.as_deref(),
+                        &self.settings.custom_commands,
+                        Some(&self.intent_classifier),
+                        &gate,
+                    ) {
+                        match decision.verdict {
+                            intent::Verdict::Act => {
+                                command = self.execute_command(decision.command);
+                            }
+                            intent::Verdict::Confirm => {
+                                if let Some(pending) = decision
+                                    .into_pending(Instant::now(), intent::DEFAULT_CONFIRM_TTL)
+                                {
+                                    let prompt = pending.prompt_text();
+                                    self.notch_message(&prompt);
+                                    self.note = Some(prompt);
+                                    self.pending_confirmation = Some(pending);
+                                    command = true;
+                                }
+                            }
+                            intent::Verdict::Drop => {}
+                        }
+                    }
+                }
+            } else if let Some(cmd) = commands::parse_with_options(
                 &last.text,
                 s.language.as_deref(),
                 &self.settings.custom_commands,
             ) {
-                Some(Command::StopListening) => {
-                    let mut next = self.settings.clone();
-                    next.wake_word = false;
-                    self.apply(next);
-                    command = true;
-                }
-                Some(Command::SwitchLanguage(lang))
-                    if self.speech.check(lang.as_deref()).is_ok() =>
-                {
-                    let mut next = self.settings.clone();
-                    next.language = lang;
-                    self.apply(next);
-                    command = true;
-                }
-                // Never synthesize Return, Undo, deletion or selection keystrokes.
-                _ => {}
+                command = self.execute_command(cmd);
             }
         }
         let mut clean = local && !empty && !command
@@ -484,6 +562,16 @@ impl Cadence {
         }
         if clean && allow_delivery {
             apply_style_safely(&mut last.text, s.style, pre_dev.as_deref());
+        }
+        let completion_privacy = privacy::check_focused_app(&self.settings);
+        if local && !empty && !command && allow_delivery && self.settings.llm_modes.enabled {
+            let privacy_hit = s.privacy_hit.as_ref().or(completion_privacy.as_ref());
+            let outcome =
+                llm_modes::rewrite_or_fallback(&last.text, &self.settings.llm_modes, privacy_hit);
+            last.text = outcome.text;
+            if let Some(warning) = outcome.warning {
+                self.note = Some(warning);
+            }
         }
         let delivery_start = Instant::now();
         let previous_outcome = self.outcome;
@@ -532,7 +620,6 @@ impl Cadence {
                 "engine_ms": last.engine_ms, "stop_to_text_ms": last.stop_to_text_ms, "outcome": self.outcome
             })));
         }
-        let completion_privacy = privacy::check_focused_app(&self.settings);
         if !empty && s.retain && completion_privacy.is_none() {
             self.record_history(
                 &last,
@@ -566,6 +653,33 @@ impl Cadence {
             self.last = Some(last);
         }
     }
+}
+
+fn merge_vocab_hints(mut base: Vec<String>, extra: &[String], max_terms: usize) -> Vec<String> {
+    const MAX_TERM_CHARS: usize = 48;
+    let limit = max_terms.min(64);
+    if base.len() >= limit {
+        base.truncate(limit);
+        return base;
+    }
+    let mut seen: std::collections::HashSet<String> =
+        base.iter().map(|t| t.to_lowercase()).collect();
+    for raw in extra {
+        let term = raw.trim();
+        if term.is_empty()
+            || term.chars().count() > MAX_TERM_CHARS
+            || term.chars().any(char::is_control)
+        {
+            continue;
+        }
+        if seen.insert(term.to_lowercase()) {
+            base.push(term.to_string());
+            if base.len() >= limit {
+                break;
+            }
+        }
+    }
+    base
 }
 
 fn apply_pre_dictionary(
@@ -805,5 +919,64 @@ mod tests {
             resolve_profile_style(&profiles, Some("   "), writing::Style::Lowercase),
             writing::Style::Lowercase
         );
+    }
+
+    #[test]
+    fn merge_vocab_hints_deduplicates_and_caps_terms() {
+        let base = vec!["Cadence".to_string(), "mlx".to_string()];
+        let extra = vec![
+            "cadence".to_string(),
+            "RepoContextCache".to_string(),
+            "   ".to_string(),
+            "bad\nterm".to_string(),
+            "x".repeat(49),
+        ];
+        assert_eq!(
+            merge_vocab_hints(base, &extra, 64),
+            vec!["Cadence", "mlx", "RepoContextCache"]
+        );
+    }
+
+    #[test]
+    fn natural_commands_require_confirmation_for_destructive_intents() {
+        let mut app = Cadence::new();
+        app.settings.commands = true;
+        app.settings.natural_commands = true;
+
+        let make_last = |text: &str| Last {
+            text: text.into(),
+            raw_text: text.into(),
+            audio_s: 1.0,
+            engine_ms: 10.0,
+            stop_to_text_ms: 20.0,
+            tail_ms: 0.0,
+            segments: 1,
+        };
+
+        let id1 = app.admit(UtteranceSource::Hotkey, Some("en".into()), Output::Insert(None));
+        app.complete(id1, Ok((make_last("please send this"), None)));
+        assert_eq!(app.outcome, "command");
+        assert!(matches!(
+            app.pending_confirmation.as_ref().map(|p| &p.command),
+            Some(Command::Send)
+        ));
+
+        let id2 = app.admit(UtteranceSource::Hotkey, Some("en".into()), Output::Insert(None));
+        app.complete(id2, Ok((make_last("cancel"), None)));
+        assert_eq!(app.outcome, "command");
+        assert!(app.pending_confirmation.is_none());
+
+        let id3 = app.admit(UtteranceSource::Hotkey, Some("en".into()), Output::Insert(None));
+        app.complete(id3, Ok((make_last("delete that"), None)));
+        assert_eq!(app.outcome, "command");
+        assert!(matches!(
+            app.pending_confirmation.as_ref().map(|p| &p.command),
+            Some(Command::DeleteThat)
+        ));
+
+        let id4 = app.admit(UtteranceSource::Hotkey, Some("en".into()), Output::Insert(None));
+        app.complete(id4, Ok((make_last("confirm"), None)));
+        assert_eq!(app.outcome, "command");
+        assert!(app.pending_confirmation.is_none());
     }
 }

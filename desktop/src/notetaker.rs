@@ -790,6 +790,7 @@ struct ShotControlState {
     privacy_paused: bool,
     sensitivity: CaptureSensitivity,
     manual_pending: bool,
+    battery_throttling: bool,
 }
 
 impl ShotSignal {
@@ -801,8 +802,17 @@ impl ShotSignal {
                 privacy_paused: false,
                 sensitivity,
                 manual_pending: false,
+                battery_throttling: true,
             }),
             cvar: Condvar::new(),
+        }
+    }
+
+    pub fn set_battery_throttling(&self, enabled: bool) {
+        let mut st = self.state.lock().unwrap();
+        if st.battery_throttling != enabled {
+            st.battery_throttling = enabled;
+            self.cvar.notify_all();
         }
     }
 
@@ -904,6 +914,7 @@ pub(crate) fn start_notetaker_workers(
     audio_apps: Vec<String>,
     diarize: bool,
     sensitivity: CaptureSensitivity,
+    battery_throttling: bool,
     manager: Arc<EngineManager>,
     capturer: Arc<dyn ScreenCapturer>,
     send: Arc<dyn Fn(Msg) + Send + Sync>,
@@ -911,6 +922,7 @@ pub(crate) fn start_notetaker_workers(
     let control = capture::CaptureControl::default();
     let (stop_audio, stop_rx) = channel();
     let shot_signal = Arc::new(ShotSignal::new(auto_screenshots, sensitivity));
+    shot_signal.set_battery_throttling(battery_throttling);
     let privacy_paused = Arc::new(AtomicBool::new(false));
     let started_at = Instant::now();
 
@@ -1372,6 +1384,20 @@ fn run_notetaker_audio(
     }
 }
 
+fn effective_shot_poll_ms(
+    waiting_to_settle: bool,
+    battery_throttling: bool,
+    source: crate::power::PowerSource,
+) -> u64 {
+    if waiting_to_settle {
+        SETTLE_POLL_MS
+    } else if battery_throttling {
+        crate::power::effective_notetaker_poll_ms(NORMAL_POLL_MS, source)
+    } else {
+        NORMAL_POLL_MS
+    }
+}
+
 fn run_notetaker_shots(
     session_id: u64,
     started_at: Instant,
@@ -1395,11 +1421,11 @@ fn run_notetaker_shots(
             if st.privacy_paused || (!st.manual_pending && !st.auto_enabled) {
                 st = signal.cvar.wait(st).unwrap();
             } else if !st.manual_pending && !(first_auto && st.auto_enabled) {
-                let wait_ms = if detector.is_waiting_to_settle() {
-                    SETTLE_POLL_MS
-                } else {
-                    NORMAL_POLL_MS
-                };
+                let wait_ms = effective_shot_poll_ms(
+                    detector.is_waiting_to_settle(),
+                    st.battery_throttling,
+                    crate::power::current_power_source(),
+                );
                 let (guard, _) = signal
                     .cvar
                     .wait_timeout(st, Duration::from_millis(wait_ms))
@@ -1689,6 +1715,23 @@ mod tests {
         assert!(matches!(second, Msg::NoteShotCaptured(42, ref s, _) if s.trigger == ShotTrigger::Manual));
         signal.stop();
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn shot_poll_interval_throttles_on_battery_when_enabled() {
+        use crate::power::PowerSource;
+        assert_eq!(
+            effective_shot_poll_ms(false, true, PowerSource::Battery),
+            crate::power::effective_notetaker_poll_ms(NORMAL_POLL_MS, PowerSource::Battery)
+        );
+        assert_eq!(
+            effective_shot_poll_ms(false, false, PowerSource::Battery),
+            NORMAL_POLL_MS
+        );
+        assert_eq!(
+            effective_shot_poll_ms(true, true, PowerSource::Battery),
+            SETTLE_POLL_MS
+        );
     }
 
     #[test]

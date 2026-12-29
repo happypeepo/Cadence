@@ -86,6 +86,13 @@ pub struct Settings {
     pub privacy_block_private_windows: bool,
     pub privacy_blacklist: Vec<String>,
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub llm_modes: crate::llm_modes::LlmConfig,
+    #[serde(default)]
+    pub auto_repo_context: bool,
+    #[serde(default)]
+    pub natural_commands: bool,
+    pub battery_throttling: bool,
 }
 
 impl Default for Settings {
@@ -151,6 +158,10 @@ impl Default for Settings {
             privacy_block_private_windows: true,
             privacy_blacklist: Vec::new(),
             auto_check_updates: false,
+            llm_modes: crate::llm_modes::LlmConfig::default(),
+            auto_repo_context: false,
+            natural_commands: false,
+            battery_throttling: true,
         }
     }
 }
@@ -293,6 +304,9 @@ impl Settings {
             safe.notetaker_audio_mode = crate::system_audio::NotetakerAudioMode::MicOnly;
         }
         safe.allow_notes_read &= self.allow_notes_read;
+        safe.llm_modes.enabled &= self.llm_modes.enabled;
+        safe.auto_repo_context &= self.auto_repo_context;
+        safe.natural_commands &= self.natural_commands;
         if self.audio_retention.duration() < old.audio_retention.duration() {
             safe.audio_retention = self.audio_retention;
         }
@@ -423,6 +437,10 @@ mod tests {
         assert!(defaults.privacy_blacklist_enabled && defaults.privacy_block_private_windows);
         assert!(defaults.privacy_blacklist.is_empty());
         assert!(!defaults.auto_check_updates);
+        assert!(!defaults.llm_modes.enabled);
+        assert!(!defaults.auto_repo_context);
+        assert!(!defaults.natural_commands);
+        assert!(defaults.battery_throttling);
         assert_eq!(defaults.draw_hotkey, "Control+Alt+KeyD");
         assert!(defaults.notetaker_auto_screenshots);
         assert!(defaults.dictionary && defaults.sound_cues);
@@ -697,5 +715,28 @@ mod tests {
         s.notetaker_diarize = true;
         let loaded = Settings::parse(&serde_json::to_vec(&s).unwrap()).unwrap();
         assert!(loaded.notetaker_diarize);
+    }
+
+    #[test]
+    fn v04_opt_in_settings_defaults_and_revocation() {
+        let minimal = Settings::parse(br#"{"schema_version":1}"#).unwrap();
+        assert!(!minimal.llm_modes.enabled);
+        assert!(!minimal.auto_repo_context);
+        assert!(!minimal.natural_commands);
+        assert!(minimal.battery_throttling);
+
+        let mut old = Settings::default();
+        old.llm_modes.enabled = true;
+        old.auto_repo_context = true;
+        old.natural_commands = false;
+
+        let mut attempted = old.clone();
+        attempted.llm_modes.enabled = false;
+        attempted.auto_repo_context = false;
+        attempted.natural_commands = true;
+        attempted.restrict_after_save_failure(&old);
+        assert!(!attempted.llm_modes.enabled);
+        assert!(!attempted.auto_repo_context);
+        assert!(!attempted.natural_commands);
     }
 }
