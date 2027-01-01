@@ -78,7 +78,7 @@ export default function Threshold() {
         <Stream as="h2" id="rivals" text="Next to the others." />
         <Charts />
         <Table rows={9} />
-        <p>Others do more in places, such as phone apps and meeting notes. Checked on 16 December 2026. A dash means we couldn’t confirm it. <Link className={css.quiet} href="/performance/#apps">See the full comparison</Link></p>
+        <p>Others do more in places, such as phone apps. Cadence reflects v0.4.0; other apps checked on 16 December 2026. A dash means we couldn’t confirm it. <Link className={css.quiet} href="/performance/#apps">See the full comparison</Link></p>
       </section>
       <div className={css.pair}>
         <section aria-labelledby="private">
@@ -109,7 +109,7 @@ export default function Threshold() {
           {d.phone && <SendLink className={css.primary} />}
           <ul>{d.list.map((b) => <li key={b.name} data-mine={b.mine || undefined}><a href={b.href}><b>{b.name}</b><span>{b.note}</span><span>{b.size}</span></a></li>)}</ul>
           <p>Both Mac options are the same app, made for Apple silicon. You choose the speech on the app’s home screen, under Speech engine. Apple’s may also ask macOS to fetch a language.</p>
-          <p>An early release, most thoroughly tested on the Mac. Your computer may ask you to confirm the first time you open it. On Windows and Linux, you copy your text across yourself.</p>
+          <p>An early release, most thoroughly tested on the Mac. Your computer may ask you to confirm the first time you open it. On Mac and Linux Wayland, Cadence verifies the text box before inserting and blocks password fields everywhere; otherwise copy your text across.</p>
         </div>
       </section>
     </Shell>

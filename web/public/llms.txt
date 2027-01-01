@@ -2,7 +2,7 @@
 
 > Cadence is local voice dictation for Apple Silicon macOS, Windows x64 and Linux x64. It also runs in the browser with Rust WebAssembly and Cohere Transcribe Nano. Cadence is source-available under PolyForm Noncommercial 1.0.0. Commercial use requires separate permission.
 
-Hold Alt + Space (Option + Space on Mac) or opt into wake listening. Recognition works offline once the required files are installed. Mac uses verified field insertion where possible. Use Copy for other targets. The v0.2.1 public preview has wider testing on Apple Silicon. Native Windows and Linux microphone and delivery testing is pending.
+Hold Option + Space on Mac, Alt + Space on Windows, or Ctrl + Alt + Space on Linux, or opt into wake listening. Recognition works offline once the required files are installed. Cadence v0.4.0 includes Apple Speech (54 locales on macOS 26), Nano MLX / GGUF (plus opt-in Whisper and Parakeet GGUF catalog entries), WeSpeaker ONNX speaker diarization in Notetaker, opt-in local/BYOK LLM Modes, active-repo context, natural voice commands with a confirmation gate, verified Mac and Linux Wayland (libei) insertion with a universal password-field guard, and diagnostic CLI subcommands (`permissions`, `look`). Apple Silicon macOS is verified end-to-end; Windows and Linux pass CI harnesses with physical desktop hardware sign-off still pending.
 
 ## Product
 

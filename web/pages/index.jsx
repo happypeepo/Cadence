@@ -7,7 +7,7 @@ import { faq } from '../lib/site.mjs'
 const topics = {
   shortcuts: [
     'Hold to talk',
-    'Hold the global shortcut and speak. Release to finish, or press Esc to cancel. Switch to toggle mode for longer notes.',
+    'Hold the global shortcut (Option+Space on Mac, Alt+Space on Windows, Ctrl+Alt+Space on Linux) and speak. Release to finish, or press Esc to cancel. Switch to toggle mode for longer notes.',
   ],
   'wake word': [
     'Go hands-free',
@@ -19,7 +19,7 @@ const topics = {
   ],
   engines: [
     'Choose where speech runs',
-    'Switch hosts on Mac while the app stays open. Idle sleep releases the Nano host after five minutes by default.',
+    'Switch hosts on Mac while the app stays open — Apple Speech (54 locales), Nano MLX, or opt-in Whisper and Parakeet GGUF models. Battery-aware idle sleep releases the Nano host after five minutes by default.',
   ],
   history: [
     'Keep only what you choose',
@@ -27,12 +27,12 @@ const topics = {
   ],
   delivery: [
     'Return to the right field',
-    'On Mac, Cadence checks the original app, window, field and selection before insertion. If the target changes, or on Windows and Linux, use Copy.',
+    'On Mac and Linux Wayland (via AT-SPI and libei), Cadence checks the focused editable field before insertion and blocks password fields everywhere. If the target changes, use Copy.',
   ],
 }
 const engines = [
   ['Nano Q3 · MLX', 219, '14 languages · Mac GPU', '5.50%'],
-  ['Apple Speech', 0, '9 languages · macOS 26', '7.87%'],
+  ['Apple Speech', 0, '54 locales · macOS 26', '7.87%'],
   ['Nano Q4 · GGUF', 335, '14 languages · x64 CPU', '5.60%'],
   ['Nano Q3 · portable', 228, '14 languages · x64 CPU', 'Separate study'],
 ]

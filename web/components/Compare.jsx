@@ -9,15 +9,15 @@ const products = [
       'Local',
       'Yes',
       'Free · noncommercial',
-      'Mac ARM, Win/Linux x64',
-      'Apple, Nano MLX / GGUF',
+      'Mac ARM, Win/Linux x64 (X11 + Wayland)',
+      'Apple (54 locales), Nano MLX / GGUF, Whisper, Parakeet',
       '0 MB + OS assets or 219–335 MB',
-      '23.4 MB Mac DMG · v0.3.0',
+      '23.8 MB Mac DMG · v0.4.0',
       '~25 MB app alone',
       'Toggle + “hey cadence”',
-      'Language / stop listening',
-      'Rules, snippets, workspace',
-      'Meeting notes, CLI, MCP server',
+      '14-lang + custom, opt-in natural (gated)',
+      'Rules, snippets, active repo, MCP',
+      'Diarized notes, opt-in LLM Modes, CLI, MCP',
     ],
   ],
   [
@@ -149,8 +149,9 @@ export default function Compare() {
         </label>
       </div>
       <p>
-        Checked December 16, 2026. A dash means unverified. Local modes can keep audio on-device. Optional cloud
-        processing and connected apps have separate data policies.
+        Cadence updated for v0.4.0 (December 29, 2026); other products checked December 16, 2026. A dash means
+        unverified. Local modes can keep audio on-device. Optional cloud processing and connected apps have
+        separate data policies.
       </p>
       <div className="tablebox">
         <table className="matrix">

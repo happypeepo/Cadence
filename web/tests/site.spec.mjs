@@ -54,7 +54,7 @@ test('permission-free keyboard path and release snapshot', async ({ page }) => {
   await page.route('https://api.github.com/**', (r) => r.abort())
   await page.goto('/downloads/')
   await expect(page.locator('main')).toContainText('Bundled release snapshot')
-  await expect(page.getByRole('link', { name: /Portable Q3/ })).toHaveCount(2)
+  await expect(page.getByRole('link', { name: /^(macOS|Windows|Linux) · / })).toHaveCount(3)
   await page.goto('/playground/')
   await page.getByLabel('Transcript', { exact: true }).fill('offline note')
   await page.getByRole('button', { name: 'Clear', exact: true }).click()
@@ -70,8 +70,8 @@ test('desktop downloads, crawlable comparison and machine-readable metadata', as
   await page.goto('/')
   for (const [name, suffix] of [
     ['macOS', 'aarch64.dmg'],
-    ['Windows', 'Windows-x64.zip'],
-    ['Linux', 'Linux-x64.tar.gz'],
+    ['Windows', 'setup.exe'],
+    ['Linux', 'amd64.deb'],
   ]) {
     const link = page.getByRole('link', { name: 'Download for ' + name })
     await expect(link).toBeVisible()

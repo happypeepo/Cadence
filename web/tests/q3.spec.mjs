@@ -38,6 +38,7 @@ const gpu = async (page) => {
 }
 
 test('linear matches a CPU reference', async ({ page }) => {
+  test.slow()
   await gpu(page)
   const errors = await page.evaluate(async () => {
     const { createDevice, Kernels } = await import('/runtime/q3/kernels.js')

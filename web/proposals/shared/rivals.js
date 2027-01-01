@@ -1,4 +1,4 @@
-// Comparisons with other apps. Prices and features come from each maker's own pages, checked 16 December 2026, and match components/Compare.jsx.
+// Comparisons with other apps. Cadence reflects v0.4.0; other apps' prices and features come from each maker's own pages, checked 16 December 2026, and match components/Compare.jsx.
 // Response times are the published medians on superwhisper.com/benchmarks (Apple M4 for local models), read 16 December 2026.
 // Accuracy comes from lib/bench.json: the same recordings through each speech model.
 import bench from '../../lib/bench.json'
@@ -38,9 +38,9 @@ export const table = [
   ['Runs on', 'Mac, Windows, Linux', 'Mac, Windows, iPhone, Android', 'Mac, Windows, Linux, iPhone, Android', 'Mac, Windows, Linux', 'Mac', 'Mac'],
   ['Start by voice', '“Hey cadence”', 'Hands-free mode', 'Shortcut only', 'Shortcut only', '—', 'Shortcut only'],
   ['Your own spellings', 'Yes', 'Yes', 'Yes', 'Yes', 'Yes', 'Yes'],
-  ['Rewrites text with AI', 'On Macs with Apple Intelligence', 'Yes', 'Yes', 'Optional', 'Optional', 'Editing commands'],
+  ['Rewrites text with AI', 'Opt-in local or BYOK LLM Modes (+ Apple Intelligence)', 'Yes', 'Yes', 'Optional', 'Optional', 'Editing commands'],
   ['Screen Draw while speaking', 'Yes, local (opt-in)', 'No', 'Yes', 'No', 'No', 'No'],
-  ['Meeting notes', 'Yes, local with screenshots & system audio', '—', 'Yes', 'No', '—', 'Yes'],
+  ['Meeting notes', 'Yes, local with screenshots, system audio & speaker diarization', '—', 'Yes', 'No', '—', 'Yes'],
   ['Open source', 'Source available', '—', '—', 'Yes, MIT', 'Source available', 'Yes, Apache 2.0'],
 ]
 export const links = [

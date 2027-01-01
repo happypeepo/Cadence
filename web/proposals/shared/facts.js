@@ -49,7 +49,7 @@ export const methods = [
   ['Speed in a browser', `A different test, so don’t compare it directly with the Mac app: one ${browser.runs[0].clips[0].audio.toFixed(1)}-second sentence, run 11 times in Chromium on an M4 Mac. Median ${run('webgpu').ms} ms with WebGPU (Q3) and ${run('wasm').ms} ms with WebAssembly (Q4).`],
   ['Memory and processor', 'The speech helper only, sampled every 0.1 seconds for 3 seconds idle, 41 back-to-back transcriptions, then 3 seconds idle. The app window uses memory of its own.'],
   ['Accuracy', 'Word error rate, or character error rate for Chinese, Japanese and Korean. Whisper normalizer, 50 FLEURS recordings in each language and 100 recordings in each English set.'],
-  ['Windows and Linux', 'The portable build carries a 228 MB Q3 GGUF speech model that runs on the processor. Speed and memory here are Mac results. Testing with real Windows and Linux desktops and microphones is still under way.'],
+  ['Windows and Linux', 'The installers fetch the 335 MB Q4 GGUF model on first use, with opt-in Whisper and Parakeet GGUF entries in the catalog; the portable packager bundles a 228 MB Q3 GGUF model. Speed and memory here are Mac results. Automated CI harnesses pass on Windows and Linux; physical desktop hardware verification is still under way.'],
 ]
 export const repo = 'https://github.com/happypeepo/Cadence'
 export const sources = [

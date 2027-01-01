@@ -12,7 +12,7 @@ export function useDownloads() {
   const [mac, windows, linux] = builds(release).map((asset, i) => ({ href: download(release, asset), mine: os === i, mb: Math.round(asset.size / 1e6) }))
   // One Mac app, two speech engines. The second fetches its speech files on first use, so the honest size is the total.
   const list = [
-    { ...mac, name: 'Mac, with Apple’s speech', note: 'macOS 26 or later. 9 languages', size: mac.mb + ' MB' },
+    { ...mac, name: 'Mac, with Apple’s speech', note: 'macOS 26 or later. 54 locales', size: mac.mb + ' MB' },
     { ...mac, name: 'Mac, with Cadence’s speech', note: `macOS 13 or later. 14 languages. ${mac.mb} MB app, then ${facts.model.mac} MB of speech files`, size: mac.mb + facts.model.mac + ' MB' },
     { ...windows, name: 'Windows', note: `64-bit PCs. ${windows.mb} MB app, then ${facts.model.pc} MB of speech files. Early build`, size: windows.mb + facts.model.pc + ' MB' },
     { ...linux, name: 'Linux', note: `64-bit PCs. ${linux.mb} MB app, then ${facts.model.pc} MB of speech files. Early build`, size: linux.mb + facts.model.pc + ' MB' },

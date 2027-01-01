@@ -2,15 +2,15 @@ import { Intro, Icon, builds, download, platforms, usePlatform, mb, repo, source
 const install = [
   [
     'Apple Silicon · macOS 13+',
-    'Open the DMG and drag Cadence to Applications. The preview has an ad hoc signature and lacks Apple notarization. Verify the checksum and publisher before allowing the app in Privacy & Security. Allow Microphone, then Accessibility for verified text insertion. Apple Speech requires macOS 26 and installed language assets.',
+    'Open the DMG and drag Cadence to Applications. The preview has an ad hoc signature and lacks Apple notarization. Verify the checksum and publisher before allowing the app in Privacy & Security. Allow Microphone, then Accessibility for verified text insertion. Apple Speech on macOS 26 covers 54 locales with installed language assets.',
   ],
   [
     'Windows x64',
-    'Run the setup installer. Windows SmartScreen may warn because the preview is unsigned. Cadence downloads its 335 MB speech model the first time it starts.',
+    'Run the setup installer. Windows SmartScreen may warn because the preview is unsigned. Cadence downloads its 335 MB speech model the first time it starts (opt-in Whisper and Parakeet GGUF entries are also in the catalog).',
   ],
   [
     'Linux x64',
-    'Install the Debian package, or extract the tar.gz on other distributions. The tar.gz needs X11 or Wayland libraries, ALSA and libxdo. Cadence downloads its 335 MB speech model the first time it starts.',
+    'Install the Debian package, or extract the tar.gz on other distributions. Needs X11 or Wayland libraries, ALSA and libxdo. Default hotkey is Ctrl+Alt+Space, with verified Wayland libei delivery over XDG RemoteDesktop Portal. Cadence downloads its 335 MB speech model the first time it starts.',
   ],
 ]
 export default function Downloads({ release, releases, fresh }) {
@@ -23,8 +23,9 @@ export default function Downloads({ release, releases, fresh }) {
         {fresh ? 'GitHub releases' : 'Bundled release snapshot'}. Check the architecture before installing.
       </Intro>
       <div className="outline">
-        This public preview has the most testing on Apple Silicon. Windows and Linux packages are unsigned.
-        Native microphone and delivery tests are still pending there.
+        This public preview is verified end-to-end on Apple Silicon. Windows and Linux packages are unsigned;
+        Wayland libei, Windows UIA, Draw, Notes, system audio and CLI diagnostics pass CI harnesses, with
+        physical desktop hardware verification still pending.
       </div>
       {platforms.map((p, i) => (
         <div key={p} className="platform">

@@ -31,7 +31,7 @@ export const pages = {
 export const faq = [
   [
     'What is Cadence?',
-    'Cadence is a voice dictation app for Apple Silicon Macs, Windows x64 and Linux x64. Hold Alt + Space (Option + Space on Mac), speak and release. On Mac, Cadence can insert text in a verified field. On Windows and Linux, use Copy.',
+    'Cadence is a voice dictation app for Apple Silicon Macs, Windows x64 and Linux x64. Hold Option + Space on Mac, Alt + Space on Windows, or Ctrl + Alt + Space on Linux, speak and release. Cadence verifies editable fields on Mac and Linux Wayland (libei), blocks password fields everywhere, and offers Copy whenever a target changes.',
   ],
   [
     'Does Cadence work offline?',
@@ -43,7 +43,7 @@ export const faq = [
   ],
   [
     'Which languages can I dictate in?',
-    'Cohere Transcribe Nano supports Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. The Apple Speech option supports nine languages.',
+    'Cohere Transcribe Nano supports Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. On macOS 26, Apple Speech covers 54 locales via SpeechTranscriber and DictationTranscriber fallback. Opt-in Whisper and Parakeet GGUF models are also in the catalog.',
   ],
   [
     'How big is the speech model?',

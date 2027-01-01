@@ -32,7 +32,7 @@ const study = [
       Cadence’s 219 MB Mac model includes all 14 Nano languages. Superwhisper lists its local Cohere Transcribe
       model at 1.3 GB on Pro. That makes the Cadence weights about 83% smaller, using decimal units.
     </>,
-    'Superwhisper’s free Fast model is smaller still at 75 MB. Its model library covers more languages and includes optional AI rewriting.',
+    'Superwhisper’s free Fast model is smaller still at 75 MB and its Pro tier includes cloud modes. Cadence v0.4.0 adds opt-in Whisper and Parakeet GGUF catalog entries, Apple Speech (54 locales on macOS 26), and opt-in local or BYOK LLM Modes.',
     [
       ['Superwhisper model catalog', 'https://superwhisper.com/models'],
       ['Cadence MLX weights', 'https://huggingface.co/happypeepo/cohere-transcribe-2.0-nano-3bit'],
@@ -61,7 +61,7 @@ const study = [
       macOS 14 or later. Cadence’s optional MCP server can request dictation and sync workspace terms.
       BetterWispr documents read-only meeting access for MCP clients.
     </>,
-    'BetterWispr supports Intel Macs and adds calendar integration. Its Apache 2.0 license is more permissive. Cadence’s Windows and Linux previews still need live native testing.',
+    'BetterWispr supports Intel Macs and adds calendar integration. Its Apache 2.0 license is more permissive. Cadence v0.4.0 adds verified Linux Wayland libei delivery and WeSpeaker ONNX speaker diarization in Notes; physical Windows and Linux desktop hardware sign-off is still pending.',
     [
       ['BetterWispr features', 'https://github.com/opennookorg/betterwispr'],
       ['BetterWispr releases', 'https://github.com/opennookorg/betterwispr/releases'],
@@ -73,7 +73,7 @@ const study = [
 export default function Comparison() {
   return (
     <div className="wrap benchmark compare">
-      <Intro label="comparison · 16 Dec 2026" title="Where does Cadence have an edge?">
+      <Intro label="comparison · v0.4.0" title="Where does Cadence have an edge?">
         Choose Cadence for offline dictation without a weekly cap, small local Cohere models and a programmable
         desktop app. It’s free for noncommercial use.
       </Intro>
